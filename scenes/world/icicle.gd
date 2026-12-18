@@ -17,6 +17,7 @@ var state := State.HANGING
 var _timer := 0.0
 var _fall_speed := 0.0
 var _drop := 0.0
+var custom_mesh: Mesh
 var _mesh: MeshInstance3D
 var _shards: GPUParticles3D
 var _player: Node3D
@@ -42,7 +43,11 @@ func _ready() -> void:
 	cone.material = _mat
 	_mesh = MeshInstance3D.new()
 	_mesh.mesh = cone
-	_mesh.position.y = -length * 0.5
+	if custom_mesh:
+		_mesh.mesh = custom_mesh
+		_mesh.rotation.x = PI
+		_mesh.scale.y = length / 2.08
+	_mesh.position.y = (-length * 0.5 if not custom_mesh else 0.0)
 	add_child(_mesh)
 
 	_shards = FX.particles(Color(0.8, 0.94, 1.0), 40, 1.0, 0.08, 2.0, 5.0, Vector3(0, -14, 0))
@@ -75,9 +80,9 @@ func _physics_process(delta: float) -> void:
 				_drop = 0.0
 				_mesh.position.x = 0.0
 		State.FALLING:
-			_fall_speed += 22.0 * delta
+			_fall_speed += (9.81 if custom_mesh else 22.0) * delta
 			_drop += _fall_speed * delta
-			_mesh.position.y = -length * 0.5 - _drop
+			_mesh.position.y = (-length * 0.5 if not custom_mesh else 0.0) - _drop
 			var tip_y := global_position.y - length - _drop
 			if _player and not _player.is_dead:
 				var p := _player.global_position
@@ -116,7 +121,7 @@ func _start_fall() -> void:
 @rpc("authority", "call_local", "reliable")
 func _respawn() -> void:
 	state = State.HANGING
-	_mesh.position = Vector3(0.0, -length * 0.5, 0.0)
+	_mesh.position = Vector3(0.0, (-length * 0.5 if not custom_mesh else 0.0), 0.0)
 	_mesh.visible = true
 
 

@@ -2,25 +2,11 @@ class_name SnowTerrain
 extends StaticBody3D
 ## Процедурный рельеф снежной планеты «Борея».
 ## Высота в каждой точке = лёгкий шум + специально спланированные участки.
-## Тропа идёт с юга (база на месте крушения) на север (z = -200, станция) вдоль x ≈ 0.
-##
-##   z 1210 … 1020 База: инопланетный луг, разбитый корабль (место крушения ~ z 1110)
-##   z 1020 … 945  Переход: трава редеет, иней, сугробы
-##   z  945 … 917  Лагерь — контрольная точка Бореи
-##   z  915 … 518  Озеро: каток и Ледяной лабиринт (450 м в ширину)
-##   z  518 … 302  Ледяное поле (до 800 м) и воронка к каньону — по бокам «крылья» рельефа
-##   z  302 … -654 Ледяной каньон: плато +28 м, ущелья с пропастью 60 м, пруды, пещера, подъёмник
-##   z -654 …-1668 Снежная пустошь: сугробы, метель, тропа с вешками, открытые овраги (waste_layout.gd)
-##   z-1668 …-1728 «Передышка»: тихое широкое дно перед долиной (то же _valley_height, s < 0)
-##   z-1728 …-2588 Лавинная долина (avalanche_layout.gd): перевал, крутые склоны по бокам
-##   z-2438 …-2476 Трещины (две пропасти поперёк пути)
-##   z-2478 …-2542 Плато бурь (обрывы по бокам)
-##   z-2544 …-2586 Каньон с ледяной пещерой
-##   z-2586 …-2636 Замёрзшее озеро и станция
-##
-## Всё севернее долины — прежний мир, сдвинутый к северу (z_old = z + AvalancheLayout.OLD_SHIFT):
-## его рельеф считает _old_height() в старых координатах.
-## Чтобы поменять форму мира — правь функцию height_at().
+## Центральная полоса сохраняет сетку 1,5 м для ловушек. Полная
+## ширина с боковыми участками определяется Frontier.half_width(z).
+const Frontier := preload("res://scenes/world/frontier.gd")
+const Flanks := preload("res://scenes/world/flank_mesh.gd")
+var _frontier: Frontier
 
 @export var size_x := 540.0
 @export var size_z := 6675.0 + IceRiver.SOUTH_SHIFT
@@ -32,7 +18,6 @@ extends StaticBody3D
 ## Трещины: (центр по z, полуширина)
 const CREVASSES := [Vector2(-12.0, 3.0), Vector2(-30.0, 3.5)]
 const CREVASSE_DEPTH := -30.0
-const RIVER_HALF := 225.0  ## Полуширина замёрзшего озера (как в ice_river.gd)
 const LAKE_CENTER := Vector2(0.0, -175.0)     ## (в старых координатах)
 const OLD_NORTH_EDGE := -215.0                 ## северный край мира в старых координатах
 ## Каньон: ущелья в плато (canyon_layout.gd); горловина — до ABYSS_S, дно пропасти — ABYSS_Y
@@ -43,30 +28,9 @@ const HILL := preload("res://scenes/world/snow_hill_layout.gd")
 const NORTH_SHADER := preload("res://shaders/snow_north.gdshader")
 const ABYSS_Y := CanyonLayout.ABYSS_Y
 const SOUTH_SHIFT := IceRiver.SOUTH_SHIFT
-## «Крылья» рельефа по бокам Ледяного поля (основная сетка — только ±size_x/2)
-const WING_Z := Vector2(-666.0, 534.0)
-const FIELD_WING_Z := Vector2(534.0, 540.0 + SOUTH_SHIFT)
-const HILL_INNER_Z := Vector2(-2370.0, -666.0)    ## продолжение полосы 270..522 для удлинённой Снежной горы
-const WASTE_WING_Z := Vector2(-3390.0, -2370.0)   ## крыло у пустоши (сдвиг на −1700)
-const WASTE_WING_OUT := 522.0
-const WASTE_WING_FAR := 2634.0                    ## дальние предгорья пустоши (стыкуются без шва со Снежной горой)
-const VALLEY_WING_Z := Vector2(-4260.0, -3390.0)  ## широкие горы Лавинной долины (соединяются с пустошью и Пиком)
-const VALLEY_WING_OUT := 516.0
-const PEAK_WING_Z := Vector2(-5460.0, -4260.0)   ## шаг 73: у Пика мир шире — вокруг горы просторная равнина
-const PEAK_WING_OUT := 452.0
-const WING_OUT := 522.0
-const HILL_WING_Z := Vector2(-2370.0, 534.0)     ## крылья от поля до финиша Снежной горы (без открытого края на z=+210)
-const HILL_WING_MID := 786.0                     ## ближняя полоса крыла (сетка 3.0 м): ±522..786 (ходимое дно пропасти ±720)
-const HILL_WING_FAR := 1578.0                    ## средняя полоса крыла (сетка 8.0 м): ±786..1578
-const HILL_WING_OUT := 2634.0                    ## внешняя полоса крыла (~5.27 км в поперечнике): ±1578..2634 (сетка 12.0 м)
-const HILL_TILE_W := 264.0                       ## ширина ближнего тайла крыла
-const HILL_TILE_FAR := 396.0                     ## ширина среднего тайла (кратна 12 м и делит 792)
-const HILL_TILE_ULTRA := 528.0                   ## ширина внешнего тайла (кратна 12 м и делит 1056)
-const WING_CELL := 3.0
-const WING_CELL_MID := 6.0
-const WING_CELL_FAR := 12.0
-const WING_CELL_ULTRA := 12.0
-const WING_CHUNK := 76
+# Масштаб исходных гряд сохраняется у основной тропы.
+const VALLEY_WING_OUT := 516.
+const HILL_WING_OUT := 2634.
 const LAKE_RADIUS := Vector2(24.0, 17.0)
 ## Место крушения: где лежит нос корабля, и откуда он прилетел (конец борозды)
 const CRASH_NOSE := Vector2(0.0, 1104.0 + IceRiver.SOUTH_SHIFT)
@@ -98,13 +62,73 @@ func _mat_for_z(z: float) -> Material:
 func _ready() -> void:
 	add_to_group("safe_ground")
 	add_to_group("terrain")
+	add_to_group("gfx_listeners")
+	if _pending and get_node("/root/Network").arriving:
+		var prepared:SnowTerrain = _pending.wait_to_finish()
+		_pending=null
+		if prepared and prepared.size_x==size_x and prepared.size_z==size_z and prepared.north_edge_z==north_edge_z and prepared.cell==cell and prepared.noise_seed==noise_seed:
+			_noise=prepared._noise
+			_big_noise=prepared._big_noise
+			_frontier=prepared._frontier
+			terrain_material=prepared.terrain_material
+			_north_mat=prepared._north_mat
+			for c in prepared.get_children():
+				prepared.remove_child(c)
+				add_child(c)
+			prepared.free()
+			return
+		if prepared: prepared.free()
+	_prepare()
+	_build()
+
+# A space flight is long enough to generate the terrain before landing. The
+# worker only owns this detached tree. Only the main thread touches the live scene.
+static var _pending:Thread
+
+static func prepare_surface(scene:PackedScene):
+	if _pending: return
+	var state:=scene.get_state()
+	for i in state.get_node_count():
+		if state.get_node_name(i)!=&"Terrain": continue
+		var copy:=SnowTerrain.new()
+		for j in state.get_node_property_count(i):
+			var key:=state.get_node_property_name(i,j)
+			if key in [&"size_x",&"size_z",&"north_edge_z",&"cell",&"noise_seed",&"terrain_material"]:
+				copy.set(key,state.get_node_property_value(i,j))
+		if not copy.terrain_material:
+			copy.free()
+			return
+		copy.terrain_material=copy.terrain_material.duplicate()
+		copy._prepare()
+		_pending=Thread.new()
+		if _pending.start(copy._detached_build,Thread.PRIORITY_LOW)!=OK:
+			copy.free()
+			_pending=null
+		return
+
+static func cancel_surface():
+	if _pending:
+		var copy=_pending.wait_to_finish()
+		_pending=null
+		if is_instance_valid(copy): copy.free()
+
+func _detached_build()->SnowTerrain:
+	_build()
+	return self
+
+func _prepare():
 	_noise.seed = noise_seed
+	_frontier = Frontier.new(noise_seed)
 	_noise.frequency = 0.03
 	_noise.fractal_octaves = 3
 	_big_noise.seed = noise_seed + 1
 	_big_noise.frequency = 0.008
 	var sm := terrain_material as ShaderMaterial
 	if sm:
+		sm.set_shader_parameter("bedding",preload("res://assets/expedition/bedding.png"))
+		sm.set_shader_parameter("moraine",preload("res://assets/expedition/moraine.png"))
+		sm.set_shader_parameter("drift", preload("res://assets/expedition/drift.png"))
+		sm.set_shader_parameter("wind_field", preload("res://assets/expedition/weather.png"))
 		for key in TEXTURES:
 			sm.set_shader_parameter(key, TEXTURES[key])
 		# шаг 132: снег в горах — фото-текстура (если файлы на месте)
@@ -119,6 +143,7 @@ func _ready() -> void:
 			sm.set_shader_parameter(layer + "_on", 1.0)
 		sm.set_shader_parameter("crash_nose", CRASH_NOSE)
 		sm.set_shader_parameter("crash_tail", CRASH_TAIL)
+		sm.set_shader_parameter("meadow_spawn", BASE_SPAWN)
 		sm.set_shader_parameter("meadow_start_z", BASE_START_Z + 15.0)
 		sm.set_shader_parameter("meadow_full_z", BASE_START_Z + 85.0)
 		sm.set_shader_parameter("ice_wall_rect", Vector4(-360.0, IceRiver.CANYON_S + 1.0, 360.0, IceRiver.CANYON_S + 40.0))   # шаг 139: ледяные стены — только у прохода
@@ -126,15 +151,35 @@ func _ready() -> void:
 		sm.set_shader_parameter("valley_rect", Vector4(-520.0, AvalancheLayout.N_Z, 520.0, AvalancheLayout.S_Z + AvalancheLayout.CALM))
 		_north_mat = ShaderMaterial.new()
 		_north_mat.shader = NORTH_SHADER
-		for p in ["snow_tex", "snow_nrm", "snow2_tex", "snow2_nrm", "snow2_on", "cliff_tex", "cliff_nrm", "cliff_on",
+		for p in ["wind_field", "drift","bedding", "moraine", "snow_tex", "snow_nrm", "snow2_tex", "snow2_nrm", "snow2_on", "cliff_tex", "cliff_nrm", "cliff_on",
 				"hill_rock_tex", "hill_rock_nrm", "hill_rock_on", "ground_scale", "normal_strength", "snow_tint",
 				"ice_color", "sparkle_amount", "ice_wall_rect", "peak_z", "granite_rect", "valley_rect"]:
 			_north_mat.set_shader_parameter(p, sm.get_shader_parameter(p))
-	_build()
 
 
-## Высота рельефа в точке (x, z).
+func set_gfx_level(level: int) -> void:
+	for material in [terrain_material, _north_mat]:
+		if material is ShaderMaterial:
+			material.set_shader_parameter("detail_range", [.36,.68,1.][level])
+
+
+
+func world_half_width(z: float) -> float:
+	return Frontier.half_width(z)
+
+
 func height_at(x: float, z: float) -> float:
+	var ax := absf(x)
+	if ax < 48. or (ax < 74. and z < 2315.) or _frontier == null:
+		return _route_height(x,z)
+	var k := _frontier.influence(ax,z)
+	if k <= 0.: return _route_height(x,z)
+	var h := _frontier.elevation(x,z)
+	if k >= 1.: return h
+	return lerpf(_route_height(x,z),h,k)
+
+
+func _route_height(x: float, z: float) -> float:
 	if z >= 520.0 + SOUTH_SHIFT:
 		return _old_height(x, z - SOUTH_SHIFT, z)
 	if z <= AvalancheLayout.N_Z:
@@ -219,7 +264,7 @@ func _peak_height(x: float, z: float) -> float:
 	if not is_nan(gb):
 		h = maxf(h, gb)
 	# шаг 79: широкая пропасть с выступами
-	var cv := MountainLayout.sp_carve(x, z)
+	var cv := MountainLayout.sp_carve(x, z, 0., h)
 	if not is_nan(cv):
 		h = minf(h, cv)
 	# шаг 86: ледник — ровное поле внутри и плавный снежно-каменистый откос по краям
@@ -290,11 +335,15 @@ func _field_height(x: float, z: float) -> float:
 	var h := lerpf(shore, bed, inside)
 	var edge := clampf((ax - hw - 12.0) * 1.5, 0.0, 45.0)
 	var bn := _big_noise.get_noise_2d(z * 2.0, x * 2.0)
-	var h_out := h + edge + edge * 0.15 * bn
+	var approach := smoothstep(285.,310.,z)*(1.-smoothstep(1860.,1918.,z))
+	var h_out := h + (edge + edge * 0.15 * bn)*(1.-approach)
 	var slim := maxf(HILL.side_limit(z), hw + 18.0 * smoothstep(235.0, 290.0, z))
-	if ax > slim:
+	if approach>0. and ax>hw-12.:
+		var ramp := ry + clampf((ax-hw)*.27, -2.5,6.)
+		h_out = lerpf(h_out, ramp, approach*smoothstep(hw-12.,hw-6.,ax))
+	if ax > slim and approach<1.:
 		var n1 := _noise.get_noise_2d(x * 0.5, z * 0.5)
-		return _hill_side_ridge(x, z, ax, slim, h_out, bn, n1)
+		return lerpf(_hill_side_ridge(x, z, ax, slim, h_out, bn, n1),h_out,approach)
 	return h_out
 
 
@@ -436,6 +485,7 @@ func _old_height(x: float, z: float, zn: float) -> float:
 	h += maxf(_big_noise.get_noise_2d(x, z), 0.0) * 10.0 * smoothstep(20.0, 45.0, ax)
 
 	# Замёрзшее озеро: дно подо льдом и пологие берега далеко по краям
+	var river_half := IceRiver.hw_at(zn)
 	var wr := _band(z, 917.0, 80.0, 6.0)
 	if wr > 0.0:
 		var ry := IceRiver.river_y(zn)
@@ -443,9 +493,9 @@ func _old_height(x: float, z: float, zn: float) -> float:
 		var water := _band(z, 912.0, 93.0, 1.0)
 		if zn < 520.0 + SOUTH_SHIFT:
 			water *= smoothstep(IceRiver.CANYON_N, IceRiver.CANYON_N - 6.0, zn)   # у каньона — берег
-		var inside := 1.0 - smoothstep(RIVER_HALF - 1.0, RIVER_HALF + 1.0, ax)
+		var inside := 1.0 - smoothstep(river_half - 1.0, river_half + 1.0, ax)
 		var bed := ry - (IceRiver.WATER_GAP + IceRiver.lake_depth(x, zn)) * water
-		var shore := ry + clampf((ax - RIVER_HALF) * 0.35, 0.0, 6.0)
+		var shore := ry + clampf((ax - river_half) * 0.35, 0.0, 6.0)
 		h = lerpf(h, lerpf(shore, bed, inside), wr)
 
 	# Лавинный склон — гора к западу от тропы
@@ -488,7 +538,7 @@ func _old_height(x: float, z: float, zn: float) -> float:
 		h += _furrow(x, z) * wbase
 
 	# Горы по краям мира (слишком крутые, чтобы забраться)
-	var edge_start := lerpf(70.0, RIVER_HALF + 12.0, _band(z, 920.0, 84.0, 8.0))
+	var edge_start := lerpf(70.0, river_half + 12.0, _band(z, 920.0, 84.0, 8.0))
 	var edge := clampf((ax - edge_start) * 1.5, 0.0, 45.0)
 	edge += clampf((z - 1205.0) * 1.5, 0.0, 45.0)
 	edge += clampf((OLD_NORTH_EDGE + 7.0 - z) * 1.5, 0.0, 45.0)
@@ -545,188 +595,8 @@ func _build() -> void:
 			var hn := heights[mini(iz + 1, nz - 1) * nx + ix]   # севернее (z меньше)
 			normals[i] = Vector3(-(hr - hl) / (2.0 * cell), 1.0, -(hs - hn) / (2.0 * cell)).normalized()
 
-	var indices := PackedInt32Array()
-	indices.resize((nx - 1) * (nz - 1) * 6)
-	var k := 0
-	for iz in nz - 1:
-		for ix in nx - 1:
-			var a := iz * nx + ix
-			var b := a + 1
-			var c := a + nx
-			var d := c + 1
-			indices[k] = a
-			indices[k + 1] = c
-			indices[k + 2] = b
-			indices[k + 3] = b
-			indices[k + 4] = c
-			indices[k + 5] = d
-			k += 6
-
-	var arrays := []
-	arrays.resize(Mesh.ARRAY_MAX)
-	arrays[Mesh.ARRAY_VERTEX] = verts
-	arrays[Mesh.ARRAY_NORMAL] = normals
-	arrays[Mesh.ARRAY_INDEX] = indices
-	var mesh := ArrayMesh.new()
-	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
-	if terrain_material:
-		mesh.surface_set_material(0, terrain_material)
-
-	# видимая часть — кусками (что за камерой, не рисуется), вдали — вдвое реже сетка
 	_build_chunks(verts, normals, nx, nz)
-
-	var shape := mesh.create_trimesh_shape()
-	shape.backface_collision = false
-	var col := CollisionShape3D.new()
-	col.shape = shape
-	add_child(col)
-	for sgn in [-1.0, 1.0]:
-		_build_wing(sgn, WING_Z, WING_OUT, -1.0, WING_CELL, 69, 1050.0, false, true)
-		_build_wing(sgn, FIELD_WING_Z, 594.0, -1.0, 12.0, 40, 1500.0, false, true)
-		_build_wing(sgn, FIELD_WING_Z, 990.0, 594.0, 18.0, 30, 2000.0, false, true)
-		_build_wing(sgn, HILL_INNER_Z, WING_OUT, -1.0, WING_CELL, WING_CHUNK, 1050.0, false, true)
-		var tx := WING_OUT
-		while tx < HILL_WING_MID - 0.5:
-			var nx_w := minf(tx + HILL_TILE_W, HILL_WING_MID)
-			_build_wing(sgn, HILL_WING_Z, nx_w, tx, WING_CELL_MID, 44, 1500.0, false, true)
-			tx = nx_w
-		while tx < HILL_WING_FAR - 0.5:
-			var nx_f := minf(tx + HILL_TILE_FAR, HILL_WING_FAR)
-			_build_wing(sgn, HILL_WING_Z, nx_f, tx, WING_CELL_FAR, 44, 2100.0, false, true)
-			tx = nx_f
-		while tx < HILL_WING_OUT - 0.5:
-			var nx_u := minf(tx + HILL_TILE_ULTRA, HILL_WING_OUT)
-			_build_wing(sgn, HILL_WING_Z, nx_u, tx, WING_CELL_ULTRA, 61, 2500.0, false, false)
-			tx = nx_u
-		_build_wing(sgn, WASTE_WING_Z, WASTE_WING_OUT, -1.0, WING_CELL, 69, 2000.0, false, true)
-		var wx := WASTE_WING_OUT
-		while wx < WASTE_WING_FAR - 0.5:
-			var wnx := minf(wx + 1056.0, WASTE_WING_FAR)
-			_build_wing(sgn, WASTE_WING_Z, wnx, wx, WING_CELL_ULTRA, 85, 2200.0, false, true)
-			wx = wnx
-		_build_wing(sgn, VALLEY_WING_Z, VALLEY_WING_OUT, -1.0, WING_CELL_FAR, 48, 2400.0, false, true)
-		_build_wing(sgn, PEAK_WING_Z, PEAK_WING_OUT, -1.0, WING_CELL, 69, 2400.0, false, true)
-
-
-## «Крыло» рельефа сбоку от основной сетки — там, где склон или поле шире её (сетка реже, кусками по Z и X для отсечения)
-func _build_wing(sgn: float, wz: Vector2, w_out: float, w_in := -1.0, cell_sz := WING_CELL,
-		chunk_rows := WING_CHUNK, vis_end := 1500.0, cast_shad := true, seam_skirt := false) -> void:
-	var xa := w_in if w_in >= 0.0 else size_x * 0.5
-	var nx := int(round((w_out - xa) / cell_sz)) + 1
-	var nz := int(round((wz.y - wz.x) / cell_sz)) + 1
-	var cz := 0
-	while cz < nz - 1:
-		var ez := mini(cz + chunk_rows, nz - 1)
-		var cnz := ez - cz + 1
-		var verts := PackedVector3Array()
-		var normals := PackedVector3Array()
-		verts.resize(nx * cnz)
-		normals.resize(nx * cnz)
-		var gx := nx + 2
-		var gh := PackedFloat32Array()
-		gh.resize(gx * (cnz + 2))
-		for gj in cnz + 2:
-			var gz := wz.y - (cz + gj - 1) * cell_sz
-			var grow := gj * gx
-			for gix in gx:
-				gh[grow + gix] = height_at(sgn * (xa + (gix - 1) * cell_sz), gz)
-		var lo := INF
-		var hi := -INF
-		var inv2c := 1.0 / (2.0 * cell_sz)
-		for j in cnz:
-			var z := wz.y - (cz + j) * cell_sz
-			var rcur := (j + 1) * gx
-			var rn := (j + 2) * gx
-			var rs := j * gx
-			for ix in nx:
-				var x := sgn * (xa + ix * cell_sz)
-				var h := gh[rcur + ix + 1]
-				verts[j * nx + ix] = Vector3(x, h, z)
-				lo = minf(lo, h)
-				hi = maxf(hi, h)
-				var dhx := (gh[rcur + ix + 2] - gh[rcur + ix]) * sgn * inv2c
-				var dhz := (gh[rs + ix + 1] - gh[rn + ix + 1]) * inv2c
-				normals[j * nx + ix] = Vector3(-dhx, 1.0, -dhz).normalized()
-		var center := (verts[0] + verts[verts.size() - 1]) * 0.5
-		center.y = (lo + hi) * 0.5
-		for vi in verts.size():
-			verts[vi] -= center
-		var idx := PackedInt32Array()
-		idx.resize((nx - 1) * (cnz - 1) * 6)
-		var k := 0
-		for j in cnz - 1:
-			for ix in nx - 1:
-				var a := j * nx + ix
-				var b := a + 1
-				var c := a + nx
-				var d := c + 1
-				if sgn > 0.0:
-					idx[k] = a; idx[k + 1] = c; idx[k + 2] = b
-					idx[k + 3] = b; idx[k + 4] = c; idx[k + 5] = d
-				else:
-					idx[k] = a; idx[k + 1] = b; idx[k + 2] = c
-					idx[k + 3] = b; idx[k + 4] = d; idx[k + 5] = c
-				k += 6
-		var col_arrays := []
-		col_arrays.resize(Mesh.ARRAY_MAX)
-		col_arrays[Mesh.ARRAY_VERTEX] = verts
-		col_arrays[Mesh.ARRAY_NORMAL] = normals
-		col_arrays[Mesh.ARRAY_INDEX] = idx
-		var col_mesh := ArrayMesh.new()
-		col_mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, col_arrays)
-		var shape := col_mesh.create_trimesh_shape()
-		shape.backface_collision = false
-		var wb := StaticBody3D.new()
-		wb.add_to_group("safe_ground")
-		wb.position = center
-		var col := CollisionShape3D.new()
-		col.shape = shape
-		wb.add_child(col)
-		add_child(wb)
-		var vis_mesh := col_mesh
-		if seam_skirt:
-			# визуальная юбка по внутреннему стыку 6м/3м (достаточно глубокая для крутых гор, коллайдер без юбки)
-			var base := verts.size()
-			if wz == VALLEY_WING_Z:
-				# Сетка крыла 12 м, ядра 1.5 м. Отдельная нормаль на вертикальном
-				# срезе нужна для боковой проекции породы вместо растянутого снега.
-				for j in cnz:
-					verts.append(verts[j * nx])
-					normals.append(Vector3(-sgn, 0, 0))
-			var bottom := verts.size()
-			for j in cnz:
-				verts.append(verts[j * nx] + Vector3.DOWN * (42.0 if wz == VALLEY_WING_Z else 10.0))
-				normals.append(Vector3(-sgn, 0, 0) if wz == VALLEY_WING_Z else normals[j * nx])
-			for j in cnz - 1:
-				var p0 := base + j if wz == VALLEY_WING_Z else j * nx
-				var p1 := p0 + 1 if wz == VALLEY_WING_Z else (j + 1) * nx
-				var q0 := bottom + j
-				var q1 := q0 + 1
-				if sgn > 0.0 or wz == VALLEY_WING_Z:
-					idx.append_array(PackedInt32Array([p0, p1, q0, p1, q1, q0]))
-				if sgn < 0.0 or wz == VALLEY_WING_Z:
-					idx.append_array(PackedInt32Array([p0, q0, p1, p1, q0, q1]))
-			var vis_arrays := []
-			vis_arrays.resize(Mesh.ARRAY_MAX)
-			vis_arrays[Mesh.ARRAY_VERTEX] = verts
-			vis_arrays[Mesh.ARRAY_NORMAL] = normals
-			vis_arrays[Mesh.ARRAY_INDEX] = idx
-			vis_mesh = ArrayMesh.new()
-			vis_mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, vis_arrays)
-			vis_mesh.custom_aabb = col_mesh.get_aabb()
-		var mat_w := _mat_for_z(center.z)
-		if mat_w:
-			vis_mesh.surface_set_material(0, mat_w)
-		var mi := MeshInstance3D.new()
-		mi.mesh = vis_mesh
-		mi.position = center
-		mi.visibility_range_end = vis_end + (hi - lo) * 0.5
-		mi.visibility_range_end_margin = 40.0
-		if not cast_shad:
-			mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		mi.name = "Wing%s%d_%d_%d" % ["E" if sgn > 0.0 else "W", int(wz.x), int(xa), cz]
-		add_child(mi)
-		cz = ez
+	Flanks.new().build(self)
 
 
 ## Куски рельефа по CHUNK клеток: рядом — полная сетка, дальше FAR_FROM м — каждая вторая вершина.
@@ -826,12 +696,25 @@ func _chunk_mesh(verts: PackedVector3Array, normals: PackedVector3Array, nx: int
 			idx[idx_k] = a; idx[idx_k + 1] = c; idx[idx_k + 2] = b
 			idx[idx_k + 3] = b; idx[idx_k + 4] = c; idx[idx_k + 5] = d
 			idx_k += 6
+	# Reuse the full-resolution grid before adding visual skirts. This avoids
+	# allocating a second monolithic mesh for all four million triangles.
+	if step == 1:
+		var faces := PackedVector3Array()
+		faces.resize(idx.size())
+		for i in idx.size(): faces[i] = v[idx[i]]
+		var shape := ConcavePolygonShape3D.new()
+		shape.set_faces(faces)
+		var col := CollisionShape3D.new()
+		col.shape = shape
+		col.position = center
+		add_child(col)
 	# В долине видны обе стороны стыка с горы. Закрываем и ближний LOD:
 	# у соседней упрощённой сетки вершина может оказаться ниже основной.
 	var valley_seam := center.z >= AvalancheLayout.N_Z - CHUNK * cell and center.z <= AvalancheLayout.S_Z + CHUNK * cell
-	if step > 1 or valley_seam:
+	var peak_seam:=center.z<AvalancheLayout.N_Z and absf(center.x)<320.
+	if step > 1 or valley_seam or peak_seam:
 		# юбка: по краю куска — полоса вниз (закрывает щели к соседу с другой детализацией)
-		var depth := 1.5 * step
+		var depth := (5.5 if peak_seam else 1.5) * step
 		var hgt := zs.size()
 		var rings: Array = []
 		var top: Array[int] = []

@@ -13,9 +13,15 @@ render_mode blend_mix, depth_draw_opaque, cull_back, diffuse_burley, specular_sc
 //  * снег налипает сверху, мокрый корпус темнее и блестит.
 
 uniform vec3 base_color : source_color = vec3(0.86, 0.45, 0.17);
+uniform bool machined = false;
+uniform sampler2D alloy : repeat_enable, filter_linear_mipmap_anisotropic;
+varying vec3 local_n;
 uniform float metal = 0.5;
 uniform float rough = 0.4;
 uniform float paint = 1.0;          // 1 — окрашенная деталь, 0 — металл/резина без краски
+instance uniform vec3 rest_center = vec3(0.0);
+uniform vec4 scorch = vec4(0.0);
+uniform float front_heat = 0.0;
 uniform float wear = 0.0;
 uniform float snow = 0.0;
 uniform float wet = 0.0;
@@ -50,6 +56,7 @@ float fbm(vec3 p) {
 
 void vertex() {
 	lp = VERTEX;
+	local_n = NORMAL;
 	wn = (MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz;
 }
 
@@ -59,6 +66,20 @@ void fragment() {
 	vec3 col = base_color * (0.9 + 0.2 * n1);
 	float m = metal;
 	float r = clamp(rough + (n1 - 0.5) * 0.12, 0.05, 1.0);
+	float finish = 0.5;
+	if (machined || length(VERTEX) < 4.0) {
+		vec3 w = pow(abs(local_n),vec3(4.));
+		w /= max(dot(w,vec3(1.)),.001);
+		vec3 st = lp*2.6;
+		finish = dot(w,vec3(texture(alloy,st.zy).r,texture(alloy,st.xz).r,texture(alloy,st.xy).r));
+		if (machined) {
+			col = (UV.x>1. ? base_color : COLOR.rgb) * (.93+.14*n1);
+			m = UV.x>1. ? .4 : UV.x;
+			r = UV.y;
+		}
+		col *= .79+.42*finish;
+		r = clamp(r+.28*(finish-.5),.1,.94);
+	}
 	vec3 steel = vec3(0.58, 0.59, 0.61);
 	// шаг 92: панели и швы по сетке детали, тёмно-серые вставки на краске, фаска у шва
 	vec3 cf = vec3(4.0, 6.0, 4.0);
@@ -86,7 +107,7 @@ void fragment() {
 	// шаг 124: рельеф вблизи (особенно от 1-го лица): шов — канавка, фаска — валик, по углам панелей — заклёпки,
 	// сталь — шлифованная (тонкие риски), краска — лёгкая «шагрень» под лаком. Вдали рельеф гаснет (не рябит).
 	float near_k = 1.0 - smoothstep(1.5, 5.0, length(VERTEX));
-	float h0 = (-seam * 0.0016 + bevel * 0.0006) * near_k;
+	float h0 = ((finish-.5)*.00046 -seam * 0.0016 + bevel * 0.0006) * near_k;
 	vec2 mc = (fract(cell.xy) - 0.5) / cf.xy;                       // метры от центра панели
 	vec2 half_sz = 0.5 / cf.xy - 0.016;
 	float rd = length(abs(mc) - half_sz);
@@ -269,6 +290,19 @@ void fragment() {
 	CLEARCOAT_ROUGHNESS = 0.18;
 	RIM = 0.12 * (1.0 - s);
 	RIM_TINT = 0.6;
+	if (scorch.w > 0.0) {
+		vec3 d = rest_center + lp - scorch.xyz;
+		float ash = noise3(lp*82.0 + rest_center*21.0);
+		float edge = length(d) + (n1-.45)*.26 + (ash-.5)*.064 - (.09+1.6*scorch.w);
+		float soot = (1.0-smoothstep(-.05,.044,edge))*smoothstep(0.,.025,scorch.w);
+		float embers = (1.0-smoothstep(.002,.047,abs(edge)))*front_heat;
+		col = mix(col,vec3(.003,.002,.0015) + .009*ash*ash,soot);
+		m = mix(m,.025,soot);
+		r = mix(r,.96,soot);
+		CLEARCOAT *= 1.0-soot;
+		RIM *= 1.0-soot;
+		emis = emis*(1.0-soot) + vec3(2.4,.28,.012)*embers*(.08+ash*ash);
+	}
 	ALBEDO = col;
 	METALLIC = m;
 	ROUGHNESS = r;

@@ -17,12 +17,27 @@ var _beam_m: StandardMaterial3D
 var _spots: Array = []
 var _party := -1.0
 var _t := 0.0
-var _fw_t := 0.0
 var _top := Vector3.ZERO
-var _pad := Vector3.ZERO
 
 
 ## Модель из набора: вписать по высоте (или по большей стороне), поставить «на землю» в foot, повернуть yaw
+func _field_part(key: String, foot: Vector3, yaw: float, size: float) -> void:
+	var kit_mesh := preload("res://scenes/world/field_kit.gd").mesh(key)
+	var bounds := kit_mesh.get_aabb()
+	var factor := size / bounds.size.y
+	var holder := StaticBody3D.new()
+	add_child(holder)
+	holder.global_transform = Transform3D(Basis(Vector3.UP, yaw), foot)
+	var offset := -bounds.get_center() * factor + Vector3.UP * size * 0.5
+	preload("res://scenes/world/field_kit.gd").put(holder,key,offset,Basis.from_scale(Vector3.ONE * factor))
+	var col := CollisionShape3D.new()
+	var shape := BoxShape3D.new()
+	shape.size = bounds.size * factor * Vector3(0.9,1,0.9)
+	col.shape = shape
+	col.position = Vector3.UP * size * 0.5
+	holder.add_child(col)
+
+
 func kit(path: String, foot: Vector3, yaw: float, size: float, by_height := false, solid := true) -> Node3D:
 	if not ResourceLoader.exists(KIT + path):
 		return null
@@ -104,17 +119,16 @@ func _block(size: Vector3, pos: Vector3, mat: Material) -> void:
 
 ## s — центр вершины (на земле), st — где станция, pad — приёмник посылки
 func build(mtn: Node, s: Vector3, st: Vector3, pad: Vector3) -> void:
-	_pad = pad
 	var steel := _mat(Color(0.72, 0.74, 0.78), 0.8, 0.35)
 	var dark := _mat(Color(0.16, 0.17, 0.2), 0.5, 0.5)
 	var red := _mat(Color(0.85, 0.12, 0.08), 0.2, 0.45)
 	var white := _mat(Color(0.92, 0.92, 0.94), 0.1, 0.5)
 	# --- станция ---
 	kit("kit/structure_detailed.glb", st, 0.0, 4.2, true)
-	kit("kit/satelliteDish_large.glb", st + Vector3(-4.6, 0, 1.2), 0.6, 4.2, true)
+	_field_part("Relay", st + Vector3(-4.6, 0, 1.2), 0.6, 4.2)
 	kit("kit/machine_wireless.glb", st + Vector3(3.6, 0, 1.4), -0.4, 2.0, true)
 	kit("kit/machine_generator.glb", st + Vector3(3.4, 0, -1.6), 0.0, 1.5, true)
-	kit("kit/barrels.glb", st + Vector3(-2.6, 0, 3.4), 0.3, 1.2, true)
+	_field_part("Drum", st + Vector3(-2.6, 0, 3.4), 0.3, 1.2)
 	kit("station/container-tall.glb", st + Vector3(2.6, 0, 3.2), 0.0, 2.2, true)
 	kit("station/container-tall.glb", st + Vector3(3.6, 0, 3.0), 0.4, 2.2, true)
 	kit("kit/satelliteDish_detailed.glb", st + Vector3(0.0, 4.2, 0.0), 2.2, 1.8, true, false)
@@ -193,7 +207,7 @@ func build(mtn: Node, s: Vector3, st: Vector3, pad: Vector3) -> void:
 	add_child(_strobe)
 	_strobe.global_position = _top + Vector3.UP * 0.6
 	# --- флаг ---
-	var fp := s + Vector3(-1.5, 0, 5.5)
+	var fp := s + Vector3(8.5, 0, -2.0)
 	fp.y = mtn._gy(fp.x, fp.z)
 	_beam_to(fp, fp + Vector3.UP * 5.5, 0.05, steel)
 	var flag := MeshInstance3D.new()
@@ -279,6 +293,8 @@ void fragment() {
 func celebrate() -> void:
 	_party = 0.0
 	_beam.visible = true
+	_holo.hide()
+	process_mode = PROCESS_MODE_ALWAYS
 	for sp in _spots:
 		(sp as SpotLight3D).light_color = Color(0.3, 1.0, 0.45)
 
@@ -291,7 +307,7 @@ func _process(delta: float) -> void:
 		return
 	var party := _party >= 0.0
 	_rot.rotation.y += delta * (3.5 if party else 1.6)
-	var ph := fmod(_t, 1.6 if not party else 0.35)
+	var ph := fmod(_t, 1.6)
 	var on := ph < 0.08
 	_strobe.light_energy = 6.0 if on else 0.0
 	_strobe_m.albedo_color = Color(4.0, 4.0, 4.0) if on else Color(0.3, 0.3, 0.32)
@@ -299,28 +315,8 @@ func _process(delta: float) -> void:
 	_holo.rotation.y += delta * 0.6
 	if party:
 		_party += delta
-		_beam_m.albedo_color.a = minf(_party * 0.3, 0.35) * (0.85 + 0.15 * sin(_t * 5.0))
-		_fw_t -= delta
-		if _fw_t <= 0.0 and _party < 25.0:
-			_fw_t = randf_range(0.35, 0.8)
-			_firework()
-
-
-func _firework() -> void:
-	var cols := [Color(1.0, 0.4, 0.2), Color(0.3, 1.0, 0.5), Color(0.4, 0.7, 1.0), Color(1.0, 0.9, 0.3), Color(1.0, 0.4, 0.9)]
-	var c: Color = cols[randi() % cols.size()]
-	var sp := FX.particles(c, 60, 1.6, 0.09, 6.0, 12.0, Vector3(0, -3, 0), 180.0, true, true)
-	add_child(sp)
-	sp.global_position = _pad + Vector3(randf_range(-25, 25), randf_range(35, 60), randf_range(-25, 25))
-	sp.emitting = true
-	var l := OmniLight3D.new()
-	l.light_color = c
-	l.light_energy = 4.0
-	l.omni_range = 40.0
-	add_child(l)
-	l.global_position = sp.global_position
-	var tw := create_tween()
-	tw.tween_property(l, "light_energy", 0.0, 1.2)
-	get_tree().create_timer(2.2).timeout.connect(func() -> void:
-		sp.queue_free()
-		l.queue_free())
+		_beam_m.albedo_color.a = 0.19 * smoothstep(0., .6, _party) * (1.-smoothstep(2., 3.8, _party))
+		if _party >= 3.8:
+			_beam.hide()
+			_party = -1.
+			process_mode = PROCESS_MODE_INHERIT

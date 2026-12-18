@@ -1,4 +1,6 @@
 extends Node3D
+
+signal stroke_entered(side:int,contact:Vector3,strength:float)
 ## Полярный экзоскафандр курьера — модель, походка, руки и следы повреждений.
 ##
 ## Модель собрана из простых форм прямо в коде (без внешних файлов):
@@ -92,12 +94,15 @@ var _stumps := {}                     ## вид → {node, sparks, drip, wires}
 var _stump_t := 0.0
 var _wrench_holster: Node3D
 var _wrench_hand: Node3D
+var _wrench_slide: MeshInstance3D
 var _charm: Node3D                    ## брелок-кабанчик на ранце
 var _charm_a := Vector2.ZERO
 var _charm_v := Vector2.ZERO
 var _knee_leds: Array[StandardMaterial3D] = []
 var _hop := 0.0
 var _crawl := 0.0
+var _pull := 0.0
+var _plants := [Vector3.INF,Vector3.INF]
 var _strain := {}                     ## меня тянут за руку/ногу: {kind, gap, k, t}
 var _belly_now := 0.0                 ## на пузе (для посылки на спине)
 var _belly_fx: GPUParticles3D         ## снег из-под груди на пузе
@@ -132,6 +137,11 @@ var _ear_mat: StandardMaterial3D
 var _needle: Node3D
 var _pieces: Array = []               ## {mesh, mat, pos, info, n, hot}
 var _mats: Array[ShaderMaterial] = []
+var scorch := Vector4.ZERO    # xyz — очаг в локальных координатах, w — доля обугливания
+var _heat := 0.0
+var _last_heat := 0.0
+var _observed_dose := 0.0
+var _last_scorch := Vector4.ZERO
 var _sparks: GPUParticles3D
 var _smoke: GPUParticles3D
 
@@ -165,7 +175,64 @@ var _last_lv := Vector3.ZERO
 var _acc := Vector3.ZERO
 var _turn_phase := 0.0
 var _skate := 0.0
-var _swim := 0.0
+# Shoulder-relative path in the horizontal swim frame. Entry, catch, pull,
+# release, elbow-led recovery. Both hands use the same path half a cycle apart.
+const STROKE_PATH := [
+	Vector3(-.115,.048,-.55), Vector3(-.045,-.12,-.52),
+	Vector3(.067,-.33,-.36), Vector3(.087,-.42,-.07),
+	Vector3(.06,-.31,.29), Vector3(.156,-.072,.36),
+	Vector3(.275,.163,.028), Vector3(.119,.176,-.335)]
+const FIELD_SFX := preload("res://scripts/sfx.gd")
+var _swim := 0.
+var _drive := 0.
+var _depth_blend := 0.
+var _swimming := false
+var _underwater := false
+var _stroke_index := 0
+var _step_index := 0
+var _entry_hand := -1
+var _lock_pose := false
+var _lock_start := Transform3D.IDENTITY
+var _lock_hands: Array[Transform3D]=[]
+
+func _stroke_offset(side:float,phase:float) -> Vector3:
+	var t := fposmod(phase,1.)*8.
+	var n := int(t)
+	var a:Vector3=STROKE_PATH[n]
+	var v := a.cubic_interpolate(STROKE_PATH[(n+1)%8],STROKE_PATH[(n+7)%8],STROKE_PATH[(n+2)%8],t-n)
+	v.x*=side
+	# Recover under the chest while diving instead of lifting a hand out of the water.
+	var fold := smoothstep(.54,.72,phase)*(1.-smoothstep(.76,1.,phase))*_depth_blend
+	v=v.lerp(Vector3(-.09*side,-.21,v.z-.056),fold)
+	var scull:=Vector3(side*(.145+.171*cos(phase*TAU)),-.185+.058*sin(phase*TAU*2.),-.23-.19*sin(phase*TAU))
+	return scull.lerp(v,_drive)
+
+func _water_cycle(dt:float,st:Dictionary,speed:float):
+	var dive:=bool(st["dive"])
+	var rise:=bool(st["rising"]) and dive
+	if not _swimming:
+		_swim=0.
+		_drive=0.
+		_depth_blend=1. if dive else 0.
+	if dive and not _underwater:
+		FIELD_SFX.nearby(_vis,_vis.global_position+Vector3.UP,"submerge",-11.,10.)
+	_swimming=true
+	_underwater=dive
+	_depth_blend=lerpf(_depth_blend,1. if dive else 0.,1.-exp(-dt*5.2))
+	var effort:=smoothstep(.12,2.4,speed)
+	if rise: effort=maxf(effort,.68)
+	if st.get("plunge",false): effort=0.
+	_drive=lerpf(_drive,effort,1.-exp(-dt*4.3))
+	var tempo:=lerpf(.43,.88,_drive)*(1.-.19*float(st["frost"]))
+	var prev:=_swim
+	_swim=fposmod(prev+dt*tempo,1.)
+	_entry_hand=-1
+	if _drive>.18 and not dive:
+		for i in 2:
+			var contact:=.09+.5*i
+			if fposmod(contact-prev,1.)<dt*tempo and ((limb_mask & ~ice_mask) & (1<<i))!=0:
+				_entry_hand=i
+
 var _head_yaw := 0.0
 var _head_pitch := 0.0
 var _glance := 0.0
@@ -227,7 +294,6 @@ var _idle_clock := 0.0
 var _next_fidget := 6.0
 # детали
 var _hose: Array[MeshInstance3D] = []
-var _leds: Array[StandardMaterial3D] = []
 var _lamp_light: SpotLight3D
 var _number: Label3D
 var _coil_hand: Node3D
@@ -274,6 +340,10 @@ func _optimize_parts() -> void:
 		var mi := n as MeshInstance3D
 		if mi.mesh == null:
 			continue
+		var material := mi.material_override as ShaderMaterial
+		if material and material.shader == ARMOR_SHADER:
+			# В позе покоя, чтобы ожог не скользил при движении рук и ног.
+			mi.set_instance_shader_parameter("rest_center", _vis.to_local(mi.global_position))
 		var ab := mi.mesh.get_aabb()
 		var sc := mi.global_basis.get_scale()
 		var s := maxf(ab.size.x * absf(sc.x), maxf(ab.size.y * absf(sc.y), ab.size.z * absf(sc.z)))
@@ -294,6 +364,7 @@ func _optimize_parts() -> void:
 func _armor(kind: String, markable := true) -> ShaderMaterial:
 	var m := ShaderMaterial.new()
 	m.shader = ARMOR_SHADER
+	m.set_shader_parameter("alloy", preload("res://assets/expedition/alloy.png"))
 	match kind:
 		"paint":
 			m.set_shader_parameter("base_color", color)
@@ -421,24 +492,37 @@ func _build_pelvis() -> void:
 		_part(pelvis, _box(Vector3(0.07, 0.09, 0.11)), _armor("steel", false), Vector3(s * 0.2, -0.02, 0.06), Vector3(0, 0, s * 0.15))
 
 
+const SHELL := preload("res://assets/pilot/shell.glb")
+static var _shells := {}
+var reactor: MeshInstance3D
+var core_mat := ShaderMaterial.new()
+var discharge := 0.0
+
+func sleeve(kind: String) -> ShaderMaterial:
+	var i := LIMBS.find(kind)
+	if i < 0 or i > 1: return null
+	return _arms[i]["fore"].get_node("Gauntlet").material_override
+
+
+func _shell(parent: Node3D, key: String) -> void:
+	if _shells.is_empty():
+		var lib := SHELL.instantiate()
+		for item in lib.find_children("*", "MeshInstance3D", true, false):
+			_shells[String(item.name)] = item.mesh
+		lib.free()
+	var mat := _armor("paint")
+	mat.set_shader_parameter("machined", true)
+	mat.set_shader_parameter("detail", 0.0)
+	_part(parent, _shells[key], mat, Vector3.ZERO, Vector3.ZERO, Vector3.ONE, true).name = key
+
+
 func _build_torso() -> void:
-	# гофрированный пояс (живот)
-	_part(torso, _cyl(0.14, 0.14, 0.16), _armor("steel"), Vector3(0, 0.06, 0))
-	for k in 3:
-		_part(torso, _cyl(0.165, 0.165, 0.035), _armor("rubber"), Vector3(0, 0.0 + k * 0.05, 0), Vector3.ZERO, Vector3(0.98, 1.0, 0.82))
-	# грудь (шаг 92: тоньше — от 1-го лица не заслоняет взгляд вниз)
-	_part(torso, _sphere(0.28), _armor("paint"), Vector3(0, 0.3, 0.02), Vector3.ZERO, Vector3(1.04, 0.8, 0.72), true)
-	# нагрудная пластина из светлого металла на клёпках
-	var plate := _part(torso, _sphere(0.2), _armor("steel"), Vector3(0, 0.33, -0.15), Vector3.ZERO, Vector3(0.92, 0.6, 0.26), true)
-	# шаг 92: ремни разгрузки крест-накрест и пряжка
-	for sx in [-1.0, 1.0]:
-		_part(torso, _box(Vector3(0.05, 0.36, 0.012)), _armor("rubber", false), Vector3(sx * 0.1, 0.3, -0.19), Vector3(-0.12, 0.0, sx * 0.42))
-	_part(torso, _box(Vector3(0.06, 0.05, 0.016)), _plain(Color(0.62, 0.63, 0.66), 0.9, 0.3), Vector3(0, 0.28, -0.2))
-	for p in [Vector3(-0.12, 0.4, -0.195), Vector3(0.12, 0.4, -0.195), Vector3(-0.12, 0.26, -0.195), Vector3(0.12, 0.26, -0.195)]:
-		_part(torso, _sphere(0.016, -1.0, 8), _plain(Color(0.7, 0.55, 0.28)), p)
-	plate.name = "Breastplate"
-	# опоясывающий обруч
-	_part(torso, _torus(0.275, 0.305), _armor("steel"), Vector3(0, 0.17, 0.02), Vector3.ZERO, Vector3(1.04, 1.0, 0.74))
+	_shell(torso, "Breastplate")
+	core_mat.shader = preload("res://shaders/pilot_core.gdshader")
+	reactor = _part(torso, _sphere(0.079, -1.0, 40), core_mat, Vector3(0, 0.308, -0.176), Vector3.ZERO, Vector3(1, 1, 0.206))
+	reactor.name = "Reactor"
+	reactor.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	no_frost.append(reactor)
 	# воротник (от 1-го лица своя камера его не рисует — закрывал взгляд вниз)
 	var collar := _part(torso, _torus(0.1, 0.17), _armor("steel"), Vector3(0, 0.5, 0))
 	collar.name = "Collar"
@@ -457,7 +541,7 @@ func _build_torso() -> void:
 		icicle_mounts.append([pv, Vector3(s * 0.15, -0.06, 0.07), 0.7])
 	for k in 8:
 		var a := TAU * k / 8.0 + 0.2
-		icicle_mounts.append([torso, Vector3(cos(a) * 0.3, 0.13, sin(a) * 0.23), 1.0])
+		icicle_mounts.append([torso, Vector3(cos(a) * 0.195, 0.14, sin(a) * 0.132), 1.0])
 
 
 func _build_head() -> void:
@@ -506,6 +590,7 @@ func _build_pack() -> void:
 	pack.name = "Pack"
 	pack.position = Vector3(0, 0.3, 0.26)
 	torso.add_child(pack)
+	_shell(pack, "Manifold")
 	_part(pack, _cyl(0.15, 0.15, 0.42, 24), _armor("steel"), Vector3.ZERO, Vector3.ZERO, Vector3(1.15, 1.0, 0.85), true)
 	_part(pack, _sphere(0.15, 0.12), _armor("steel"), Vector3(0, 0.21, 0), Vector3.ZERO, Vector3(1.15, 1.0, 0.85))
 	for y in [-0.12, 0.12]:
@@ -564,7 +649,7 @@ func _build_arm(i: int) -> void:
 	var fore := Node3D.new()
 	fore.name = "Forearm%d" % i
 	add_child(fore)
-	_part(fore, _cyl(0.074, 0.09, 0.21), _armor("paint"), Vector3(0, -0.125, 0), Vector3.ZERO, Vector3.ONE, true)
+	_shell(fore, "Gauntlet")
 	_part(fore, _torus(0.07, 0.097), _armor("steel"), Vector3(0, -0.245, 0))
 	_part(fore, _cyl(0.05, 0.05, 0.06, 10), _armor("steel"), Vector3(0, -0.02, 0))
 	if i == 0:
@@ -681,7 +766,7 @@ func _build_leg(i: int) -> void:
 	_part(shin, _sphere(0.08, 0.13), _armor("paint"), Vector3(0, -0.015, -0.06), Vector3.ZERO, Vector3(1.0, 1.0, 0.75), true)
 	_part(shin, _cyl(0.046, 0.04, SHIN, 12), _armor("steel"), Vector3(0, -SHIN * 0.5, 0))
 	_part(shin, _cyl(0.088, 0.07, 0.27, 16), _armor("paint"), Vector3(0, -0.19, -0.006), Vector3.ZERO, Vector3.ONE, true)
-	_part(shin, _box(Vector3(0.085, 0.24, 0.035)), _armor("light"), Vector3(0, -0.19, -0.085), Vector3(-0.08, 0, 0), Vector3.ONE, true)
+	_shell(shin, "Greave")
 	_part(shin, _torus(0.068, 0.09), _armor("steel"), Vector3(0, -0.06, -0.006))
 	# гидравлика под коленом
 	var housing := _part(self, _cyl(0.03, 0.03, 0.14, 10), _armor("steel"), Vector3.ZERO)
@@ -945,8 +1030,37 @@ func crack_visor(amount: float) -> void:
 	_visor_dmg = clampf(_visor_dmg + amount, 0.0, 1.0)
 
 
+func add_scorch(point: Vector3, dose: float) -> void:
+	if scorch.w == 0.0:
+		var p := _vis.to_local(point)
+		scorch = Vector4(p.x, p.y, p.z, 0.0)
+	scorch.w = minf(1.0, scorch.w + dose)
+	_heat = 1.0
+
+
+func _update_scorch(dt: float) -> void:
+	if scorch.w > _observed_dose:
+		_heat = 1.0
+	_observed_dose = scorch.w
+	_heat = move_toward(_heat, 0.0, dt * 0.54)
+	# Обновление раз в несколько кадров, только пока фронт движется или остывает.
+	if absf(scorch.w - _last_scorch.w) < 0.008 and absf(_last_heat - _heat) < 0.06 and _heat > 0.0:
+		return
+	if scorch == _last_scorch and _heat == _last_heat:
+		return
+	for m in _mats:
+		if scorch != _last_scorch:
+			m.set_shader_parameter("scorch", scorch)
+		m.set_shader_parameter("front_heat", _heat)
+	_last_heat = _heat
+	_last_scorch = scorch
+
+
 ## Стереть все следы (после поломки — новый скафандр)
 func clear_marks() -> void:
+	scorch = Vector4.ZERO
+	_heat = 0.0
+	_update_scorch(0.0)
 	for pc in _pieces:
 		_upload(pc, pc["pos"], pc["info"], 0)
 	_visor_dmg = 0.0
@@ -994,17 +1108,26 @@ var _board: MeshInstance3D = null
 
 
 func animate(delta: float, st: Dictionary) -> void:
+	_update_scorch(delta)
 	_t += delta
 	var dead: bool = st["dead"]
 	var hp: float = st["hp"]
+	discharge = move_toward(discharge, 1.0 if st.get("firing", false) else 0.0, delta * 8.0)
+	core_mat.set_shader_parameter("charge", 0.0 if dead else hp)
+	core_mat.set_shader_parameter("firing", discharge)
 	_update_face(delta, st)
 	_update_surface(delta, st)
 	_update_details(delta, st)
 	_update_limb_details(delta, st)
 	_death_fx(delta, st)
+	if not (st["swim"] or st["dive"]) or st["frozen"]:
+		_swimming=false
+		_underwater=false
+		_entry_hand=-1
 	if st["frozen"]:
-		_pose_frozen_arms()
+		_pose_frozen_arms(float(st.get("ice_growth",1.)))
 		return
+	_lock_pose=false
 	# смерть по шагам: 0–0.7 с — ещё стоит, трясёт (отказ систем); 0.7–1.3 — на колени;
 	# дальше — лицом в снег (наклон всего тела делает игрок), лежит прямой
 	var death_t := float(st.get("death_t", -1.0))
@@ -1107,6 +1230,9 @@ func animate(delta: float, st: Dictionary) -> void:
 	if spd > 0.25:
 		_move_dir = _move_dir.lerp(lv / spd, clampf(delta * 10.0, 0.0, 1.0)).normalized()
 	var powder := float(st.get("powder", 0.0))
+	var buried_boot:=smoothstep(.06,.68,float(st.get("immersion",0.)))
+	var trudge:=maxf(powder,buried_boot*.64)
+	var mp := int(st.get("mpose", 0))
 	var snow_step := -1
 	var gait_spd := spd
 	if st["slipping"]:
@@ -1116,10 +1242,13 @@ func animate(delta: float, st: Dictionary) -> void:
 		step_len *= 0.75
 	if heavy_walk:
 		step_len *= 0.62
-	step_len *= lerpf(1.0, 0.6, frost) * (1.0 - 0.10 * powder)
+	step_len *= lerpf(1.0, 0.6, frost) * (1.0 - .255 * trudge)
 	if carry >= 2:
 		step_len = minf(step_len, 0.8)
-	var f := clampf(0.6 / (2.0 * step_len), 0.14, 0.62)
+	var stride := smoothstep(2.4, 8.5, gait_spd)
+	var f := clampf(lerpf(.72,.94,stride) / (2.0 * step_len), .19, .62)
+	# Keep more weight on the trailing leg until the leading boot penetrates the crust.
+	f=lerpf(f,.614,trudge)
 	var cadence := gait_spd / (2.0 * step_len)
 	var walking: bool = on_floor and not swim and not dead and not st["skating"] and rrole == 0
 	if walking:
@@ -1130,7 +1259,7 @@ func animate(delta: float, st: Dictionary) -> void:
 	var lift_h := (0.1 + 0.2 * clampf((gait_spd - 3.0) / 8.0, 0.0, 1.0)) * (0.55 if quiet else 1.0) * lerpf(1.0, 0.45, frost)
 	if heavy_walk:
 		lift_h *= 0.6
-	lift_h += 0.26 * powder
+	lift_h += .23*buried_boot + .086*powder
 	# шаг 124: на бегу стопы ставятся почти в линию (как у бегуна)
 	var width := lerpf(0.14, 0.075, clampf((gait_spd - 3.0) / 6.0, 0.0, 1.0))
 	if heavy_walk:
@@ -1243,20 +1372,33 @@ func animate(delta: float, st: Dictionary) -> void:
 			pitch_t[i] = (-1.0 if i == 0 else 0.0) * (1.0 - up)
 		lean_t = -0.5 * (1.0 - up)
 	elif swim or rrole == 2:
-		var rising: bool = st["rising"]
-		_swim += delta * (7.5 if st["swim"] else (10.0 if rising else 3.5))
-		pelvis_y = HIP_H
+		_water_cycle(delta,st,spd)
+		var rise := clampf(vel.y/2.1,0.,1.)*_depth_blend
+		var glide := _drive*(1.-.52*rise)
+		var phase := _swim*TAU
+		var sweep := sin(phase-.73)
+		var asym := float((limb_mask & ~ice_mask) & 1)-float(((limb_mask & ~ice_mask) >> 1)&1)
+		pelvis_y=HIP_H+.046*glide+.029*sin(phase*2.-.63)
+		roll_t = .17*sweep*glide+.035*asym
+		twist_t = .21*cos(phase-.58)*glide
+		lean_t = -.19-glide*(.70+.30*_depth_blend)+.17*rise+.036*sin(phase*2.)
 		for i in 2:
-			var s := -1.0 if i == 0 else 1.0
-			var k := sin(_swim * 1.3 + i * PI)
-			foot_t[i] = Vector3(s * 0.16, HIP_H - 0.78 + k * 0.1, 0.28 + k * 0.12)
-			pitch_t[i] = -0.6 + k * 0.3
-			if rrole == 2 and rt > 0.5:
-				foot_t[i] = Vector3(s * 0.16, 0.08 + 0.05 * i, 0.05)    # ноги болтаются в воздухе
-				pitch_t[i] = 0.2
-		lean_t = -0.55 if spd > 0.5 or st["swim"] else -0.25
-		if rrole == 2:
-			lean_t = -0.1
+			var side := -1. if i==0 else 1.
+			var kick := phase*3.+PI*i
+			var reach := .20+glide*.51
+			var flex := (.5+.5*cos(kick-.58))*glide
+			var target := Vector3(side*(.16+.044*cos(phase*2.)),.015+.37*glide+.105*sin(kick)*glide,reach-.085*flex)
+			if (ice_mask & (4<<i))!=0:
+				target=Vector3(side*.165,.012+.35*glide,reach)
+			foot_t[i]=target
+			pitch_t[i]=-.44-.58*glide+.19*sin(kick-.54)
+			if rrole==2 and rt>.5:
+				foot_t[i]=Vector3(side*.16,.08+.05*i,.05)
+				pitch_t[i]=.2
+		if rrole==2:
+			lean_t=-.1
+			roll_t=0.
+			twist_t=0.
 	elif air:
 		var up_v := vel.y
 		pelvis_y = HIP_H
@@ -1285,11 +1427,14 @@ func animate(delta: float, st: Dictionary) -> void:
 				gp = _move_dir * lerpf(travel * 0.5, -travel * 0.5, u)
 				# Сначала касание рыхлой поверхности, затем просадка до опоры под весом.
 				if powder > 0.0:
-					gp.y = 0.12 * powder * (1.0 - smoothstep(0.0, 0.58, u))
-					if not _stance[i] and _amp > 0.45 and powder > 0.22:
+					gp.y = .155*trudge*(1.-smoothstep(.02,.42,u))
+					if not _stance[i] and _amp > .32 and powder > .045 and sit_k<.03 and mp==0:
 						snow_step = i
 				# опора: касание серединой стопы, в конце — мощное отталкивание носком
-				gpitch = -smoothstep(0.5, 1.0, u) * (0.55 + 0.35 * ath) + (1.0 - smoothstep(0.0, 0.2, u)) * 0.12 * (1.0 - ath)
+				var toe := smoothstep(.62,1.,u)
+				gpitch = -toe*(.47+.34*ath) + (1.-smoothstep(.0,.24,u))*.15*(1.-ath)
+				gp.y += .014*toe
+				gp += _move_dir * (.04*toe)
 			else:
 				stance = false
 				var v := (ph - f) / (1.0 - f)
@@ -1299,16 +1444,20 @@ func animate(delta: float, st: Dictionary) -> void:
 				var e_run := smoothstep(0.12, 0.9, v)
 				e = lerpf(e, e_run, ath)
 				if powder > 0.0:
-					e = lerpf(e, smoothstep(0.21, 0.94, v), powder)
+					e = lerpf(e, smoothstep(.265,.92,v), trudge)
 				gp = _move_dir * lerpf(-travel * 0.5, travel * 0.5 * (1.0 + 0.06 * ath), e)
 				var kick := sin(PI * clampf(v / 0.55, 0.0, 1.0))
 				var knee_up := sin(PI * clampf((v - 0.3) / 0.6, 0.0, 1.0))
 				gp.y = (sin(v * PI) * lift_h + ath * (0.3 * kick * kick + 0.1 * knee_up)) * lm
-				var p_walk := lerpf(-0.5, 0.3, smoothstep(0.0, 0.7, v)) * (1.0 - smoothstep(0.85, 1.0, v))
+				gp.y += .014*(1.-smoothstep(.0,.28,v))
+				gp += _move_dir * (.04*(1.-smoothstep(.0,.22,v))+.052*sin(PI*smoothstep(.64,1.,v)))
+				gp.x += s*.027*sin(PI*v)
+				var p_walk := lerpf(-.47,.24,smoothstep(.04,.73,v))-.09*smoothstep(.8,1.,v)
 				var p_run := lerpf(-1.25, 0.32, smoothstep(0.2, 0.72, v)) * (1.0 - smoothstep(0.88, 1.0, v))
 				gpitch = lerpf(p_walk, p_run, ath)
 				if powder > 0.0:
-					gp.y += 0.12 * powder * smoothstep(0.62, 1.0, v)
+					gp.y += .155*trudge*smoothstep(.62,1.,v)
+					gp.y += .062*trudge*kick
 					gp += _move_dir * (0.10 * powder * knee_up)
 					gpitch += 0.16 * powder * sin(PI * v)
 			gp.x += s * width
@@ -1363,17 +1512,19 @@ func animate(delta: float, st: Dictionary) -> void:
 			if q < sp:
 				bob_t = -0.045 * sin(PI * q / sp)
 			else:
-				bob_t = (0.085 + 0.035 * ath) * sin(PI * (q - sp) / (1.0 - sp)) * clampf(spd / 5.0, 0.0, 1.0)     # полёт: пружинисто вверх
+				bob_t = (0.043 + 0.018 * ath) * sin(PI * (q - sp) / (1.0 - sp)) * clampf(spd / 5.0, 0.0, 1.0)     # полёт: пружинисто вверх
 		else:
-			bob_t = -0.03 * sin(PI * q)
+			bob_t = -.02*cos(TAU*(q-.12))-.009
 		if heavy_walk:
 			bob_t = -0.05 * absf(sin(TAU * _phase))
 		if limp and fposmod(_phase, 1.0) < f:
 			bob_t -= 0.04
-		if powder > 0.0:
-			# Перенос веса вместо беговой пружины, без отдельной тряски камеры.
-			bob_t = lerpf(bob_t, -0.035 - 0.035 * sin(PI * q), powder)
-			lean_t -= 0.085 * powder * _amp
+		if trudge>.01:
+			var plant:=smoothstep(.02,.33,q)*(1.-smoothstep(.34,.89,q))
+			bob_t=lerpf(bob_t,-.037-.06*plant,trudge)
+			lean_t-=(.15+.04*plant)*trudge*_amp
+			roll_t+=cos(TAU*(_phase-.13))*.073*trudge*_amp
+			twist_t+=sin(TAU*(_phase-.06))*.106*trudge*_amp
 		pelvis_y = HIP_H + bob_t * _amp
 		if quiet:
 			crouch -= 0.07
@@ -1397,7 +1548,7 @@ func animate(delta: float, st: Dictionary) -> void:
 		# в поворот — крен как у бегуна на вираже, лёгкая перекачка с ноги на ногу
 		lean_t += -(0.05 + 0.2 * clampf(spd / 11.0, 0.0, 1.0) + 0.1 * ath * ath) * _amp
 		lean_t += clampf(_acc.z * 0.014, -0.24, 0.24)
-		twist_t = sin(TAU * _phase) * (0.12 + 0.13 * ath) * _amp
+		twist_t = cos(TAU * _phase - .32) * (.085 + .087 * ath) * _amp * -_move_dir.z
 		roll_t = clampf(-_yaw_rate * spd * 0.016, -0.32, 0.32) + sin(TAU * _phase) * 0.035 * ath
 		if heavy_walk:
 			roll_t += sin(TAU * _phase) * 0.09 * _amp     # переваливается с ноги на ногу
@@ -1456,8 +1607,15 @@ func animate(delta: float, st: Dictionary) -> void:
 			# прикручиваю: наклонился к гнезду; на разряде отпрянул
 			var rpt: Vector3 = rep["socket"]
 			var rk0 := float(rep["k"])
-			lean_t -= 0.28
-			crouch -= 0.3 if rpt.y < _vis.global_position.y + 0.7 else 0.07
+			var kneel := 1.0-smoothstep(.67,1.14,rpt.y-_vis.global_position.y)
+			var lock := smoothstep(0.,.16,rk0)*(1.-smoothstep(.92,1.,rk0))
+			var side_r := -1. if String(rep["kind"]).ends_with("_l") else 1.
+			lean_t -= (.19+.28*kneel)*lock
+			twist_t += side_r*.15*lock
+			crouch -= (.065+.27*kneel)*lock
+			foot_t[0].z -= .18*lock
+			foot_t[1].z += .24*lock
+			pitch_t[1] -= .53*lock*kneel
 			if rk0 > 0.76 and rk0 < 0.84:
 				lean_t += 0.4 * sin((rk0 - 0.76) / 0.08 * PI)
 		if not rip.is_empty():
@@ -1486,7 +1644,7 @@ func animate(delta: float, st: Dictionary) -> void:
 			# замах: откидываюсь назад, плечи разворачиваются, присаживаюсь
 			var ce := smoothstep(0.0, 1.0, tch)
 			lean_t += 0.28 * ce
-			twist_t += (0.48 if cl != null else 0.34) * ce
+			twist_t += (0.48 if cl != null else 0.34) * ce * (1. if (limb_mask & ~ice_mask & 2) != 0 else -1.)
 			roll_t -= (0.14 if cl != null else 0.06) * ce
 			crouch -= 0.08 * ce
 		if _reach_t > 0.0:
@@ -1506,7 +1664,11 @@ func animate(delta: float, st: Dictionary) -> void:
 			twist_t -= 0.35 * sin(PI * (1.0 - _punch_t / 0.35))
 		if _throw_t > 0.0:
 			var tu := 1.0 - _throw_t / maxf(_throw_dur, 0.01)
-			var tk := smoothstep(0.0, 0.28, tu) * (1.0 - smoothstep(0.32, 1.0, tu))
+			var tk := smoothstep(0.0,.22,tu)*(1.0-smoothstep(.3,.93,tu))
+			var settle := sin(PI*smoothstep(.48,1.,tu))
+			lean_t += .08*settle
+			roll_t += _throw_side*(.12*tk-.047*settle)
+			foot_t[0 if _throw_side > 0 else 1].z -= .16*tk
 			lean_t -= 0.36 * tk
 			twist_t -= 0.42 * _throw_side * tk
 			crouch -= 0.08 * tk
@@ -1536,9 +1698,19 @@ func animate(delta: float, st: Dictionary) -> void:
 	# порывы сглажены — иначе корпус и рука дёргаются на каждом порыве
 	_wind_l = _wind_l.lerp(inv * (st["wind"] as Vector3), clampf(delta * 2.5, 0.0, 1.0))
 	var wl := _wind_l
+	if discharge > 0.0 and not dead:
+		lean_t += .165*discharge
+		crouch -= .126*discharge
+		foot_t[0].z -= .18*discharge
+		foot_t[1].z += .2*discharge
 	var wmag := minf(wl.length() / 6.0, 1.0)
 	if wmag > 0.05 and not dead and not carried:
-		var jit := 0.35 if fp_on else 1.0          # от 1-го лица дрожь мельче — это же камера
+		if on_floor and int(st.get("mpose",0)) == 0:
+			crouch -= .11*wmag
+			for i in 2:
+				var widen := -1. if i==0 else 1.
+				foot_t[i] += Vector3(widen*.068,0.,widen*.134*signf(wl.z))*wmag*(1.-_amp*.76)
+		var jit := 0.19 if fp_on else .66          # от 1-го лица дрожь мельче — это же камера
 		lean_t += clampf(-wl.z * 0.07, -0.35, 0.35) + sin(_t * 33.0) * 0.04 * wmag * jit
 		roll_t += clampf(wl.x * 0.07, -0.35, 0.35) + sin(_t * 29.0 + 1.3) * 0.05 * wmag * jit
 	if stagger > 0.0:
@@ -1610,13 +1782,17 @@ func animate(delta: float, st: Dictionary) -> void:
 	elif legs_n == 0 and normal_pose:
 		# без ног: лёжа ползу на руках (без рук — извиваюсь)
 		crawling = true
-		if spd > 0.15:
-			_crawl = fposmod(_crawl + delta * (0.8 + spd * 0.9), 1.0)
-		pelvis_y = 0.27
+		_pull = move_toward(_pull, smoothstep(.06,.68,spd), delta*4.)
+		# One planted palm travels 0.59 m in 55% of the cycle.
+		_crawl = fposmod(_crawl + delta * minf(spd*.55/.59,1.98),1.)
+		var stroke := TAU*(_crawl + (.5 if arms_n==1 and (work & 2)!=0 else 0.))
+		var haul := sin(stroke * (2.0 if arms_n == 2 else 1.0))*_pull
+		pelvis_y = .241+.032*haul
 		crouch = 0.0
-		lean_t = -1.32 + (sin(_crawl * TAU * 2.0) * 0.06 if arms_n == 0 else 0.0)
-		roll_t = sin(_crawl * TAU) * (0.1 if arms_n > 0 else 0.25)
-		twist_t = sin(_crawl * TAU) * 0.12
+		lean_t = -1.29-.073*haul
+		roll_t = sin(stroke)*(.129 if arms_n > 0 else .22)*_pull
+		twist_t = cos(stroke-.32)*.145*_pull
+		if arms_n == 1: roll_t += .098 if work & 1 else -.098
 		# вмёрзшие ноги — прямые, тянутся по снегу позади
 		for li in 2:
 			if (limb_mask & (4 << li)) != 0:
@@ -1686,7 +1862,6 @@ func animate(delta: float, st: Dictionary) -> void:
 		pitch_t[li2] = -0.5 * kk
 
 	# шаг 73: позы на Пике (подсадка, стена, вылезти на уступ, подтянуть, ворот, оттяжка, дрова)
-	var mp := int(st.get("mpose", 0))
 	if mp != 17:
 		_f17.clear()
 	if mp > 0 and not dead and not swim and not carried and legs_n == 2:
@@ -1937,6 +2112,14 @@ func animate(delta: float, st: Dictionary) -> void:
 					lean17 = -0.16 * smoothstep(0.1, 0.5, ph17l) * (1.0 - smoothstep(0.55, 0.7, ph17l)) + 0.1 * sin(clampf((ph17l - 0.55) / 0.3, 0.0, 1.0) * PI)
 				lean_t = 0.08 + lean17
 				crouch = -0.05
+				if arms_n == 1:
+					var arm_side := -1.0 if (work & 1) != 0 else 1.0
+					var plant := sin(PI*ph17l)
+					twist_t += arm_side*(.14+.19*plant)
+					roll_t += arm_side*(.105-.19*plant)
+					crouch -= .12*plant
+					lean_t -= .145*plant
+					foot_t[0 if arm_side > 0 else 1].x -= arm_side*.125
 			19:
 				# шаг 80: вылезаю на ледорубах: ноги шагают по скале вверх → колено на край → встаю
 				if mk < 0.5:
@@ -2091,6 +2274,13 @@ func animate(delta: float, st: Dictionary) -> void:
 		_drag_fx[li].emitting = bad_leg and (dragging or crawling) and spd > 0.25 and on_floor
 
 	# ---------------- таз и корпус (пружины) ----------------
+	if st.get("sled",false):
+		pelvis_y=.97
+		lean_t=-.23
+		crouch=0.
+		for leg in 2:
+			foot_t[leg]=Vector3(-.43 if leg==0 else .43,.57,-.15)
+			pitch_t[leg]=0.
 	var y_t := pelvis_y + crouch
 	if st["just_landed"]:
 		_bob_v -= clampf(float(st["land_speed"]) * 0.35, 0.8, 4.0)
@@ -2129,8 +2319,10 @@ func animate(delta: float, st: Dictionary) -> void:
 	var gdrop := minf(_gnd[0], _gnd[1]) if on_floor and not swim and mp != 50 else 0.0
 
 	var sway_x := 0.0
-	if walking and f >= 0.4:
-		sway_x = sin(TAU * _phase) * 0.025 * _amp
+	if walking and legs_n == 2 and not belly_on and sit_k < .05:
+		sway_x = -cos(TAU * (_phase - .5*f)) * lerpf(.033,.014,stride) * _amp
+	elif crawling:
+		sway_x = -.037*sin(TAU*_crawl)*_pull
 	pelvis.position = Vector3(sway_x, HIP_H + _bob + gdrop, 0.0)
 	pelvis.rotation = Vector3(0.0, _twist, _roll * 0.3)
 	var breathe := sin(_t * (2.6 if exhausted else 1.7)) * (0.014 if exhausted else 0.006)
@@ -2222,7 +2414,23 @@ func animate(delta: float, st: Dictionary) -> void:
 		var ft := foot_t[i] + Vector3(0, (_gnd[i] if on_floor and not swim else 0.0), 0)
 		if air or swim or carried or tumble:
 			ft.y += pelvis.position.y - HIP_H
-		var k := clampf(delta * (25.0 if on_floor else 10.0), 0.0, 1.0)
+		var k := 1.0-exp(-delta*(31.0 if on_floor else 12.0))
+		# Pin the sole through stance. Release early for toe-off and on sharp turns.
+		var loaded: bool = walking and normal_pose and legs_n == 2 and _stance[i] and _amp > .75 and mp == 0 and not st["sliding"] and not st["slipping"] and sit_k < .01
+		if loaded:
+			var phase := fposmod(_phase+i*.5,1.)/f
+			var ground: Vector3 = vis_tx*ft
+			var plant: Vector3 = _plants[i]
+			if not plant.is_finite() or plant.distance_to(ground) > .21:
+				plant = ground
+				_plants[i] = plant
+			var local := vis_tx.affine_inverse()*plant
+			local.y = ft.y
+			ft = ft.lerp(local,1.-smoothstep(.59,.98,phase))
+			k = maxf(k,.94)
+		else:
+			_plants[i] = Vector3.INF
+			if walking: k = maxf(k,.65)
 		_feet[i] = _feet[i].lerp(ft, k)
 		_pitch[i] = lerpf(_pitch[i], pitch_t[i], k)
 		var heel_up := maxf(-_pitch[i], 0.0)
@@ -2231,6 +2439,8 @@ func animate(delta: float, st: Dictionary) -> void:
 		var side := _vis.global_basis.x * s
 		var up_v := _vis.global_basis.y
 		var pole := hip + fwd * 0.9 + side * 0.12 - up_v * 0.2
+		if swim:
+			pole=hip+fwd*.53+side*.126-up_v*(.32+.51*_drive)
 		if sit_k > 0.001:
 			pole = pole.lerp(hip + fwd * 0.45 + side * 0.15 + up_v * 1.0, sit_k)
 		if (ice_mask & (4 << i)) != 0:
@@ -2246,11 +2456,12 @@ func animate(delta: float, st: Dictionary) -> void:
 		(lg["shin"] as Node3D).global_transform = Transform3D(seg_basis(end - knee, pd), knee)
 		var by := _vis.global_basis.orthonormalized() * Basis(Vector3.UP, _twist * 0.3 - s * 0.06 - toe_yaw[i]) * Basis(Vector3.RIGHT, _pitch[i])
 		(lg["boot"] as Node3D).global_transform = Transform3D(by, end)
-		if snow_step == i:
+		if snow_step == i and normal_pose and (work & (4<<i))!=0:
+			_step_index=(_step_index+1)%4
+			FIELD_SFX.nearby(_vis,end,"snow"+str(_step_index),-18. if quiet else (-9. if running else -13.),13.)
 			var fx := st.get("step_fx") as GPUParticles3D
-			if fx != null:
-				fx.global_position = end + Vector3.UP * 0.06
-				fx.restart()
+			var layer:=get_tree().get_first_node_in_group("snow_layer")
+			if layer: layer.boot_contact(end,-by.z,fx)
 		# гидравлика: корпус на бедре, шток — на голени
 		var tb := (lg["thigh"] as Node3D).global_transform
 		var sb := (lg["shin"] as Node3D).global_transform
@@ -2302,7 +2513,8 @@ func animate(delta: float, st: Dictionary) -> void:
 			and rrole == 0 and cl == null and not fp_on:
 		wind_tw = clampf((wmag - 0.45) / 0.3, 0.0, 1.0)
 		var side := 1 if wl.x <= 0.0 else 0
-		if _wind_arm < 0 or (side != _wind_arm and absf(wl.x) > wl.length() * 0.35):
+		if (work & (1 << side)) == 0: side = 1-side
+		if _wind_arm < 0 or (work & (1 << _wind_arm)) == 0 or (side != _wind_arm and absf(wl.x) > wl.length() * 0.35):
 			want_arm = side
 	if want_arm != _wind_arm:
 		wind_tw = 0.0
@@ -2340,11 +2552,12 @@ func animate(delta: float, st: Dictionary) -> void:
 		and rope_st == 0 and rrole == 0 and not tied and rep.is_empty() and rip.is_empty() \
 		and not bool(st.get("dig", false)) and int(st.get("mpose", 0)) == 0 and not bool(st.get("frozen", false))
 	winch_free = free_hands
-	var shield := free_hands and wind_speed > (4.0 if _fp_guard > 0.0 else 6.5)
+	var shield := free_hands and arms_n > 0 and discharge < .1 and wind_speed > (4.0 if _fp_guard > 0.0 else 6.5)
 	if not fp_on:
 		_fp_guard = 0.0
-	if _fp_guard <= 0.0:
-		_fp_guard_arm = 0 if (limb_mask & ~ice_mask & 1) != 0 else 1
+	if _fp_guard <= 0.0 or (_fp_guard_arm >= 0 and (work & (1 << _fp_guard_arm)) == 0):
+		_fp_guard_arm = 1 if wl.x < -.5 else 0
+		if (work & (1 << _fp_guard_arm)) == 0: _fp_guard_arm = 1-_fp_guard_arm
 	_fp_guard = move_toward(_fp_guard, 1.0 if shield else 0.0, delta * (2.1 if shield else 1.55))
 	_fp_guard_weight = 0.0
 	var steady := maxf(smoothstep(0.0, 0.38, _fp_guard), smoothstep(4.0, 7.0, wind_speed)) if fp_on else 0.0
@@ -2418,7 +2631,8 @@ func animate(delta: float, st: Dictionary) -> void:
 		var curl := 0.35 + 0.55 * run_k
 		# шаг 124: руки бегуна — локоть ~90°, кулак ходит от бедра (сзади) до подбородка (спереди, чуть к центру),
 		# на махе назад локоть раскрывается; на трусце — мягче и ниже
-		var sw_ph := -cos(TAU * fposmod(_phase + i * 0.5, 1.0))
+		var arm_phase := TAU*(_phase + i*.5) + .36
+		var sw_ph := -cos(arm_phase)*clampf(-_move_dir.z,-1.,1.)
 		var swing := sw_ph * _amp * lerpf(0.35 + 0.45 * run_k, 0.5 + 0.5 * ath, minf(ath * 3.0, 1.0)) * (0.4 if heavy_walk else 1.0)
 		var v_hang := Vector3(s * 0.08, -0.57, 0.03)
 		var v_bent := Vector3(s * 0.05, -0.33, -0.2)
@@ -2465,9 +2679,10 @@ func animate(delta: float, st: Dictionary) -> void:
 			v = Vector3(s * (0.4 + 0.08 * sin(kw * 0.5)), 0.15 + sin(kw) * 0.42, -0.05 + cos(kw) * 0.32)
 			curl = 0.0
 		elif swim:
-			var c := _swim + i * 0.0
-			v = Vector3(s * (0.2 + 0.2 * cos(c)), -0.08 + 0.12 * sin(c), -0.38 - 0.15 * sin(c))
-			curl = 0.1
+			var phase:=fposmod(_swim+i*.5,1.)
+			var offset:=_stroke_offset(s,phase)
+			v=tx.basis.orthonormalized().transposed()*(_vis.global_basis.orthonormalized()*offset)
+			curl=.08+.21*sin(phase*PI)
 			if wave_help and i == 1:
 				v = Vector3(s * 0.3 + sin(_t * 9.0) * 0.15, 0.78, -0.05)
 				curl = 0.0
@@ -2492,6 +2707,9 @@ func animate(delta: float, st: Dictionary) -> void:
 			curl = 0.6
 		else:
 			v = Basis(Vector3.RIGHT, swing) * v
+			v.x += (.061*cos(arm_phase)*_move_dir.x - .032*s*maxf(0.,sw_ph))*_amp
+			v.y += (.028+.029*ath)*_amp*maxf(0.,sin(arm_phase+.32))
+			v.z -= .04*_amp*(1.-absf(sw_ph))
 		# жесты от скуки
 		var fu := clampf(_fidget_t / maxf(_fidget_len, 0.01), 0.0, 1.0)
 		var fk := sin(PI * fu)
@@ -2517,6 +2735,8 @@ func animate(delta: float, st: Dictionary) -> void:
 			if _flex_t <= 0.0:
 				_flex_t = randf_range(5.0, 10.0)
 				_flex = 1.0
+		if trudge>.01 and normal_pose and carry==0 and not arm_iced and mp==0 and rope_st==0 and lift==null:
+			v+=Vector3(s*.084,.109,-.085)*trudge*_amp
 		free = sh_l + v
 		free += Vector3(clampf(-_acc.x * 0.004, -0.12, 0.12), 0.0, clampf(-_acc.z * 0.004, -0.12, 0.12))
 		free.y += breathe * 2.0
@@ -2548,6 +2768,17 @@ func animate(delta: float, st: Dictionary) -> void:
 			var follow := back_cock.lerp(fwd_whip, w_ext)
 			free = free.lerp(follow, 1.0 - w_ret)
 			curl = lerpf(0.85, 0.12, smoothstep(0.05, 0.28, tu_l)) * (1.0 - w_ret) + curl * w_ret
+		if _throw_t > 0.0 and _throw_kind == 0 and carry == 0 and not _was_lifting:
+			var u := 1.-_throw_t/_throw_dur
+			var drive := smoothstep(0.,.21,u)
+			var follow := smoothstep(.22,.72,u)
+			var release := 1.-smoothstep(.35,1.,u)
+			var palm := sh_l+Vector3(-s*(.12+.05*follow),.06-.32*follow,-.55+.18*follow)
+			free = free.lerp(palm, drive*release*(1. if s==_throw_side else .74))
+			curl = lerpf(curl,.045,release*drive)
+		if discharge > 0. and not crawling:
+			free = free.lerp(sh_l+Vector3(.108*s,-.27,-.32 if fp_on else .15),discharge)
+			curl = lerpf(curl,.93,discharge)
 		if steady > 0.0 and fp_free:
 			free = free.lerp(sh_l + Vector3(s * 0.065, -0.5, -0.09), steady)
 			curl = lerpf(curl, 0.26, steady)
@@ -2708,41 +2939,32 @@ func animate(delta: float, st: Dictionary) -> void:
 			hold = true
 			curl = 0.3
 		elif _reach_t > 0.0:
-			hold_wrist = tx * Vector3(s * 0.2, -0.2, -0.55)
+			var grasp_u := 1.-_reach_t/.35
+			hold_wrist = tx * Vector3(s * (.31-.115*sin(grasp_u*PI)), -.045-.143*sin(grasp_u*PI), -.24-.285*sin(grasp_u*PI))
 			hold_basis = _hand_basis((-up * 0.6 + fwd * 0.4).normalized(), up * s)
 			hold = true
-			curl = 0.1
+			curl = .08+.71*smoothstep(.42,.78,grasp_u)
 		# --- руки без ног, на одной ноге, деталь на плече, ремонт, «оторвать», меня тянут за руку ---
 		if crawling and not hold and not arm_iced:
 			# ползу: рука тянется вперёд, упирается в снег и подтягивает корпус
-			var ph := fposmod(_crawl + i * 0.5, 1.0)
-			var reach := 0.0
-			var lift_c := 0.0
-			if ph < 0.55:
-				reach = lerpf(0.8, 0.2, ph / 0.55)
-			else:
-				var u := (ph - 0.55) / 0.45
-				reach = lerpf(0.2, 0.8, u)
-				lift_c = sin(u * PI) * 0.15
-			var gpt := _vis.global_position + fwd * reach + right * s * 0.3 + up * (0.04 + lift_c)
+			var ph := fposmod(_crawl + i*.5,1.)
+			var sweep := clampf((ph-.55)/.45,0.,1.)
+			var reach := lerpf(.84,.25,ph/.55) if ph < .55 else lerpf(.25,.84,smoothstep(0.,1.,sweep))
+			var lift_c := sin(PI*sweep)*_pull
+			var across := right*s*(.315+.12*lift_c)
+			var travel_dir := _vis.global_basis*_move_dir
+			var along := fwd*.55+travel_dir*((reach-.55)*_pull)
+			var gpt := _vis.global_position+along+across+up*(.039+.137*lift_c)
 			if fp_on:
-				# шаг 138: от 1-го лица — гребки перед глазами: рука взлетает дугой, падает далеко впереди головы,
-				# упирается и подтягивает тело (уходит под подбородок, из кадра) — по очереди
-				var hg := Vector3(head.global_position.x, _vis.global_position.y, head.global_position.z)
-				var rk := reach
-				var lk := lift_c * 2.2
-				if ph >= 0.55:
-					var u2 := (ph - 0.55) / 0.45
-					rk = lerpf(0.2, 1.1, smoothstep(0.0, 1.0, u2))
-					lk = sin(u2 * PI) * 0.24
-				else:
-					rk = lerpf(1.1, 0.2, smoothstep(0.0, 1.0, ph / 0.55))
-				gpt = hg + fwd * (rk - 0.15) + right * s * lerpf(0.36, 0.26, rk / 1.1) + up * (0.05 + lk)
-			hold_basis = _hand_basis((fwd * 0.6 - up * 0.8).normalized(), right * s)
-			hold_wrist = gpt + up * HAND
+				gpt += fwd*(.069+.082*lift_c)+up*.044*lift_c
+				var show := smoothstep(.5,.82,reach)*_pull
+				gpt = gpt.lerp(_fp_into_view(gpt,i,.24,.89),show*.91)
+			var finger_dir := (fwd*.86-up*(.38+.51*lift_c)-right*s*.21).normalized()
+			hold_basis = _hand_basis(finger_dir,right*s)
+			hold_wrist = gpt + up*(.066+.038*lift_c)
 			hold = true
-			curl = 0.45
-			pole_l = Vector3(s * 0.8, 0.2, 0.1)
+			curl = .14+.38*lift_c
+			pole_l = Vector3(s*.82,.18,.27)
 		elif one_leg and not hold:
 			# руки в стороны — ловлю равновесие
 			hold_wrist = tx * (sh_l + Vector3(s * 0.42, -0.22 + 0.1 * sin(_t * 6.0 + i * 2.0), -0.08))
@@ -2813,9 +3035,10 @@ func animate(delta: float, st: Dictionary) -> void:
 				p1 -= bo * p1.dot(bo)
 				p1 = p1.normalized() if p1.length() > 0.01 else -up
 				var p2 := bo.cross(p1)
-				var rr := sin(lk * TAU * 3.0) * 0.5
+				var drive := fposmod(lk*2.,1.)
+				var rr := .63*(smoothstep(.0,.65,drive)-smoothstep(.66,1.,drive))-.28
 				var shaft := (p1 * cos(rr) + p2 * sin(rr)).normalized()
-				var head_p := bp + bo * 0.02
+				var head_p := bp + bo * (.02+.026*smoothstep(.86,1.,lk))
 				var palm := head_p + shaft * 0.15
 				hold_basis = _hand_basis(bo.cross(shaft).normalized() * s, -shaft * s)
 				hold_wrist = palm + hold_basis.y * HAND
@@ -2831,6 +3054,34 @@ func animate(delta: float, st: Dictionary) -> void:
 				curl = 1.0
 			hold = true
 			pole_l = Vector3(s * 0.7, -0.4, 0.3)
+			if rep["target"] == _vis.get_parent():
+				# Reach around the breastplate, keeping the elbow ahead of
+				# the ribs. The socket wrench extends to span the opposite shoulder.
+				var local_goal := tx.affine_inverse() * hold_wrist
+				var engage := smoothstep(.015,.18,rk)
+				var shoulder_job := String(rep["kind"]).begins_with("arm")
+				var across := -.123 if shoulder_job else -.032
+				var tool_h := .328 if shoulder_job else .023
+				var wrist_h := clampf(local_goal.y,tool_h-.095,tool_h+.083)
+				var service := Vector3(s*across,wrist_h,-.315-.025*sin(PI*rk))
+				if shoulder_job:
+					service.y += .034*sin(TAU*2.*(rk-BOLT_K0)/BOLT_DK)
+				hold_wrist = hold_wrist.lerp(tx*service, engage)
+				var to_joint := (px.origin-hold_wrist).normalized()
+				hold_basis = _hand_basis(to_joint,tx.basis.y*s)
+				pole_l = Vector3(s*.32,-.59,-1.)
+		if not st.get("work",[]).is_empty():
+			hold_wrist = vis_tx * st.work[i]
+			hold_basis = _hand_basis((fwd-right*s*.53).normalized(),up*s)
+			hold = true
+			curl = .89
+			pole_l = Vector3(s*.6,-.52,.05)
+		if st.get("sled",false):
+			hold_wrist = vis_tx * Vector3(s*.36,1.18,-.494)
+			hold_basis = _hand_basis((fwd-up*.4).normalized(),up*s)
+			hold = true
+			curl = .94
+			pole_l = Vector3(s*.57,-.63,.19)
 		if not rip.is_empty():
 			# вцепился в руку/ногу друга обеими руками, тяну рывками
 			var gp: Vector3 = rip["grip"]
@@ -3763,7 +4014,10 @@ func animate(delta: float, st: Dictionary) -> void:
 			if mpo not in [28, 29, 53] and not (mpo == 23 and float(st.get("mpose_k", 0.0)) >= 1.0) and not on_spire and not field_swing and not fp_rope_cam and mpo != 22 and not (mpo == 19 and climbing in [9, 14]):
 				var kk := float(_fp_show[i])
 				var bottom := 0.74
-				if ath > 0.15 and not hold and not act and not crawling:
+				if not hold and not act and not crawling and (discharge > 0. or _throw_t > 0.):
+					kk = maxf(discharge*.74,sin(PI*_throw_t/_throw_dur))
+					bottom = .78
+				elif ath > 0.15 and not hold and not act and not crawling:
 					# шаг 124: бегу — кулаки по очереди взлетают в нижнюю часть кадра (на трусце — мелькают у края)
 					var wl2 := tx.affine_inverse() * wrist
 					var kr := (1.0 - steady) * (0.5 + 0.45 * ath) * smoothstep(-0.02, -0.2, wl2.z)
@@ -3794,6 +4048,9 @@ func animate(delta: float, st: Dictionary) -> void:
 		if fp_on and mpo == 22:
 			# Плечо подаётся за рукой в пределах хода сустава.
 			S += (_fit_reach(S, wrist) - S).limit_length(0.05)
+		if swim and not arm_iced and not hold and rrole==0 and not wave_help:
+			var recovery:=smoothstep(.49,.69,fposmod(_swim+i*.5,1.))*(1.-_depth_blend)
+			pole_l=Vector3(s*.61,.12+.38*recovery,.28)
 		var pole := S + tx.basis * pole_l
 		var sol := ik2(S, wrist, UPPER, FORE, pole)
 		var elbow: Vector3 = sol[0]
@@ -3803,6 +4060,15 @@ func animate(delta: float, st: Dictionary) -> void:
 		var fb := seg_basis(end - elbow, -pd)
 		(am["fore"] as Node3D).global_transform = Transform3D(fb, elbow)
 		var hb := fb
+		if swim and not arm_iced and not hold and rrole==0 and not wave_help:
+			var phase:=fposmod(_swim+i*.5,1.)
+			var pull:=smoothstep(.07,.26,phase)*(1.-smoothstep(.46,.79,phase))
+			var palm:=_hand_basis((fwd*(1.-pull*.84)-Vector3.UP*(.12+pull)).normalized(),_vis.global_basis.x*s)
+			hb=fb.slerp(palm,.7*_drive)
+			if _entry_hand==i:
+				stroke_entered.emit(i,end,_drive)
+				_stroke_index=(_stroke_index+1)%4
+				FIELD_SFX.nearby(_vis,end,"stroke"+str(_stroke_index),lerpf(-14.,-5.,_drive),14.)
 		if hw > 0.0:
 			hb = Basis(fb.get_rotation_quaternion().slerp(hold_basis.get_rotation_quaternion(), hw))
 		(am["hand"] as Node3D).global_transform = Transform3D(hb, end)
@@ -4221,17 +4487,6 @@ func _build_details() -> void:
 		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		add_child(mi)
 		_hose.append(mi)
-	# огоньки на груди слева
-	var cols := [Color(0.3, 1.0, 0.4), Color(1.0, 0.8, 0.2), Color(1.0, 0.25, 0.2)]
-	for k in 3:
-		var x := -0.17
-		var y := 0.4 - k * 0.045
-		var e := 1.0 - pow(x / 0.33, 2.0) - pow((y - 0.3) / 0.224, 2.0)
-		var z := -0.241 * sqrt(maxf(e, 0.0)) - 0.006
-		var m := _plain(cols[k], 0.0, 0.3, 3.0)
-		_leds.append(m)
-		var led := _part(torso, _sphere(0.013, -1.0, 8), m, Vector3(x, y, z))
-		no_frost.append(led)
 	# налобный фонарь
 	_part(head, _cyl(0.032, 0.036, 0.06, 12), _armor("steel"), Vector3(0.14, 0.1, -0.11), Vector3(PI * 0.5, 0, 0))
 	var lens := _part(head, _sphere(0.026, -1.0, 10), _plain(Color(1.0, 0.95, 0.8), 0.0, 0.2, 4.0), Vector3(0.14, 0.1, -0.142))
@@ -4290,12 +4545,6 @@ func _update_details(_delta: float, st: Dictionary) -> void:
 			var x := y.cross(Vector3.UP if absf(y.y) < 0.95 else Vector3.RIGHT).normalized()
 			_hose[k].global_transform = Transform3D(Basis(x, y * len, x.cross(y)), (prev + q) * 0.5)
 		prev = q
-	# огоньки: зелёный дышит, жёлтый — мало сил, красный — мало корпуса
-	var hp: float = st["hp"]
-	var stam: float = st["stamina"]
-	_leds[0].emission_energy_multiplier = 1.5 + sin(_t * 2.0) * 1.2
-	_leds[1].emission_energy_multiplier = 4.0 if stam < 0.3 and fmod(_t, 0.6) < 0.3 else 0.3
-	_leds[2].emission_energy_multiplier = 4.0 if hp < 0.4 and fmod(_t, 0.4) < 0.2 else 0.2
 	_lamp_light.visible = not bool(st["dead"])
 
 
@@ -4322,6 +4571,8 @@ func _build_limb_details() -> void:
 	_wrench_hand.top_level = true
 	add_child(_wrench_hand)
 	_wrench_shape(_wrench_hand, Vector3.ZERO, Vector3(PI * 0.5, 0, 0))
+	_wrench_slide = _part(_wrench_hand, _box(Vector3(.017,.014,1)), _plain(Color(.59,.68,.73)), Vector3.ZERO)
+	_wrench_slide.visible = false
 	# провода между гнездом и рукой/ногой, когда её тянут
 	var wcols2 := [Color(0.85, 0.15, 0.1), Color(0.95, 0.8, 0.15), Color(0.15, 0.4, 0.9)]
 	for k in 3:
@@ -4710,6 +4961,9 @@ static func _copy_limb_meshes(src: Node3D, joints: Dictionary) -> Node3D:
 		var mi := MeshInstance3D.new()
 		mi.mesh = src.mesh
 		mi.material_override = src.material_override
+		if src.name == "Gauntlet":
+			# The donor may get a different sleeve before this part is picked up.
+			mi.material_override = src.material_override.duplicate()
 		dst = mi
 	else:
 		dst = Node3D.new()
@@ -5031,6 +5285,7 @@ func _restore_debris() -> void:
 ## После поз: ключ в руке, провода растяжки, летящие болты, пот, звёздочки
 func _post_limb_fx(delta: float, tumble: bool, flop: float, rep: Dictionary) -> void:
 	var show_wr := not rep.is_empty() and float(rep["k"]) > 0.08 and (limb_mask & 3) != 0
+	_wrench_slide.visible = false
 	_wrench_hand.visible = show_wr
 	_wrench_holster.visible = not show_wr
 	if show_wr:
@@ -5045,6 +5300,11 @@ func _post_limb_fx(delta: float, tumble: bool, flop: float, rep: Dictionary) -> 
 			var yy := (ax - zz * ax.dot(zz))
 			yy = yy.normalized() if yy.length() > 0.01 else Vector3.UP
 			_wrench_hand.global_transform = Transform3D(Basis(yy.cross(zz), yy, zz), head_p - zz * 0.09)
+			var span := palm.distance_to(head_p) - .14
+			if span > .01:
+				_wrench_slide.visible = true
+				_wrench_slide.position.z = -.05-span*.5
+				_wrench_slide.scale.z = span+.028
 		else:
 			_wrench_hand.global_transform = hand * Transform3D(Basis.IDENTITY, Vector3(0, -HAND - 0.02, 0))
 	_wr = {}
@@ -5396,20 +5656,39 @@ static func _fit_reach(S: Vector3, wrist: Vector3) -> Vector3:
 	return S + sd * ((d - reach) / d) if d > reach else S
 
 
-## Решить 2-суставную ИК руки и применить к верхнему плечу, предплечью и кисти
-func _pose_frozen_arms() -> void:
-	if torso == null:
-		return
-	var tx := torso.global_transform
-	var fwd := -tx.basis.z.normalized()
-	var up := tx.basis.y.normalized()
+## Сначала сковывает ноги. Пока лёд поднимается, плечи распрямляются,
+## а кисти замирают у внутренней поверхности глыбы. Все координаты местные.
+func _pose_frozen_arms(growth:float) -> void:
+	if torso == null: return
+	if not _lock_pose:
+		_lock_pose=true
+		_lock_start=torso.transform
+		_lock_hands.clear()
+		for i in 2:
+			_lock_hands.append(torso.global_transform.affine_inverse()*hand_xform(i))
+	var settle:=smoothstep(.01,.58,growth)
+	var final:=Transform3D(Basis.from_euler(Vector3(-.09,.025,-.03)),_lock_start.origin)
+	torso.transform=_lock_start.interpolate_with(final,settle)
+	var tx:=torso.global_transform
+	var fwd:=-tx.basis.z.normalized()
+	var up:=tx.basis.y.normalized()
+	if growth>=.58:
+		_lean=-.09
+		_lean_v=0.
+		_roll=-.03
+		_bob_v=0.
 	for i in 2:
-		if (limb_mask & (1 << i)) == 0:
-			continue
-		var s: float = (_arms[i] as Dictionary)["s"]
-		var wrist := tx * Vector3(s * 0.25, 0.46, -0.40)
-		var hb := _hand_basis((up * 0.72 + fwd * 0.68).normalized(), -fwd * s)
-		_apply_arm_ik(i, wrist, hb, Vector3(s * 0.7, -0.55, 0.25))
+		if (limb_mask & (1<<i))==0: continue
+		var side:float=_arms[i]["s"]
+		var start:=tx*_lock_hands[i]
+		var k:=smoothstep(.02+i*.06,.53+i*.12,growth)
+		var target:=Vector3(side*.255,.472+.065*side,-.394+.025*side)
+		var wrist:=start.origin.lerp(tx*target,k)
+		var hb:=_hand_basis((up*.75+fwd*.66).normalized(),-fwd*side)
+		var rot:=start.basis.orthonormalized().slerp(hb,k)
+		_apply_arm_ik(i,wrist,rot,Vector3(side*.70,-.52,.23))
+		_hand_p[i]=tx.affine_inverse()*wrist
+		_hand_v[i]=Vector3.ZERO
 
 
 func _apply_arm_ik(i: int, wrist: Vector3, hb: Basis, pole_l: Vector3, lock_reach := false, frame := Transform3D.IDENTITY) -> Vector3:

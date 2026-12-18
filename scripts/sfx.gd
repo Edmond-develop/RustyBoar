@@ -5,10 +5,27 @@ extends RefCounted
 
 const RATE := 22050
 static var _cache := {
-	"ice_crack": preload("res://assets/audio/ice_crack.res"),
-	"ice_crack1": preload("res://assets/audio/ice_crack1.res"),
-	"ice_crack2": preload("res://assets/audio/ice_crack2.res"),
-	"ice_break": preload("res://assets/audio/ice_break.res"),
+	"embers": preload("res://assets/audio/field/embers.wav"),
+	"ice_break": preload("res://assets/audio/field/ice_break.wav"),
+	"ice_chip": preload("res://assets/audio/field/ice_chip.wav"),
+	"ice_crack": preload("res://assets/audio/field/ice_crack.wav"),
+	"ice_crack1": preload("res://assets/audio/field/ice_crack1.wav"),
+	"ice_crack2": preload("res://assets/audio/field/ice_crack2.wav"),
+	"ice_crack_hi": preload("res://assets/audio/field/ice_crack_hi.wav"),
+	"ice_lock": preload("res://assets/audio/field/ice_lock.wav"),
+	"ice_release": preload("res://assets/audio/field/ice_release.wav"),
+	"plunge": preload("res://assets/audio/field/plunge.wav"),
+	"snow0": preload("res://assets/audio/field/snow0.wav"),
+	"snow1": preload("res://assets/audio/field/snow1.wav"),
+	"snow2": preload("res://assets/audio/field/snow2.wav"),
+	"snow3": preload("res://assets/audio/field/snow3.wav"),
+	"stroke0": preload("res://assets/audio/field/stroke0.wav"),
+	"stroke1": preload("res://assets/audio/field/stroke1.wav"),
+	"stroke2": preload("res://assets/audio/field/stroke2.wav"),
+	"stroke3": preload("res://assets/audio/field/stroke3.wav"),
+	"submerge": preload("res://assets/audio/field/submerge.wav"),
+	"surface": preload("res://assets/audio/field/surface.wav"),
+	"thaw": preload("res://assets/audio/field/thaw.wav"),
 }
 
 
@@ -25,6 +42,14 @@ static func stream(name: String) -> AudioStreamWAV:
 	return s
 
 
+## Не создаём источники для шагов и гребков игроков вне слышимости.
+static func nearby(where: Node3D, pos: Vector3, key: String, db: float, distance: float, pitch := 1.) -> void:
+	if not where.is_inside_tree(): return
+	var camera := where.get_viewport().get_camera_3d()
+	if camera and camera.global_position.distance_squared_to(pos) > distance*distance: return
+	play(where,pos,key,db,pitch,distance)
+
+
 ## Разовый звук в точке мира
 static func play(where: Node, pos: Vector3, name: String, vol_db := 0.0, pitch := 1.0, range_m := 40.0) -> void:
 	if where == null or not where.is_inside_tree():
@@ -33,8 +58,8 @@ static func play(where: Node, pos: Vector3, name: String, vol_db := 0.0, pitch :
 	pl.stream = stream(name)
 	pl.volume_db = vol_db
 	# Сдерживаем усиление звука, когда слушатель почти касается льда.
-	if name in ["ice_crack", "ice_crack1", "ice_crack2"] or name == "ice_break":
-		pl.max_db = vol_db + 1.0
+	if name.begins_with("ice_") or name.begins_with("stroke") or name.begins_with("snow") or name in ["plunge","surface","submerge","thaw"]:
+		pl.max_db = minf(-2.,vol_db + 1.0)
 	pl.pitch_scale = pitch * randf_range(0.96, 1.04)
 	pl.unit_size = 5.0
 	pl.max_distance = range_m
@@ -94,7 +119,6 @@ static func _make(name: String) -> AudioStreamWAV:
 		"snowslide": dur = 0.9
 		"rope": dur = 0.45
 		"gust": dur = 3.2
-		"ice_crack_hi": dur = 0.55
 		"rock_grind": dur = 1.6; looped = true
 		"rock_crush": dur = 1.4
 	var n := int(dur * RATE)
@@ -212,18 +236,6 @@ static func _make(name: String) -> AudioStreamWAV:
 			"fail":
 				ph = fmod(ph + (180.0 - t * 90.0) / RATE, 1.0)
 				v = (1.0 if ph < 0.5 else -1.0) * 0.18 * exp(-t * 3.0) + nz * 0.15 * exp(-t * 12.0)
-			"ice_crack_hi":
-				# тревожный бег паутины трещин по льду перед провалом (без писка и тонов)
-				lp = lerpf(lp, nz, 0.58)
-				lp2 = lerpf(lp2, nz, 0.10)
-				var mid_h := lp - lp2
-				var env_h := minf(t / 0.03, 1.0) * exp(-t * 3.8)
-				var gr_h := 1.0 if rng.randf() < (0.04 + 0.09 * exp(-t * 3.2)) else 0.0
-				var pulse_h := 0.0
-				for tk in [0.0, 0.048, 0.105, 0.175, 0.26, 0.36]:
-					if t >= tk:
-						pulse_h += exp(-(t - tk) * 240.0) * 0.75
-				v = mid_h * (gr_h * 1.5 + pulse_h) * 0.85 + lp2 * 0.9 * env_h
 			"rock_grind":
 				# тяжёлое скрежетание смыкающихся скал (бесшовная петля 1.6 с)
 				lp = lerpf(lp, nz, 0.16)

@@ -176,6 +176,9 @@ const VISOR_SHADER := preload("res://shaders/visor_frost.gdshader")
 const THROW_CHARGE_TIME := 1.1   ## Сколько держать Q для броска в полную силу
 const FROST_SHADER := preload("res://shaders/drone_frost.gdshader")
 const BLOCK_SHADER := preload("res://shaders/ice_block.gdshader")
+const FIELD_SFX := preload("res://scripts/sfx.gd")
+var _last_chip := 0.
+var _thaw_sound := false
 const ICE_CHUNK := preload("res://scenes/player/ice_chunk.gd")
 const BREAK_KEYS := ["jump", "move_forward", "move_back", "move_left", "move_right", "interact", "shake_ice", "sprint"]
 const SEND_INTERVAL := 1.0 / 30.0
@@ -213,7 +216,6 @@ const BELLY_MAX := 12.0          ## быстрее на пузе не разог
 @onready var spring_arm: SpringArm3D = $CameraPivot/SpringArm3D
 @onready var camera: Camera3D = $CameraPivot/SpringArm3D/Camera3D
 @onready var carry_hud: CanvasLayer = $CarryHUD
-@onready var prompt_label: Label = $CarryHUD/Panel/Prompt
 @onready var parcel_label: Label = $CarryHUD/Panel/ParcelInfo
 @onready var stability_row: Control = $CarryHUD/Panel/StabilityRow
 @onready var stability_bar: ProgressBar = $CarryHUD/Panel/StabilityRow/Bar
@@ -295,6 +297,9 @@ var _edge_timer := 0.0
 var _soak_timer := 0.0
 var _frost_sparkles: GPUParticles3D
 var _splash_fx: GPUParticles3D
+var _wakes: Array[MeshInstance3D]=[null,null]
+var _water_drops: Array[GPUParticles3D]=[null,null]
+var _wake_age := [1.,1.]
 var _drips: GPUParticles3D
 var _frost_row: Control
 var _frost_mark: Control
@@ -330,6 +335,7 @@ var ice_mask := 0                ## какие из них вмёрзли (хо�
 var _ice_order: Array[String] = []
 var _throw_speed := 0.0          ## с какой скоростью меня бросили (урон при приземлении)
 var held_limb: Node3D = null     ## чужая (или своя) оторванная деталь в руке
+var _repair_kind := ""
 var _repair_t := 0.0
 var _repair_target: Node3D = null
 var _rip_t := 0.0
@@ -481,7 +487,58 @@ func _ai_driven() -> bool:
 	return is_bot and not controlled
 
 
+var depots: Node
+var gear := {}
+var on_shift := false
+var sale_wait := false
+var work_move := Vector2.ZERO
+var job_tools: Node3D
+var task_grips := []
+var job_pressed := false
+var torch_type:=""
+var torch_on:=true
+var _sled: Node3D
+var _sled_speed := 0.0
+
+func set_sled(on: bool) -> void:
+	if not on:
+		gear.erase("sled")
+		_sled_speed = 0.
+		if is_instance_valid(_sled): _sled.hide()
+		return
+	if not is_instance_valid(_sled):
+		_sled = preload("res://scenes/depot/station.gd").put(visual,"Sled",Vector3(0,0,-.39))
+	_sled.show()
+	gear.sled = -1.
+
+func _gear_tick(dt: float) -> void:
+	if not on_shift: job_pressed=false
+	if on_shift or not task_grips.is_empty():
+		if not job_tools:
+			job_tools=preload("res://scenes/depot/work_tools.gd").new()
+			visual.add_child(job_tools)
+		job_tools.update(depots.orders.get(peer_id,{}),dt)
+		task_grips=job_tools.grips
+	if gear.has("sled") and (is_dead or is_swimming or is_diving or is_frozen or carried_by or snow.busy() or arms_count()==0):
+		set_sled(false)
+	if gear.is_empty(): return
+	if is_local and not is_dead:
+		if gear.has("stun"):
+			_flop_t=FLOP_TIME*.45
+			_lock_t=.1
+		if gear.has("regen") and health<max_health:
+			health=minf(max_health,health+4.*dt)
+			health_changed.emit(health,max_health)
+	for key in gear.keys():
+		if key=="sled": continue
+		gear[key]-=dt
+		if gear[key]<=0.: gear.erase(key)
+
+func _restricted() -> bool:
+	return on_shift or sale_wait or gear.has("stun") or gear.has("sled")
+
 func _held(a: StringName) -> bool:
+	if _restricted(): return false
 	if _ai_driven():
 		return bool(bot_held.get(a, false))
 	if not controlled or input_blocked:
@@ -490,6 +547,7 @@ func _held(a: StringName) -> bool:
 
 
 func _just(a: StringName) -> bool:
+	if _restricted(): return false
 	if _ai_driven():
 		return int(bot_tap.get(a, -10)) == Engine.get_physics_frames() - 1
 	if not controlled or input_blocked:
@@ -498,17 +556,23 @@ func _just(a: StringName) -> bool:
 
 
 func _released(a: StringName) -> bool:
+	if _restricted(): return false
 	if not controlled or input_blocked:
 		return false
 	return Input.is_action_just_released(a)
 
 
 func _move_vec() -> Vector2:
+	if sale_wait or gear.has("stun"): return Vector2.ZERO
+	if on_shift and _ai_driven():
+		var v := camera_pivot.global_basis.inverse()*Vector3(work_move.x,0,work_move.y)
+		return Vector2(v.x,v.z)
+	var factor := -1. if gear.has("reverse") else 1.
 	if _ai_driven():
-		return bot_move
+		return bot_move*factor
 	if not controlled or input_blocked:
 		return Vector2.ZERO
-	return Input.get_vector("move_left", "move_right", "move_forward", "move_back")
+	return Input.get_vector("move_left", "move_right", "move_forward", "move_back")*factor
 
 
 ## Взять / отдать управление этим дроном (G — переселиться в бота и обратно)
@@ -540,9 +604,23 @@ func is_human_local() -> bool:
 	return is_local and not is_bot
 
 
+var _shoulder := 0.0
+var emitter := preload("res://scenes/player/reactor.gd").new()
+
+func _can_fire() -> bool:
+	if _restricted(): return false
+	return controlled and not input_blocked and not is_dead and not is_frozen and not is_swimming and not is_diving \
+		and carried_by == null and held_friend == null and held_limb == null and held_parcel == null \
+		and rolling_block == null and rescue_role == 0 and not is_tied() and not snow.busy() \
+		and not sitting and not belly and not downed and _flop_t <= 0.0 and not _tumble \
+		and _repair_target == null and _rip_target == null and _lock_t <= 0.0 and not ice_axes \
+		and rope.state == ROPE.S.NONE and not _releasing and not _held("interact")
+
 func _ready() -> void:
+	add_child(emitter)
 	is_local = is_multiplayer_authority()
 	add_to_group("player")
+	depots = get_tree().get_first_node_in_group("depots")
 	process_physics_priority = -10   # раньше посылок: они берут положение рук уже за этот кадр
 	floor_snap_length = 0.28         # на быстром беге по волнистому снегу не отрывается от склона
 	_grip_ray = PhysicsRayQueryParameters3D.new()
@@ -616,6 +694,7 @@ func _apply_identity() -> void:
 	suit.name = "Suit"
 	visual.add_child(suit)
 	suit.build(body, player_color)
+	suit.stroke_entered.connect(_stroke_entered)
 	suit.set_number(("Б%d" % (peer_id - 1000)) if is_bot else ("%02d" % (peer_id % 100)))
 	sprint_trail.reparent(suit.trail_mount, false)
 	sprint_trail.position = Vector3.ZERO
@@ -623,11 +702,47 @@ func _apply_identity() -> void:
 	steam.position = Vector3.ZERO
 
 
+func _stroke_entered(side:int,contact:Vector3,strength:float) -> void:
+	if not is_swimming or is_frozen: return
+	var eye:=get_viewport().get_camera_3d()
+	if not eye or eye.global_position.distance_squared_to(contact)>576.: return
+	if not _wakes[side]:
+		var ring:=MeshInstance3D.new()
+		var plane:=PlaneMesh.new()
+		plane.size=Vector2(1.34,1.5)
+		var water_material:=ShaderMaterial.new()
+		water_material.shader=preload("res://shaders/hand_wake.gdshader")
+		water_material.render_priority=8
+		plane.material=water_material
+		ring.mesh=plane
+		ring.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		ring.top_level=true
+		add_child(ring)
+		_wakes[side]=ring
+		var drops:=FX.particles(Color(.78,.93,1.,.61),14,.41,.014,.65,2.1,Vector3.DOWN*10.,55.)
+		drops.top_level=true
+		drops.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		FX.set_box(drops,Vector3(.059,.015,.069))
+		add_child(drops)
+		_water_drops[side]=drops
+	contact.y=(_lake.water_y(contact.z) if _lake else global_position.y+float_depth)+.023
+	_wake_age[side]=0.
+	var wake:=_wakes[side]
+	wake.global_transform=Transform3D(Basis(Vector3.UP,visual.rotation.y).scaled(Vector3.ONE*lerpf(.69,1.,strength)),contact)
+	(wake.mesh.material as ShaderMaterial).set_shader_parameter("age",0.)
+	wake.show()
+	var drops:=_water_drops[side]
+	drops.global_position=contact
+	(drops.process_material as ParticleProcessMaterial).direction=(Vector3.UP-velocity*.15).normalized()
+	drops.restart()
+
+
 func _make_water_fx() -> void:
-	_splash_fx = FX.particles(Color(0.8, 0.93, 1.0, 0.9), 70, 1.1, 0.1, 2.5, 6.0, Vector3(0, -12, 0), 40.0)
+	_splash_fx = FX.particles(Color(0.8, 0.93, 1.0, 0.64), 132, .86, .025, 1.6, 4.65, Vector3(0, -12, 0), 40.0)
 	_splash_fx.top_level = true
+	FX.set_box(_splash_fx,Vector3(.29,.034,.23))
 	add_child(_splash_fx)
-	_drips = FX.particles(Color(0.75, 0.9, 1.0, 0.8), 30, 0.7, 0.04, 0.2, 0.6, Vector3(0, -9, 0), 60.0, false)
+	_drips = FX.particles(Color(0.75, 0.9, 1.0, 0.8), 30, 0.7, 0.014, 0.2, 0.6, Vector3(0, -9, 0), 60.0, false)
 	FX.set_box(_drips, Vector3(0.35, 0.2, 0.35))
 	_drips.position.y = 0.25
 	body.add_child(_drips)
@@ -753,6 +868,7 @@ func _make_frost_visuals() -> void:
 
 	_block_mat = ShaderMaterial.new()
 	_block_mat.shader = BLOCK_SHADER
+	_block_mat.set_shader_parameter("relief",preload("res://assets/peak/tex/ice_normal.png"))
 	_ice_block = MeshInstance3D.new()
 	_ice_block.mesh = ICE_CHUNK.build(int(peer_id) * 7919 + 13, _block_mat)
 	_ice_block.position.y = BLOCK_HEIGHT
@@ -764,6 +880,7 @@ func _make_frost_visuals() -> void:
 	if is_local:
 		_inner_mat = ShaderMaterial.new()
 		_inner_mat.shader = BLOCK_SHADER
+		_inner_mat.set_shader_parameter("relief",preload("res://assets/peak/tex/ice_normal.png"))
 		_inner_mat.set_shader_parameter("inner_view", 1.0)
 		_inner_mat.set_shader_parameter("grow", 0.0)
 		_ice_inner = MeshInstance3D.new()
@@ -804,7 +921,9 @@ func _unhandled_input(event: InputEvent) -> void:
 # ---------------------------------------------------------------------------
 
 func _physics_process(delta: float) -> void:
+	_gear_tick(delta)
 	_time += delta
+	emitter.step(delta, is_local and _held("reactor") and _can_fire())
 	if not is_local:
 		_puppet_process(delta)
 		return
@@ -812,6 +931,7 @@ func _physics_process(delta: float) -> void:
 	if controlled and not input_blocked:
 		_handle_gamepad_look(delta)
 	_update_surface_grip()
+	if gear.has("spikes"): surface_grip=1.
 	_pickup_cooldown -= delta
 	_hit_cooldown -= delta
 	_stagger_timer = maxf(_stagger_timer - delta, 0.0)
@@ -826,7 +946,7 @@ func _physics_process(delta: float) -> void:
 
 	if is_dead:
 		_dead_timer -= delta
-		if _dead_timer <= 0.0:
+		if _dead_timer <= 0.0 and not depots:
 			respawn()
 			return
 		_dead_process(delta)
@@ -894,8 +1014,8 @@ func _physics_process(delta: float) -> void:
 	var can_jump := not paused and not staggered and not is_dead and not sitting and not belly and _getup_t <= 0.0 and _sit_k < 0.05 and mode < 2 and not heavy_single and held_friend == null and not downed \
 		and legs_count() > 0 and not no_jump and not tied_now
 	if can_jump and _jump_buffer_timer > 0.0 and _coyote_timer > 0.0 and not WasteLayout.on_ravine_bank(global_position):
-		velocity.y = jump_velocity * (carry_jump_mult if mode == 1 else 1.0) * lerpf(1.0, 0.65, _frost_ratio()) * (0.75 if legs_count() == 1 else 1.0) \
-			* (0.72 if on_deep_snow else 1.0)
+		velocity.y = jump_velocity * (1.35 if gear.has("spring") else 1.) * (carry_jump_mult if mode == 1 else 1.0) * lerpf(1.0, 0.65, _frost_ratio()) * (0.75 if legs_count() == 1 else 1.0) \
+			* (1.0-.33*snow.powder)
 		_jump_buffer_timer = 0.0
 		_coyote_timer = 0.0
 		_thruster_power = 6.0
@@ -918,18 +1038,14 @@ func _physics_process(delta: float) -> void:
 				_put_friend_down()
 			elif held_parcel and _try_socket():
 				pass
+			elif held_limb != null and _start_repair():
+				pass
 			elif _try_swap():
 				pass                     # шаг 85: в руках что-то, рядом другое — бросил своё, беру то
 			elif held_parcel:
 				_put_down()
 			elif held_limb != null:
-				# деталь в руке: рядом её хозяин без неё — прикручиваю (держать E), иначе кладу
-				var rt := _repair_candidate()
-				if rt != null:
-					_repair_target = rt
-					_repair_t = 0.0
-				else:
-					_drop_limb(Vector3(velocity.x, 0.5, velocity.z))
+				_drop_limb(Vector3(velocity.x, 0.5, velocity.z))
 			elif _try_untie_friend(true):
 				pass
 			elif snow.try_interact():
@@ -937,6 +1053,8 @@ func _physics_process(delta: float) -> void:
 			elif _try_socket():
 				pass
 			elif _try_grab_block():
+				pass
+			elif depots and depots.interact(self):
 				pass
 			elif _try_hand_rescue():
 				pass
@@ -1030,6 +1148,8 @@ func _physics_process(delta: float) -> void:
 	target_speed *= _limb_speed_mult()
 	if tied_now:
 		target_speed *= 0.28          # связан верёвкой — едва переступает
+	if emitter.firing:
+		target_speed *= .43
 	if _repair_target != null or _rip_target != null:
 		target_speed *= 0.2           # занят: прикручиваю / отрываю
 
@@ -1050,25 +1170,41 @@ func _physics_process(delta: float) -> void:
 	# там, где ботинок уже в снегу, а коллизия ещё на самом рельефе.
 	if on_deep_snow and not is_sprinting:
 		target_speed = minf(target_speed, walk_speed)
-	_snow_drag = 1.0 - (0.38 if is_sprinting else 0.42) * snow.powder
+	var snow_load:float=snow.powder if on_floor and not skating and not gear.has("sled") else 0.
+	_snow_drag=1.
+	if snow_load>.001:
+		var grade:float=-get_floor_normal().dot(direction)
+		_snow_drag=snow.trudging_factor(is_sprinting,mode>0,grade)
 	target_speed *= _snow_drag
 	# Любой другой скользкий лёд: катимся как на коньках — чуть быстрее и чуть дольше по инерции
 	var ice_skate := on_floor and not skating and surface_grip < 0.5 and not belly
 	if ice_skate and has_input:
 		target_speed *= ice_speed_mult
 
+	if gear.has("speed"): target_speed *= 1.45
+	if gear.has("turtle"): target_speed *= .33
+	if gear.has("sled"):
+		var throttle := -input_dir.y
+		var goal := throttle * (22. if throttle>0. else 6.)
+		var drive := 18. if throttle*_sled_speed<0. else (8. if has_input else 5.)
+		_sled_speed=move_toward(_sled_speed,goal,drive*delta)
+		direction=-visual.global_basis.z
+		target_speed=_sled_speed
 	var target_velocity := direction * target_speed
 	_update_push(direction, target_speed, has_input, delta)
 	# ветер нарастает быстро, а стихает медленно (дрона ещё какое-то время сносит)
 	var w_now := Vector3(_wind.x, 0.0, _wind.z)
+	if _wind_hold.length_squared()>.01 and depots and depots.sheltered(global_position): _wind_hold=Vector3.ZERO
 	var k_w := 7.0 if w_now.length() >= _wind_hold.length() else 0.9
 	_wind_hold = _wind_hold.lerp(w_now, clampf(delta * k_w, 0.0, 1.0))
-	_last_wind = _wind_hold
+	_last_wind = _wind_hold * (.15 if gear.has("anchor") or on_shift else 1.)
 	if _brace:
 		_last_wind *= 0.55     # в стойке дрон упирается — сносит слабее
 	_wind = Vector3.ZERO
 	target_velocity += _last_wind
-	if (act_mode == 1 or act_mode == 2) and act_target != null and is_instance_valid(act_target):
+	if act_mode == 1 and act_target == self:
+		target_velocity = _last_wind
+	elif (act_mode == 1 or act_mode == 2) and is_instance_valid(act_target):
 		# встаю на удобное расстояние: упереться ногой / дотянуться до гнезда
 		var away := global_position - act_target.global_position
 		away.y = 0.0
@@ -1092,6 +1228,11 @@ func _physics_process(delta: float) -> void:
 		rate *= surface_grip if on_floor else air_control
 		if ice_skate and not has_input:
 			rate *= ice_glide
+	if snow_load>.001:
+		# Extraction resists acceleration. Snow piles up in front of a stopping boot.
+		var pushing:=has_input and horizontal.dot(direction)>=0. and horizontal.length_squared()<target_velocity.length_squared()
+		rate*=1.+(-.55 if pushing else .43)*snow_load
+	if gear.has("sled"): rate = 24. if on_floor else 1.2
 	if staggered:
 		rate *= 0.15
 	if belly:
@@ -1196,11 +1337,13 @@ func _send_state(delta: float) -> void:
 		_act_tail -= 1
 		var tid: int = int(act_target.peer_id) if act_target != null and is_instance_valid(act_target) else 0
 		_net_act.rpc(act_mode, tid, SUIT.LIMBS.find(act_kind), act_k)
-	_net_state.rpc(global_position, velocity, visual.rotation.y, flags, noise, frost, _break_progress, health / max_health)
+	_net_state.rpc(global_position, velocity, visual.rotation.y, flags, noise, frost, _break_progress, health / max_health, suit.scorch, emitter.direction)
 
 
 @rpc("authority", "call_remote", "unreliable_ordered")
-func _net_state(pos: Vector3, vel: Vector3, yaw: float, flags: int, net_noise: float, net_frost: float, aux: float, hp: float) -> void:
+func _net_state(pos: Vector3, vel: Vector3, yaw: float, flags: int, net_noise: float, net_frost: float, aux: float, hp: float, scorch: Vector4, aim: Vector3) -> void:
+	emitter.receive(aim)
+	suit.scorch = scorch
 	_net_pos = pos
 	_net_prev_vy = _net_vel.y
 	_net_vel = vel
@@ -1234,7 +1377,8 @@ func _rpc_chip_ice() -> void:
 
 
 @rpc("authority", "call_remote", "reliable")
-func _net_splash_fx(pos: Vector3) -> void:
+func _net_splash_fx(pos: Vector3, surfacing := false) -> void:
+	FIELD_SFX.nearby(self,pos,"surface" if surfacing else "plunge",-10. if surfacing else -3.,29.)
 	_splash_fx.global_position = pos
 	_splash_fx.restart()
 
@@ -1387,6 +1531,9 @@ func on_parcel_holders_changed(p: Parcel) -> void:
 func take_damage(amount: float, kind: String = "", point: Vector3 = Vector3.INF) -> void:
 	if not is_local or is_dead or _invuln_timer > 0.0 or amount <= 0.0:
 		return
+	if on_shift: return
+	if gear.has("armor"): amount*=.5
+	if gear.has("cushion") and kind in ["fall","thrown"]: amount*=.1
 	if impact_soft and kind in ["hit", "fall", "thrown", ""]:
 		amount *= 0.15
 	health = maxf(health - amount, 0.0)
@@ -1421,6 +1568,7 @@ func _damage_marks(amount: float, kind: String, point: Vector3) -> void:
 	var r := clampf(0.05 + amount * 0.006, 0.05, 0.14)
 	match kind:
 		"burn":
+			suit.add_scorch(point if point != Vector3.INF else center, amount / (0.78 * max_health))
 			_burn_timer -= get_physics_process_delta_time()
 			if _burn_timer > 0.0:
 				return
@@ -1512,7 +1660,7 @@ func receive_avalanche(push_dir: Vector3) -> void:
 
 
 func kill(reason: String = "") -> void:
-	if not is_local or is_dead:
+	if not is_local or is_dead or on_shift:
 		return
 	if reason != "":
 		death_label.text = reason + "\nВозвращаемся в лагерь..."
@@ -1520,7 +1668,7 @@ func kill(reason: String = "") -> void:
 
 
 func crush_kill(reason: String = "Раздавлен в лепёшку смыкающимися стенами!") -> void:
-	if not is_local or is_dead:
+	if not is_local or is_dead or on_shift:
 		return
 	_crushed = true
 	if body:
@@ -1552,6 +1700,8 @@ func launch(up_speed: float, damage: float = 0.0, parcel_shake: float = 0.0, par
 ## Резкий удар ветра: дрона толкает вбок и чуть подбрасывает, на миг он теряет опору
 ## (управление слабое), корпус качает. Урона нет.
 func wind_shove(dir: Vector3, speed: float) -> void:
+	if depots and depots.sheltered(global_position): return
+	if gear.has("anchor"): speed*=.15
 	if not is_local or is_dead or is_swimming or is_diving or is_frozen:
 		return
 	dir.y = 0.0
@@ -1566,7 +1716,7 @@ func wind_shove(dir: Vector3, speed: float) -> void:
 
 
 func apply_wind(wind_velocity: Vector3) -> void:
-	if is_local:
+	if is_local and not on_shift and not (depots and depots.sheltered(global_position)):
 		_wind += wind_velocity
 
 
@@ -1649,6 +1799,16 @@ func _dead_process(delta: float) -> void:
 
 
 func _die() -> void:
+	if depots:
+		death_label.text=death_label.text.get_slice("\n",0)+"\nОжидание ремонта"
+		if held_friend: _lift_call(held_friend,false,Vector3.ZERO)
+		if carried_by: carried_by._lift_call(self,false,Vector3.UP)
+	_repair_target = null
+	_rip_target = null
+	_repair_t = 0.0
+	act_mode = 0
+	if is_instance_valid(held_limb):
+		_drop_limb(Vector3.UP)
 	if is_local and not is_bot and int(snow.climb) == 51:
 		var hill := get_tree().get_first_node_in_group("snow_hill")
 		if hill != null and hill.has_method("_drop_loose_for"):
@@ -1702,7 +1862,7 @@ func _frost_tick(delta: float, water_depth: float) -> void:
 			rate = dive_freeze_rate + dive_freeze_per_m * water_depth
 		# Глубокое озеро у ворот подогревают ключи со дна — там стынешь вчетверо медленнее
 		rate *= IceRiver.water_cold(global_position.x, global_position.z)
-		frost += rate * delta
+		frost += rate * delta * (.25 if gear.has("insulate") else 1.)
 	elif doomed:
 		# за чертой: лёд сам дорастает до глыбы — даже на суше и у огня
 		frost += doom_rate * delta
@@ -1966,8 +2126,7 @@ func _haul_block_out(edge: Vector3, dir: Vector3) -> void:
 	_block_jolt = 1.0
 	_shake = maxf(_shake, 0.25)
 	var splash_pos := Vector3(edge.x, _lake.water_y(edge.z) + 0.2, edge.z)
-	_splash_fx.global_position = splash_pos
-	_splash_fx.restart()
+	_net_splash_fx(splash_pos)
 	if _online():
 		_net_splash_fx.rpc(splash_pos)
 
@@ -2017,6 +2176,7 @@ func _set_block_shape(on: bool) -> void:
 
 
 func _play_shatter() -> void:
+	FIELD_SFX.nearby(self,global_position+Vector3.UP,"ice_release",-7.,28.)
 	_block_grow = 0.0
 	_ice_block.visible = false
 	if _ice_inner:
@@ -2204,8 +2364,7 @@ func _enter_water() -> void:
 	_noise_burst += 1.0
 	_shake = maxf(_shake, 0.2)
 	var splash_pos := Vector3(global_position.x, _lake.water_y(global_position.z) + 0.2, global_position.z)
-	_splash_fx.global_position = splash_pos
-	_splash_fx.restart()
+	_net_splash_fx(splash_pos)
 	if _online():
 		_net_splash_fx.rpc(splash_pos)
 	# Посылка выскальзывает из рук и плавает рядом (детали ворот — водонепроницаемые, их держим)
@@ -2236,10 +2395,9 @@ func _surface() -> void:
 	_swim_anchor = global_position
 	velocity.y = 0.0
 	var splash_pos := Vector3(global_position.x, _lake.water_y(global_position.z) + 0.2, global_position.z)
-	_splash_fx.global_position = splash_pos
-	_splash_fx.restart()
+	_net_splash_fx(splash_pos,true)
 	if _online():
-		_net_splash_fx.rpc(splash_pos)
+		_net_splash_fx.rpc(splash_pos,true)
 
 
 func _start_dive() -> void:
@@ -2486,6 +2644,20 @@ func _update_camera(delta: float) -> void:
 	_speed_fx = maxf(_speed_fx - delta * 1.5, 0.0)
 	_fov_target = lerpf(sprint_fov if running else base_fov, 102.0, _speed_fx)
 	var arm := lerpf(5.3 if running else 4.7, 7.0, _speed_fx)
+	# Offset the spring root so that the shooter does not hide the beam.
+	var offset := 0.0
+	if emitter.firing and not fp_view:
+		offset = .89
+	if offset > 0.0 or _shoulder > .001:
+		_shoulder = lerpf(_shoulder,offset,1.-exp(-12.*delta))
+		var start := camera_pivot.global_position
+		var axis := camera_pivot.global_basis.x
+		var hit := get_world_3d().direct_space_state.intersect_ray(PhysicsRayQueryParameters3D.create(start,start+axis*(_shoulder+.22),1,[get_rid()]))
+		if not hit.is_empty():
+			_shoulder = clampf(start.distance_to(hit.position)-.22,0.,_shoulder)
+		spring_arm.position.x = _shoulder if _shoulder > .001 else 0.
+		arm = lerpf(arm,2.85,_shoulder)
+		_fov_target -= 8.*_shoulder
 	if is_diving:
 		arm = 3.4    # под водой мутно — камера ближе к дрону
 	if is_dead:
@@ -2536,6 +2708,8 @@ func _update_stamina(delta: float, has_input: bool, carrying: bool) -> void:
 		stamina = minf(stamina + stamina_regen * 0.5 * delta, stamina_max)
 		return
 
+	if gear.has("stamina"):
+		stamina=stamina_max
 	if _held("sprint"):
 		_sprint_hold += delta
 	else:
@@ -2576,7 +2750,7 @@ func _update_noise(delta: float, has_input: bool) -> void:
 		else:
 			base = walk_noise
 	_noise_burst = maxf(_noise_burst - delta * 1.5, 0.0)
-	noise = clampf(base + _noise_burst, 0.0, 2.0)
+	noise = clampf(base + _noise_burst, 0.0, 2.0) * (.2 if gear.has("quiet") else 1.)
 
 
 # ---------------------------------------------------------------------------
@@ -2692,6 +2866,13 @@ func _carry_mode() -> int:
 func _find_nearest_parcel() -> Parcel:
 	var best: Parcel = null
 	var best_dist := INF
+	# Carried bodies have collisions disabled. A second courier can still join.
+	var capsule := get_tree().get_first_node_in_group("shipment") as Parcel
+	if capsule and capsule.is_carried() and capsule.can_be_grabbed_by(peer_id):
+		var dist:= (global_position+Vector3.UP).distance_to(capsule.global_position)
+		if dist<1.78:
+			best=capsule
+			best_dist=dist*dist
 	for node in pickup_zone.get_overlapping_bodies():
 		var p := node as Parcel
 		if p == null or not p.can_be_grabbed_by(peer_id):
@@ -2746,7 +2927,7 @@ func _put_down() -> void:
 
 
 func _throw(power := 0.8) -> void:
-	play_throw_anim(0, 0.5, 1.0)
+	play_throw_anim(0, 0.58, 1.0 if (limb_mask & ~ice_mask & 2) != 0 else -1.0)
 	_release_held(held_parcel.global_transform, _parcel_throw_vel(power))
 
 
@@ -2963,6 +3144,8 @@ func _update_carry(delta: float, just_landed: bool, pre_move_velocity: Vector3) 
 		var rec := stability_recovery * (1.0 if h_vel.length() < 0.5 else 0.6)
 		instability = maxf(0.0, instability - rec * delta)
 
+	if held_parcel.tandem and mode==3:
+		instability=maxf(0.,instability-.25*delta)
 	if instability >= 1.0:
 		_fumble()
 		return
@@ -3088,6 +3271,11 @@ func _update_visual(delta: float, direction: Vector3, target_speed: float, just_
 	var in_water := is_swimming or is_diving
 
 	_update_frost_visual(delta)
+	for i in 2:
+		if _wake_age[i]>=1.: continue
+		_wake_age[i]=minf(1.,_wake_age[i]+delta*1.43)
+		(_wakes[i].mesh.material as ShaderMaterial).set_shader_parameter("age",_wake_age[i])
+		_wakes[i].visible=_wake_age[i]<1.
 
 	if carried_by != null and is_instance_valid(carried_by):
 		# лежу на поднятых руках друга: голова вправо от него, лицом в небо
@@ -3177,7 +3365,11 @@ func _update_visual(delta: float, direction: Vector3, target_speed: float, just_
 	elif not is_frozen:
 		if absf(visual.rotation.x) > 0.001 or absf(visual.rotation.z) > 0.001 or visual.position.length() > 0.001:
 			visual.transform = Transform3D(Basis(Vector3.UP, visual.global_rotation.y), Vector3.ZERO)
-		if _brace and is_local:
+		if gear.has("sled") and is_local:
+			visual.rotation.y=rotate_toward(visual.rotation.y,camera_pivot.global_rotation.y,delta*2.35)
+		elif emitter.firing and is_local:
+			visual.rotation.y = lerp_angle(visual.rotation.y, camera_pivot.global_rotation.y, 1.0-exp(-26.0*delta))
+		elif _brace and is_local:
 			var cam_yaw := camera_pivot.global_rotation.y
 			visual.rotation.y = lerp_angle(visual.rotation.y, cam_yaw, 18.0 * delta)
 		elif _vis_mode == 3 and is_instance_valid(_vis_parcel):
@@ -3275,6 +3467,7 @@ func _suit_state(direction: Vector3, target_speed: float, just_landed: bool, has
 		"vel": velocity,
 		"on_floor": on_floor,
 		"powder": snow.powder if on_floor and not skating and not snow.busy() else 0.0,
+		"immersion": snow.immersion if on_floor and not skating and not snow.busy() else 0.,
 		"step_fx": snow.step_fx,
 		"running": running,
 		"quiet": is_local and _held("quiet") and on_floor and not is_sprinting,
@@ -3286,6 +3479,7 @@ func _suit_state(direction: Vector3, target_speed: float, just_landed: bool, has
 		"dive": is_diving,
 		"rising": velocity.y > 0.2,
 		"frozen": is_frozen,
+		"ice_growth": _block_grow,
 		"frost": clampf(frost / frost_full, 0.0, 1.0),
 		"wind": _last_wind,
 		"shake": clampf(_shake_anim / 0.45, 0.0, 1.0),
@@ -3298,6 +3492,8 @@ func _suit_state(direction: Vector3, target_speed: float, just_landed: bool, has
 		"slipping": icy and has_input and is_local,
 		"sliding": icy and not has_input and h_speed > 2.5,
 		"target_speed": target_speed,
+		"sled": gear.has("sled"),
+		"work": task_grips,
 		"just_landed": just_landed,
 		"land_speed": -_prev_velocity.y if is_local else -_net_prev_vy,
 		"thrust": _thruster_power,
@@ -3310,6 +3506,7 @@ func _suit_state(direction: Vector3, target_speed: float, just_landed: bool, has
 		"belly_paddle": maxf(_paddle, force_paddle),
 		"belly_lead": _belly_lead if _belly_lead != null and is_instance_valid(_belly_lead) else null,
 		"belly_ice": surface_grip < 0.5,
+		"firing": emitter.firing,
 		"hp": clampf(health / max_health, 0.0, 1.0) if is_local else _net_hp,
 		"look_yaw": look_yaw,
 		"look_pitch": look_pitch,
@@ -3394,7 +3591,7 @@ func _update_frost_visual(delta: float) -> void:
 	if is_frozen:
 		vis = 1.0
 	# корпус покрывается инеем мягче — главное видно по вмёрзшим рукам/ногам
-	_frost_mat.set_shader_parameter("amount", vis if is_frozen else vis * 0.6)
+	_frost_mat.set_shader_parameter("amount", (.58 - .25 * _block_grow) if is_frozen else vis * .58)
 
 	# Сосульки отрастают по одной и покачиваются
 	for i in _icicles.size():
@@ -3416,17 +3613,20 @@ func _update_frost_visual(delta: float) -> void:
 	var in_water := is_swimming or is_diving
 	_frost_sparkles.emitting = vis > 0.15 and not in_water and not is_frozen
 	_drips.emitting = (is_swimming or (vis > 0.25 and _heat > 1.0) or _wet_timer > 0.0) and not is_diving
-	_bubbles.emitting = is_diving
+	_bubbles.emitting = is_diving and not is_frozen
 
 	# Глыба: быстро нарастает, трясётся от ударов, трещины растут, катится
 	if is_frozen != _vis_frozen:
 		_vis_frozen = is_frozen
 		_set_block_shape(is_frozen)
 		if is_frozen:
+			FIELD_SFX.nearby(self,global_position+Vector3.UP,"ice_lock",-7.,24.)
+			_last_chip = 0.
+			_thaw_sound = false
 			_frozen_yaw = visual.rotation.y
 			_roll_basis = Basis.IDENTITY
 			_roll_last = global_position
-	_block_grow = move_toward(_block_grow, 1.0 if is_frozen else 0.0, delta * 3.0)
+	_block_grow = move_toward(_block_grow, 1.0 if is_frozen else 0.0, delta * 1.07)
 	var show_ice := is_frozen and _block_grow > 0.01
 	var inner_on := show_ice and fp_view and controlled and _ice_inner != null
 	_ice_block.visible = show_ice and not inner_on
@@ -3443,14 +3643,21 @@ func _update_frost_visual(delta: float) -> void:
 		var c := Vector3(0.0, BLOCK_HEIGHT, 0.0)
 		visual.transform = Transform3D(_roll_basis, c) * Transform3D(Basis(Vector3.UP, _frozen_yaw), -c)
 	if show_ice:
+		if _break_progress > _last_chip + .045 and _block_jolt > .66:
+			FIELD_SFX.nearby(self,global_position+Vector3.UP,"ice_chip",-6.,18.)
+			_last_chip = _break_progress
+		if _heat > 1. and not _thaw_sound:
+			FIELD_SFX.nearby(self,global_position+Vector3.UP,"thaw",-10.,9.)
+			_thaw_sound = true
 		_block_jolt = move_toward(_block_jolt, 0.0, delta * 4.0)
 		var j := _block_jolt * 0.07
-		var g := 1.0 - pow(1.0 - _block_grow, 3.0)
+		var g := smoothstep(0.,1.,_block_grow)
 		var jit := Vector3(randf_range(-j, j), BLOCK_HEIGHT + randf_range(-j, j) * 0.5, randf_range(-j, j))
 		var rot_b := _roll_basis * Basis(Vector3.UP, 0.4)
 		var crush_v := 1.0 - clampf(health / max_health, 0.0, 1.0) if is_diving else 0.0
 		if _ice_block.visible:
-			_ice_block.transform = Transform3D(rot_b.scaled(Vector3(g, g, g)), jit)
+			_ice_block.transform = Transform3D(rot_b, jit)
+			_block_mat.set_shader_parameter("grow",g)
 			_block_mat.set_shader_parameter("cracks", _break_progress)
 			_block_mat.set_shader_parameter("crush", crush_v)
 		if inner_on:
@@ -3489,73 +3696,14 @@ func _update_hud() -> void:
 			if fv > 0.75 or doomed:   # вот-вот вмёрзнет — полоска мигает
 				col = col.lerp(Color(1, 1, 1), (sin(_time * 14.0) + 1.0) * 0.5)
 			_frost_bar.modulate = col
-	if is_frozen or is_diving:
-		if is_frozen:
-			var pct := roundi(_break_progress * 100.0)
-			if is_diving and rope.roped_by(self) != null:
-				prompt_label.text = "Тебя тянут крюком из воды!  Держись…"
-			elif is_diving:
-				prompt_label.text = "ГЛЫБА НА ДНЕ! Корпус трещит — изнутри лёд не разбить.\nЖди, пока друг вытащит тебя верёвкой с крюком!"
-			else:
-				prompt_label.text = "ЗАМЁРЗ В ГЛЫБУ! Изнутри не разбить — нужен друг (R по льду) или костёр (%d%%)" % pct
-				if rolled_by != null:
-					prompt_label.text += "\nТебя катят!"
-				elif _heat > 1.0:
-					prompt_label.text += "\nРядом костёр — лёд тает"
-				else:
-					prompt_label.text += "\nСам лёд тает очень долго (~2 мин)"
+	parcel_label.visible = held_parcel != null and not is_diving and not is_frozen
+	stability_row.visible = parcel_label.visible and mode != 2 and not is_swimming
+	if parcel_label.visible:
+		if held_parcel.tandem:
+			parcel_label.text="Полюс-1    Корпус %d%%    Нагрев %d%%"%[roundi(held_parcel.get_condition()*100),roundi(held_parcel.get("heat")*100)]
 		else:
-			var p := global_position
-			var depth := maxf(_lake.water_y(p.z) - (p.y + BODY_HEIGHT), 0.0)
-			if _in_stream:
-				prompt_label.text = "ТЕЧЕНИЕ! Тебя несёт подо льдом — плыви поперёк струи (вбок), ищи столбы света!"
-			elif _plunge_t > 0.0:
-				prompt_label.text = "Плюх! Тяжёлый скафандр тянет на глубину…"
-			elif _lake.is_hole(p.x, p.z):
-				prompt_label.text = "Глубина %.1f м — держи Пробел, чтобы всплыть" % depth
-				if _water_time > water_tire_time * 0.4:
-					prompt_label.text += "\nЛедяная вода сковывает — всплывать всё тяжелее!"
-			else:
-				prompt_label.text = "Ты подо льдом! Плыви к столбам света — там полынья.  Пробел — вверх"
-			if depth > pressure_depth:
-				prompt_label.text += "\nДАВЛЕНИЕ! Корпус трещит — поднимайся!"
-		parcel_label.visible = false
-		stability_row.visible = false
-		stamina_row.visible = false
-		var hp0 := health / max_health
-		health_bar.value = hp0
-		health_bar.modulate = Color(1, 0.3, 0.25).lerp(Color(0.45, 1, 0.5), hp0)
-		death_label.visible = is_dead
-		damage_flash.color.a = move_toward(damage_flash.color.a, 0.0, get_physics_process_delta_time() * 0.8)
-		return
-	if is_swimming:
-		prompt_label.text = "Пробел — выбраться на лёд" if _edge_point != Vector3.INF else "Ты в воде! Плыви к краю полыньи"
-		if _frost_ratio() > 0.6:
-			prompt_label.text += "\nТяжёлый ото льда — держи Пробел, иначе утонешь"
-		parcel_label.visible = held_parcel != null
-		if held_parcel != null:
-			parcel_label.text = "%s мокнет — %d кр" % [held_parcel.display_name, held_parcel.price]
-		stability_row.visible = false
-		stamina_row.visible = false
-		health_bar.value = health / max_health
-		death_label.visible = false
-		damage_flash.color.a = move_toward(damage_flash.color.a, 0.0, get_physics_process_delta_time() * 0.8)
-		return
-	if held_parcel != null:
-		parcel_label.visible = true
-		parcel_label.text = "%s — %d кр" % [held_parcel.display_name, held_parcel.price]
-		match mode:
-			1:
-				var w := held_parcel.carry_weight()
-				prompt_label.text = ["Лёгкая — под мышкой.  ", "", "Тяжёлая — несёшь в обнимку, медленно.  "][clampi(w, 1, 3) - 1] + "E — положить     Q (держать) — замах и бросок"
-			2:
-				prompt_label.text = "Тяжело! Нужен второй курьер — пока тянешь волоком.  E — отпустить"
-			3:
-				var partner_far := false
-				for d in held_parcel._holder_drones():
-					if d != self and d.global_position.distance_to(global_position) > heavy_warn_distance:
-						partner_far = true
-				prompt_label.text = "Держитесь ближе друг к другу!" if partner_far else "Несёте вдвоём.  E — поставить"
+			parcel_label.text = "%s — %d кр" % [held_parcel.display_name, held_parcel.price]
+	if stability_row.visible:
 		stability_row.visible = mode != 2
 		var s := 1.0 - instability
 		stability_bar.value = s
@@ -3563,95 +3711,6 @@ func _update_hud() -> void:
 		if s < 0.3:
 			col = col.lerp(Color.WHITE, (sin(_time * 20.0) + 1.0) * 0.25)
 		stability_bar.modulate = col
-	elif carried_by != null:
-		prompt_label.text = "Тебя подняли над головой!  Жми Пробел / WASD — вырваться (%d/10)" % _struggle
-		parcel_label.visible = false
-		stability_row.visible = false
-	elif WasteLayout.in_ravine(global_position):
-		prompt_label.text = "Овраг • Попроси друга бросить верёвку сверху" if rope.roped_by(self) == null else "Верёвка закреплена • Друг может вытянуть тебя, удерживая ПКМ"
-		parcel_label.visible = false
-		stability_row.visible = false
-	elif held_friend != null:
-		prompt_label.text = "Друг над головой!  Q (держать) — раскрутить как молот, отпусти — улетит туда, куда смотришь     E — поставить"
-		parcel_label.visible = false
-		stability_row.visible = false
-	elif rescue_role != 0:
-		prompt_label.text = "Тяну из воды!" if rescue_role == 1 else "Тебя вытаскивают!"
-		parcel_label.visible = false
-		stability_row.visible = false
-	else:
-		var p := _find_nearest_parcel()
-		var rh: String = rope.hint() if rope else ""
-		var lp_near := _limb_near(1.7) if held_limb == null and arms_count() > 0 else null
-		if not ripped_info.is_empty():
-			prompt_label.text = "Тебе отрывают %s!  Жми Пробел / WASD — вырывайся!" % limb_name(String(ripped_info.get("kind", "")), true)
-		elif is_tied():
-			var ac := arms_count()
-			var pct := roundi(_tie_prog * 100.0)
-			if ac == 0:
-				prompt_label.text = "Тебя связали верёвкой!  Без рук не развязаться…"
-			elif ac == 1:
-				prompt_label.text = "Тебя связали!  Одной рукой долго: держи / жми WASD, Пробел (%d%%)" % pct
-			else:
-				prompt_label.text = "Тебя связали верёвкой!  Держи / жми WASD, Пробел — развязать (%d%%)" % pct
-		elif _repair_target != null and held_limb != null:
-			prompt_label.text = "%s  держи E  (%d%%)" % [_repair_stage_text(), roundi(_repair_t / REPAIR_TIME * 100.0)]
-		elif _rip_target != null:
-			var left := RIP_BOLTS.size() - _act_bolts
-			prompt_label.text = ("Упёрся ногой, тяну %s… болтов держится: %d  — держи F" % [limb_name(_rip_kind, true), left]) if left > 0 \
-				else "Последний рывок!  держи F"
-
-		elif held_limb != null:
-			var rc := _repair_candidate()
-			var who = Network.find_player(int(held_limb.owner_id))
-			var whose: String = (" (%s)" % who.player_name) if who != null and who != self else (" (твоя)" if who == self else "")
-			if rc != null:
-				prompt_label.text = "Держи E — прикрутить %s другу%s" % [limb_name(held_limb.kind, true), whose]
-			else:
-				prompt_label.text = "В руке %s%s.  ЛКМ — махнуть как дубинкой     Q (держать) — кинуть     E — положить" % [limb_name(held_limb.kind), whose]
-		elif lp_near != null:
-			var ow = Network.find_player(int(lp_near.owner_id))
-			prompt_label.text = "E — поднять оторванную %s%s" % [limb_name(lp_near.kind, true), (" (" + ow.player_name + ")") if ow != null and ow != self else " (твою)"]
-		elif doomed:
-			prompt_label.text = "ЛЁД СКОВЫВАЕТ КОРПУС — сейчас вмёрзнешь в глыбу!\nУ костра глыба растает быстро"
-		elif rolling_block != null:
-			prompt_label.text = "Катишь глыбу с другом!  E — отпустить (покатится дальше)     Q (держать) — разогнать и толкнуть"
-		elif _block_near(2.1) != null:
-			prompt_label.text = "E — взять глыбу и катить     Иди в неё — толкать     R — бить по льду"
-		elif _find_frozen_buddy() != null:
-			prompt_label.text = "R — бить по льду вокруг друга"
-		elif _find_rescue_target() != null:
-			prompt_label.text = "E — вытащить друга из воды за руку"
-		elif rh != "" and rope.state != ROPE.S.NONE:
-			prompt_label.text = rh
-			if rope.state == ROPE.S.ATTACHED and rope.mode == ROPE.M.TETHER and is_instance_valid(rope.target) \
-					and Vector2(rope.target.global_position.x - global_position.x, rope.target.global_position.z - global_position.z).length() < 2.8:
-				prompt_label.text += "   [E рядом — отвязать]"
-		elif _tied_buddy_near(2.6) != null:
-			prompt_label.text = "E / Q — отвязать %s" % _tied_buddy_near(2.6).player_name
-		elif p == null and _friend_in_front(1.9) != null and is_on_floor():
-			prompt_label.text = "E — поднять друга над головой (для смеха)" + ("\n" + rh if rh != "" else "")
-		elif p == null and rh != "":
-			prompt_label.text = rh
-		elif p == null:
-			prompt_label.text = ""
-			if _wet_timer > 0.0:
-				prompt_label.text = "Мокрый корпус замерзает на морозе!"
-			elif frost > 2.0:
-				prompt_label.text = "R — стряхнуть лёд" + ("  (у костра тает быстро)" if _heat <= 1.0 else "  — костёр греет")
-		elif arms_count() == 0:
-			prompt_label.text = "Без рук ничего не взять — пусть друг прикрутит руку"
-		elif arms_count() < 2 and not _one_hand_ok(p):
-			prompt_label.text = "Одной рукой — только самые лёгкие посылки. Эта тяжёлая"
-		elif p.required_carriers > 1:
-			prompt_label.text = "E — взяться за тяжёлый груз (нужно двое)"
-		else:
-			prompt_label.text = "E — взять груз"
-		parcel_label.visible = false
-		stability_row.visible = false
-	var snow_hint: String = snow.hud_text() if held_parcel == null else ""
-	if snow_hint != "":
-		prompt_label.text = snow_hint
 
 	var exhausted := _exhausted_timer > 0.0
 	stamina_row.visible = exhausted or is_sprinting or stamina < stamina_max - 0.5
@@ -3887,7 +3946,7 @@ func _friend_in_front(max_dist: float) -> Node3D:
 	var best: Node3D = null
 	var best_d := max_dist
 	for d in get_tree().get_nodes_in_group("player"):
-		if d == self or d.is_dead or d.is_frozen or d.is_swimming or d.is_diving:
+		if d == self or d.on_shift or d.gear.has("sled") or d.is_dead or d.is_frozen or d.is_swimming or d.is_diving:
 			continue
 		if d.carried_by != null or d.held_friend != null or d.rescue_role != 0 or d.is_carrying():
 			continue
@@ -4036,11 +4095,14 @@ func _lift_call(friend: Node3D, on: bool, vel: Vector3) -> void:
 
 @rpc("any_peer", "call_local", "reliable")
 func _rpc_lift(friend_id: int, on: bool, vel: Vector3) -> void:
+	var sender:=multiplayer.get_remote_sender_id()
+	# The carried player can also release themselves by struggling.
+	if sender!=0 and sender!=peer_id and (on or sender!=friend_id): return
 	var f = Network.find_player(friend_id)
 	if f == null:
 		return
 	if on:
-		if held_friend != null or f.carried_by != null:
+		if f==self or held_friend != null or f.carried_by != null or f.on_shift or on_shift or f.gear.has("sled"):
 			return
 		held_friend = f
 		f.carried_by = self
@@ -4061,6 +4123,8 @@ func _rpc_lift(friend_id: int, on: bool, vel: Vector3) -> void:
 				suit.throw_anim()
 			if f.is_local:
 				f._after_lift(self, vel)
+			if depots and vel == Vector3.ZERO:
+				depots.dropped(self,f)
 		var me := self
 		get_tree().create_timer(0.7).timeout.connect(func():
 			if is_instance_valid(me) and is_instance_valid(f):
@@ -4319,6 +4383,14 @@ func has_limb(kind: String) -> bool:
 
 
 ## Сколько рук/ног работает (на месте и не вмёрзли)
+func can_swing(hand: int) -> bool:
+	return (limb_mask & ~ice_mask & (1 << hand)) != 0
+
+
+func solo_step(hand: int) -> bool:
+	return arms_count() == 1 and can_swing(hand) and legs_count() > 0 and (_held("move_forward") or _ai_driven())
+
+
 func arms_count() -> int:
 	var w := limb_mask & ~ice_mask
 	return int((w & 1) != 0) + int((w & 2) != 0)
@@ -4517,7 +4589,12 @@ func _limb_speed_mult() -> float:
 			return 1.0
 		1:
 			return 0.5 if dragging_leg() else 0.55   # волоку ледяную ногу / прыгаю на одной
-	return 0.3 if arms_count() > 0 else 0.08    # ползу на руках / извиваюсь
+	# Traction peaks during the planted part of each stroke.
+	var usable := arms_count()
+	if usable == 0: return .068
+	var phase := float(suit._crawl) * TAU
+	if usable == 1: return .151 + .059*sin(phase if (limb_mask & ~ice_mask & 1) != 0 else phase+PI)
+	return .238 - .032*cos(phase*2.0)
 
 
 const STRONG_HIT := 6.0           ## урон, с которого удар «сильный» (стена на бегу — от 6)
@@ -4720,15 +4797,52 @@ func _drop_limb(vel: Vector3) -> void:
 	held_limb = null
 
 
-## Кому можно прикрутить деталь, что у меня в руке
+## Универсальная муфта руки разворачивается под свободное плечо.
+## Для ноги требуется соответствующая сторона. Донор не обязан быть рядом.
+func _socket_for(who: Node3D) -> String:
+	return fitting_for(held_limb,who)
+
+
+static func fitting_for(part: Node3D, who: Node3D) -> String:
+	if not is_instance_valid(part) or not is_instance_valid(who) or who.is_dead or who.is_frozen:
+		return ""
+	var kind: String = part.kind
+	if not who.has_limb(kind):
+		return kind
+	if kind.begins_with("arm_"):
+		var other := "arm_l" if kind == "arm_r" else "arm_r"
+		if not who.has_limb(other):
+			return other
+	return ""
+
+
 func _repair_candidate() -> Node3D:
-	if held_limb == null:
+	if not is_instance_valid(held_limb) or arms_count() == 0:
 		return null
-	var o = Network.find_player(int(held_limb.owner_id))
-	if o == null or o == self or o.is_dead or o.has_limb(held_limb.kind):
-		return null
-	var d := (o as Node3D).global_position.distance_to(global_position)
-	return o if d < 2.4 else null
+	var best: Node3D
+	var score := INF
+	var facing := _throw_aim_dir()
+	for friend in get_tree().get_nodes_in_group("player"):
+		if friend == self or _socket_for(friend).is_empty(): continue
+		var to: Vector3 = friend.global_position - global_position
+		var alignment := facing.dot(to.normalized())
+		if to.length() > 1.65 or alignment < -.1: continue
+		var rank := to.length() - .56*alignment
+		if rank < score:
+			best = friend
+			score = rank
+	if best == null and not _socket_for(self).is_empty():
+		best = self
+	return best
+
+
+func _start_repair() -> bool:
+	_repair_target = _repair_candidate()
+	if _repair_target == null: return false
+	_repair_kind = _socket_for(_repair_target)
+	_repair_t = 0.0
+	_charge = -1.0
+	return true
 
 
 ## У кого можно оторвать руку/ногу
@@ -4736,7 +4850,7 @@ func _rip_candidate() -> Node3D:
 	var best: Node3D = null
 	var bd := 1.9
 	for d in get_tree().get_nodes_in_group("player"):
-		if d == self or d.is_dead or d.is_frozen or d.limb_mask == 0 or d.carried_by != null:
+		if d == self or d.on_shift or d.is_dead or d.is_frozen or d.limb_mask == 0 or d.carried_by != null:
 			continue
 		var dist := (d as Node3D).global_position.distance_to(global_position)
 		if dist < bd:
@@ -4818,7 +4932,8 @@ func _limb_actions(delta: float) -> void:
 	# прикручиваю
 	if _repair_target != null:
 		var ok: bool = is_instance_valid(_repair_target) and held_limb != null and _held("interact") \
-			and _repair_target.global_position.distance_to(global_position) < 2.6 and not _repair_target.has_limb(held_limb.kind)
+			and _repair_target.global_position.distance_to(global_position) < 1.8 and arms_count() > 0 \
+			and held_limb.holder == self and _socket_for(_repair_target) == _repair_kind
 		if not ok:
 			if held_limb != null:
 				held_limb.repair_target = null
@@ -4828,15 +4943,16 @@ func _limb_actions(delta: float) -> void:
 			_repair_t += delta
 			held_limb.repair_target = _repair_target
 			held_limb.repair_k = clampf(_repair_t / REPAIR_TIME, 0.0, 1.0)
-			var to := _repair_target.global_position - global_position
-			visual.rotation.y = lerp_angle(visual.rotation.y, atan2(-to.x, -to.z), clampf(delta * 8.0, 0.0, 1.0))
+			if _repair_target != self:
+				var to: Vector3 = _repair_target.suit.socket_point(_repair_kind) - global_position
+				visual.rotation.y = lerp_angle(visual.rotation.y, atan2(-to.x, -to.z), 1.0-exp(-12.0*delta))
 			if _repair_t >= REPAIR_TIME:
 				var part := held_limb
 				var who := _repair_target
 				_repair_target = null
 				_repair_t = 0.0
-				who.restore_limb(part.kind)
-				_limb_manager().consume(part)
+				who.restore_limb(_repair_kind)
+				_limb_manager().consume(part,who.peer_id,_repair_kind)
 				held_limb = null
 				suit.emote(SUIT.Mood.HAPPY, 1.8)
 	# отрываю
@@ -4872,7 +4988,7 @@ func _limb_actions(delta: float) -> void:
 	if _repair_target != null and is_instance_valid(_repair_target) and held_limb != null:
 		act_mode = 1
 		act_target = _repair_target
-		act_kind = String(held_limb.kind)
+		act_kind = _repair_kind
 		act_k = clampf(_repair_t / REPAIR_TIME, 0.0, 1.0)
 	elif _rip_target != null and is_instance_valid(_rip_target):
 		act_mode = 2

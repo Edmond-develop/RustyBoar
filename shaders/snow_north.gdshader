@@ -1,20 +1,21 @@
 shader_type spatial;
 render_mode cull_back, specular_schlick_ggx;
 // Оптимизированный шейдер северных снежных зон, пропасти Снежной горы, Лавинной долины и Пика:
-// 8 сэмплеров вместо 14, без ветвлений луга/почвы/углей, быстрый хэш без sin(), ранний выход на чистых скалах.
+// без ветвлений луга/почвы/углей, быстрый хэш без sin(), ранний выход на чистых скалах.
 
-uniform sampler2D snow_tex : source_color, filter_linear_mipmap, repeat_enable;
-uniform sampler2D snow_nrm : filter_linear_mipmap, repeat_enable;
-uniform sampler2D snow2_tex : source_color, filter_linear_mipmap, repeat_enable;
-uniform sampler2D snow2_nrm : filter_linear_mipmap, repeat_enable;
-uniform sampler2D cliff_tex : source_color, filter_linear_mipmap, repeat_enable;
-uniform sampler2D cliff_nrm : filter_linear_mipmap, repeat_enable;
-uniform sampler2D hill_rock_tex : source_color, filter_linear_mipmap, repeat_enable;
-uniform sampler2D hill_rock_nrm : filter_linear_mipmap, repeat_enable;
+uniform sampler2D snow_tex : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2D snow_nrm : filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2D snow2_tex : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2D snow2_nrm : filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2D cliff_tex : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2D cliff_nrm : filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2D hill_rock_tex : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2D hill_rock_nrm : filter_linear_mipmap_anisotropic, repeat_enable;
 
 uniform float snow2_on = 0.0;
 uniform float cliff_on = 0.0;
 uniform float hill_rock_on = 0.0;
+uniform float detail_range = 1.;
 uniform float ground_scale = 0.3;
 uniform float normal_strength = 1.1;
 
@@ -47,23 +48,7 @@ float vnoise(vec2 p) {
 		mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x), f.y);
 }
 
-vec3 tex2_fast(sampler2D t, vec2 p, float detail_lod) {
-	vec3 a = texture(t, p).rgb;
-	if (detail_lod < 0.05) {
-		return a * (0.88 + 0.24 * vnoise(p * 0.11));
-	}
-	vec3 b = texture(t, p * 0.27 + vec2(0.37, 0.71)).rgb;
-	return mix(a, b, 0.35 * detail_lod) * (0.85 + 0.3 * vnoise(p * 0.11));
-}
-
-vec2 nrm2_fast(sampler2D t, vec2 p, float detail_lod) {
-	vec2 a = texture(t, p).rg * 2.0 - 1.0;
-	if (detail_lod < 0.08) {
-		return a;
-	}
-	vec2 b = texture(t, p * 0.27 + vec2(0.37, 0.71)).rg * 2.0 - 1.0;
-	return a + b * (0.5 * detail_lod);
-}
+#include "res://shaders/drift.gdshaderinc"
 
 void vertex() {
 	world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
@@ -78,7 +63,7 @@ void vertex() {
 				1.0 - smoothstep(0.0, 0.24, abs(edge - 0.76))));
 		}
 	}
-	world_normal = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
+	world_normal = surface_normal(mat3(MODEL_MATRIX), NORMAL);
 }
 
 void fragment() {
@@ -86,16 +71,19 @@ void fragment() {
 	if (!FRONT_FACING) {
 		N = -N;
 	}
-	float cam_dist = length(CAMERA_POSITION_WORLD - world_pos);
+	float cam_dist = length(CAMERA_POSITION_WORLD - world_pos) / detail_range;
 	float n_lod = 1.0 - smoothstep(80.0, 220.0, cam_dist);
 	float cliff_nlod = 1.0 - smoothstep(120.0, 360.0, cam_dist);
-	float slope = 1.0 - N.y;
+	// На крутом срезе интерполяция нормалей с горизонтальной полки
+	// давала вытянутые белые треугольники на отвесной породе.
+	vec3 geom=cross(dFdx(world_pos),dFdy(world_pos));
+	geom*=inversesqrt(max(dot(geom,geom),1.e-16));
+	float cut=smoothstep(.39,.8,1.-abs(geom.y))*smoothstep(4300.,4370.,-world_pos.z);
+	float slope=max(1.-N.y,cut*.72);
+	if(cut>.01) N=normalize(mix(N,geom*sign(dot(geom,N)),.36*cut));
 
-	vec3 an = abs(N);
-	// Двухосевая проекция (основная стена X/Z + верхняя плоскость) — минимум выборок
-	float side_z = step(an.x, an.z);
-	vec2 uv_side = mix(world_pos.zy, world_pos.xy, side_z);
-	float w_up = pow(an.y, 4.0);
+	// Stable fracture masks across slopes; changing the normal never flips UVs.
+	vec2 strata_uv = world_pos.xz+world_pos.y*vec2(.47,-.73);
 	float n = vnoise((world_pos.xz + world_pos.y * vec2(0.41, -0.73)) * 0.14);
 	float big = vnoise(world_pos.xz * 0.035);
 
@@ -111,7 +99,7 @@ void fragment() {
 	float n_tri = 0.5;
 	float wall_band = 0.0;
 	if (alp > 0.001) {
-		n_tri = mix(vnoise(uv_side * 0.045), vnoise(world_pos.xz * 0.045), w_up);
+		n_tri = vnoise(strata_uv*.045);
 		if (in_gr > 0.001) {
 			float edge_jit = (n_tri - 0.5) * 28.0;
 			wall_band = in_gr * smoothstep(-62.0 + edge_jit, -36.0 + edge_jit, world_pos.y)
@@ -131,102 +119,40 @@ void fragment() {
 	vec3 rock_col = vec3(0.42);
 	vec3 rock_pert = vec3(0.0);
 	if (rock > 0.001) {
-		float mac_v = mix(vnoise(uv_side * 0.017 + 4.1), vnoise(world_pos.xz * 0.017), w_up);
-		vec2 uv_base = uv_side;
-
-		if (wall_band > 0.5 && hill_rock_on > 0.5) {
-			// Стена Снежной горы: колотый альпийский гранит без горизонтальных полос
-			vec2 ua = vec2(uv_base.x * 0.86 - uv_base.y * 0.34, uv_base.y * 0.88 + uv_base.x * 0.34) * 0.085 + (mac_v - 0.5) * 0.28;
-			vec3 hc = texture(hill_rock_tex, ua).rgb;
-			float rock_tone = smoothstep(0.18, 0.78, dot(hc, vec3(0.33)));
-			hc = mix(hc * 0.72, hc * 1.12, rock_tone);
-			vec2 ub = vec2(0.0);
-			if (n_lod > 0.05) {
-				ub = vec2(uv_base.x * 0.64 + uv_base.y * 0.52, uv_base.y * 0.72 - uv_base.x * 0.48) * 0.39 - (mac_v - 0.5) * 0.45;
-				hc = mix(hc, texture(hill_rock_tex, ub).rgb, 0.46 * n_lod);
-			}
-			float hc_l = dot(hc, vec3(0.33, 0.47, 0.20));
-			float crack_m = smoothstep(0.045, 0.27, hc_l);
-			vec3 alpine = mix(vec3(0.035, 0.05, 0.075), vec3(0.26, 0.31, 0.36), crack_m);
-			alpine = mix(alpine, hc * vec3(0.67, 1.08, 1.82), 0.46);
-			float strata = smoothstep(0.23, 0.76, mac_v * 0.58 + n_tri * 0.42);
-			float blot = mix(vnoise(uv_side * 0.031 + 2.7), vnoise(world_pos.xz * 0.031), w_up);
-			alpine *= mix(0.88, 1.05, strata) * mix(0.68, 1.15, blot);
-			// На выступах гранита остаются языки фирна.
-			float ledge = smoothstep(0.54, 0.75, N.y + (crack_m - 0.5) * 0.23 + (blot - 0.5) * 0.18);
-			alpine = mix(alpine, snow_tint * (0.52 + 0.32 * hc_l), ledge);
-			rock_col = alpine;
-			if (cliff_nlod > 0.04) {
-				vec2 hnm = texture(hill_rock_nrm, ua).rg * 2.0 - 1.0;
-				if (n_lod > 0.08) {
-					hnm = mix(hnm, texture(hill_rock_nrm, ub).rg * 2.0 - 1.0, 0.45 * n_lod);
-				}
-				rock_pert = mix(vec3(0.0, hnm.y, hnm.x), vec3(hnm.x, hnm.y, 0.0), side_z) * (0.95 * cliff_nlod);
-			}
-		} else {
-			// Лавинная долина, Пик и ледовые каньоны
-			vec2 ruv = uv_base * mix(0.081, 0.065, in_val) + (mac_v - 0.5) * 0.41;
-			vec3 c1 = cliff_on > 0.5 ? texture(cliff_tex, ruv).rgb : vec3(0.42);
-			if (cliff_on > 0.5 && n_lod > 0.06) {
-				vec2 ruv2 = vec2(uv_base.x * 0.79 - uv_base.y * 0.61, uv_base.y * 0.92 + uv_base.x * 0.39) * 0.36 - (mac_v - 0.5) * 0.7;
-				c1 = mix(c1, texture(cliff_tex, ruv2).rgb, 0.45 * n_lod);
-			}
-			float in_ice = step(ice_wall_rect.x, world_pos.x) * step(world_pos.x, ice_wall_rect.z)
-				* step(ice_wall_rect.y, world_pos.z) * step(world_pos.z, ice_wall_rect.w);
-			if (in_ice > 0.5) {
-				float st_ice = sin(world_pos.y * 0.9 + big * 6.0) * 0.5 + 0.5;
-				float vein = 1.0 - smoothstep(0.0, 0.04, abs(vnoise(world_pos.xz * 0.21 + world_pos.y * 0.13) - 0.5));
-				c1 = mix(mix(vec3(0.07, 0.24, 0.42), vec3(0.36, 0.64, 0.84), st_ice * 0.65 + n * 0.35), vec3(0.8, 0.93, 1.0), vein * 0.22);
-			} else if (alp > 0.001) {
-				float crevice = smoothstep(0.075, 0.48, c1.r * 0.62 + mac_v * 0.38);
-				vec3 dark_cr = mix(vec3(0.14, 0.18, 0.25), vec3(0.32, 0.36, 0.46), in_val);
-				c1 *= mix(dark_cr, vec3(0.95, 0.96, 1.0), crevice);
-				float lum = dot(c1, vec3(0.3, 0.5, 0.2));
-				vec3 tone = mix(vec3(0.72, 0.76, 0.84), vec3(0.56, 0.61, 0.69), in_val);
-				c1 = mix(vec3(lum), c1, 0.24) * tone;
-				float strata = smoothstep(0.23, 0.76, mac_v * 0.58 + n_tri * 0.42);
-				float blot = mix(vnoise(uv_side * 0.031 + 2.7), vnoise(world_pos.xz * 0.031), w_up);
-				c1 *= mix(0.66, 1.16, strata) * mix(0.68, 1.15, blot);
-				float stain = smoothstep(0.54, 0.80, vnoise(uv_base * 0.048 + 11.0));
-				c1 = mix(c1, c1 * vec3(0.84, 0.62, 0.44), stain * 0.42);
-				float steep = smoothstep(0.30, 0.82, slope);
-				float streak = smoothstep(0.64, 0.86, vnoise(vec2(world_pos.x * 0.08 + world_pos.y * 0.03, world_pos.y * 0.025 + world_pos.z * 0.06)));
-				c1 = mix(c1, vec3(0.70, 0.82, 0.96), streak * steep * 0.35);
-				float hi = smoothstep(180.0, 620.0, world_pos.y) * alp_peak;
-				float cn = n_tri * 0.72 + blot * 0.28;
-				float cling_min = mix(0.60, 0.54, hi);
-				float cling = smoothstep(cling_min, cling_min + 0.12, N.y + (cn - 0.5) * 0.25);
-				rock *= 1.0 - cling * 0.90 * alp;
-			}
-			rock_col = c1;
-			if (cliff_on > 0.5 && cliff_nlod > 0.04) {
-				vec2 cnm = texture(cliff_nrm, ruv).rg * 2.0 - 1.0;
-				rock_pert = mix(vec3(0.0, cnm.y, cnm.x), vec3(cnm.x, cnm.y, 0.0), side_z) * (0.92 * cliff_nlod);
-			}
+		float mac_v = vnoise(strata_uv * .019 + 4.1);
+		float blot = vnoise(strata_uv * .042 + 2.7);
+		float cliff_mix = clamp(wall_band*hill_rock_on,0.,1.);
+		float scale = mix(.087, .055, cliff_mix) * mix(1.,.86,in_val);
+		vec3 c1 = exposed_stone(cliff_tex,cliff_nrm,world_pos,N,scale,cliff_nlod,mac_v,rock_pert);
+		float fault = bedrock(world_pos,N,cliff_nlod,rock_pert);
+		float lum = dot(c1,vec3(.3,.5,.2));
+		float stripe = smoothstep(.18,.75,mac_v*.58+n_tri*.42);
+		float seam = clamp(1.+fault*1.52,.38,1.29);
+		vec3 granite = mix(vec3(lum),c1,.28)*mix(vec3(.69,.78,.92),vec3(.58,.65,.73),in_val);
+		granite *= mix(.74,1.22,stripe)*mix(.66,1.25,blot)*seam;
+		float oxide = smoothstep(.62,.88,blot+.45*fault);
+		granite *= mix(vec3(1.),vec3(1.19,.88,.68),oxide*.72);
+		float mineral = smoothstep(.49,.74,N.y+(n_tri-.5)*.19+fault*.36+rock_pert.y*.09);
+		float high = smoothstep(170.,590.,world_pos.y)*alp_peak;
+		float cap = smoothstep(.52-high*.08,.8,N.y+(blot-.5)*.19+fault*.36);
+		rock *= 1.-cap*.85*alp;
+		granite = mix(granite,snow_tint*(.48+.38*lum),mineral*cliff_mix*.66);
+		float in_ice = step(ice_wall_rect.x,world_pos.x)*step(world_pos.x,ice_wall_rect.z)
+			*step(ice_wall_rect.y,world_pos.z)*step(world_pos.z,ice_wall_rect.w);
+		if(in_ice>.5) {
+			float s=.5+.5*sin(world_pos.y*.9+big*6.);
+			vec3 ice=mix(vec3(.07,.24,.42),vec3(.36,.64,.84),s*.65+n*.35);
+			granite=mix(ice,vec3(.76,.91,1.),smoothstep(.09,.24,-fault)*.4);
 		}
+		rock_col=mix(c1*seam,granite,max(alp,in_ice));
 	}
 
-	// --- Снег (пропускаем полностью на чистых скалах) ---
 	vec3 ground = rock_col;
 	vec2 ground_n = vec2(0.0);
 	if (rock < 0.995) {
-		vec2 gp = world_pos.xz * (ground_scale * 0.8);
-		vec3 snow = tex2_fast(snow_tex, gp, n_lod) * snow_tint;
-		vec2 snow_n = n_lod > 0.02 ? nrm2_fast(snow_nrm, gp, n_lod) * n_lod : vec2(0.0);
-		if (snow2_on > 0.5) {
-			float north_snow = smoothstep(10.0, -60.0, world_pos.z) * 0.35;
-			float hk = max(max(smoothstep(35.0, 100.0, world_pos.y), in_val * 0.72), north_snow);
-			float w2 = hk * (0.48 + 0.46 * vnoise(world_pos.xz * 0.025 + 13.0));
-			if (w2 > 0.001) {
-				vec2 gp2 = world_pos.xz * (ground_scale * 0.46);
-				vec3 s2 = tex2_fast(snow2_tex, gp2, n_lod) * snow_tint * 1.06;
-				float drift = smoothstep(0.22, 0.78, big * 0.62 + n * 0.38);
-				snow = mix(snow, s2 * mix(vec3(0.86, 0.93, 1.0), vec3(1.05, 1.03, 1.0), drift), w2);
-				if (n_lod > 0.02) {
-					snow_n = mix(snow_n, nrm2_fast(snow2_nrm, gp2, n_lod) * 1.2 * n_lod, w2);
-				}
-			}
-		}
+		vec3 snow;
+		vec2 snow_n;
+		snowfield(world_pos,n_lod,in_val,snow,snow_n);
 		ground = snow;
 		ground_n = snow_n;
 	}
@@ -237,6 +163,7 @@ void fragment() {
 	col = mix(col, ice_color * (0.6 + 0.4 * n), deep * 0.85);
 	col *= mix(1.0, mix(0.28, 0.92, in_gr), smoothstep(-22.0, -58.0, world_pos.y));
 
+	wind_crust(world_pos, 1.0 - rock, n_lod, col, pert);
 	vec3 nw = normalize(N + pert * normal_strength * mix(0.85, 1.52, 1.0 - rock));
 	NORMAL = normalize((VIEW_MATRIX * vec4(nw, 0.0)).xyz);
 	if (drift_mask.x + drift_mask.y > 0.001) {

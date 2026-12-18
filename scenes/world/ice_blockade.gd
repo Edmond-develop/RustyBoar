@@ -295,20 +295,8 @@ func _init_props() -> void:
 			sm.set_shader_parameter("rough_channel", 1 if src.ao_enabled else 0)
 		sm.set_shader_parameter("tint", Color(0.84, 0.88, 0.95) if k == "boulder" else Color(0.68, 0.72, 0.78))
 		_mats[k] = sm
-	var snow_m := StandardMaterial3D.new()
-	snow_m.albedo_color = Color(0.88, 0.92, 0.97)
-	snow_m.roughness = 0.86
-	var rock_m := StandardMaterial3D.new()
-	rock_m.albedo_color = Color(0.28, 0.30, 0.35)
-	rock_m.roughness = 0.92
 	for k2 in SMALL:
-		var src_m: Mesh = load("res://assets/hill_nature/%s.obj" % k2)
-		var m2 := src_m.duplicate() as Mesh
-		for i in m2.get_surface_count():
-			var sm2 := src_m.surface_get_material(i)
-			var nm := sm2.resource_name if sm2 else ""
-			m2.surface_set_material(i, snow_m if nm == "Snow" else rock_m)
-		_meshes[k2] = m2
+		_meshes[k2] = preload("res://scenes/world/field_kit.gd").mesh("Scree%d" % SMALL.find(k2))
 		_small_lists[k2] = []
 
 
@@ -917,41 +905,12 @@ func _build_approach_hub() -> void:
 	cp.position = Vector3(0.0, 0.0, Z_SOUTH + 32.0)
 	add_child(cp)
 
-	_signpost(Vector3(0.0, 0.0, Z_SOUTH + 26.0),
-		"КАМЕНИСТЫЙ ЗАВАЛ\nДва широких прохода прямо впереди...\nили путь скрыт дальше среди скал?")
-	_signpost(Vector3(CRUSH_X - 11.0, 0.0, Z_SOUTH + 4.0), "ЗАПАДНЫЕ ВРАТА")
-	_signpost(Vector3(dead_x(Z_SOUTH) + 11.0, 0.0, Z_SOUTH + 4.0), "ВОСТОЧНЫЕ ВРАТА")
 
 	# Тёплые манящие фонари только у двух очевидных ловушек в центре — скрытый проход в стороне без подсветки
 	_add_beacon_lamp(Vector3(CRUSH_X - 5.5, 3.2, Z_SOUTH + 3.0), Color(1.0, 0.58, 0.2), 2.8, 22.0)
 	_add_beacon_lamp(Vector3(CRUSH_X + 5.5, 3.2, Z_SOUTH + 3.0), Color(1.0, 0.58, 0.2), 2.8, 22.0)
 	_add_beacon_lamp(Vector3(dead_x(Z_SOUTH) - 5.5, 3.2, Z_SOUTH + 3.0), Color(1.0, 0.58, 0.2), 2.8, 22.0)
 	_add_beacon_lamp(Vector3(dead_x(Z_SOUTH) + 5.5, 3.2, Z_SOUTH + 3.0), Color(1.0, 0.58, 0.2), 2.8, 22.0)
-
-
-func _signpost(pos: Vector3, txt: String) -> void:
-	var pole := MeshInstance3D.new()
-	var cm := CylinderMesh.new()
-	cm.top_radius = 0.07
-	cm.bottom_radius = 0.1
-	cm.height = 2.8
-	var mat := StandardMaterial3D.new()
-	mat.albedo_color = Color(0.28, 0.30, 0.34)
-	mat.metallic = 0.7
-	mat.roughness = 0.45
-	cm.material = mat
-	pole.mesh = cm
-	pole.position = pos + Vector3(0.0, 1.4, 0.0)
-	add_child(pole)
-
-	var lb := Label3D.new()
-	lb.text = txt
-	lb.font_size = 38
-	lb.outline_size = 12
-	lb.modulate = Color(1.0, 0.88, 0.65)
-	lb.billboard = BaseMaterial3D.BILLBOARD_FIXED_Y
-	lb.position = pos + Vector3(0.0, 3.3, 0.0)
-	add_child(lb)
 
 
 func _add_beacon_lamp(pos: Vector3, col: Color, energy: float, range_m: float) -> OmniLight3D:

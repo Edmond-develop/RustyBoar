@@ -4,7 +4,7 @@ extends Node3D
 ## ширины, по нарастающей сложности, со спокойными полосами между участками:
 ##
 ##   912…768  Каток (толстый лёд): большая горка с жёлобом, хоккей дронов (rink.gd)
-##   762…525  Ледяной лабиринт: стены из глыб 6–8 м, скользкие участки, арки с сосульками,
+##   767…525  Ледяной лабиринт: стены из глыб 6–8 м, скользкие участки, арки с сосульками,
 ##            метель, находки в тупиках; в конце — Ледяной вал с квестом «Зеркала и луч»
 ##            (toros_field.gd, coop_gate.gd)
 ##   518…345  Ледяное поле (до 800 м в ширину): полыньи, сугробы, шипы, гряды-ориентиры,
@@ -51,7 +51,7 @@ var _pending: Array[Node3D] = []
 func build(lake: IceRiver, random: RandomNumberGenerator) -> void:
 	river = lake
 	rng = random
-	var w := IceRiver.LAKE_HALF
+	var w := IceRiver.MAZE_HALF
 
 	# ---------------- Каток ----------------
 	var rink := Node3D.new()
@@ -59,7 +59,7 @@ func build(lake: IceRiver, random: RandomNumberGenerator) -> void:
 	rink.name = "Rink"
 	_pending.append(rink)
 	# у края катка — сугробы и обломки, середина чистая
-	_scatter_snow(766.0 + SS, 776.0 + SS, 14)
+	_scatter_snow(772.0 + SS, 779.0 + SS, 14)
 	for i in 8:
 		var side := -1.0 if i % 2 == 0 else 1.0
 		var d := _add(DEBRIS, "Debris", Vector3(side * rng.randf_range(206.0, 219.0), 0.0, rng.randf_range(780.0 + SS, 905.0 + SS)))

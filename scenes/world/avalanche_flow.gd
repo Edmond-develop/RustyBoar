@@ -408,6 +408,12 @@ void fragment() {
 	float top = smoothstep(2.4, 10.2, q.y + fold * 2.6);
 	float light = 0.05 + 0.37 * top + 0.14 * UV.y + 0.41 * ridge + 0.47 * (fold - 0.5);
 	light += 0.32 * (fine - 0.5) + dot(slope, vec2(0.39, -0.49)) + (grain.r - 0.62) * 0.62;
+	if(dist<82.0){
+		vec2 crust_uv = mat2(vec2(0.8,0.6),vec2(-0.6,0.8))*uv*3.1;
+		vec2 crust = texture(debris_n,crust_uv+vec2(fine*0.063,t*0.19)).rg*2.-1.;
+		float cleft = 1.-smoothstep(.012,.115,abs(.44-fold+.135*(fine-.5)));
+		light += (dot(crust,vec2(.26,-.34))-.16*cleft*(1.-top*.64))*(1.-smoothstep(32.,82.,dist));
+	}
 	vec3 c = mix(vec3(0.12,0.185,0.30), vec3(0.88,0.96,1.04), smoothstep(-0.15,0.94,light));
 	ALBEDO = c * mix(0.80,1.0,smoothstep(0.0,0.34,UV.y));
 	if (dist < 3.4 && fract(dot(FRAGCOORD.xy,vec2(0.75488,0.56984))) > smoothstep(0.65,3.4,dist)) discard;
@@ -515,6 +521,7 @@ func _update_body() -> void:
 			_b_verts[j * rows + k] = Vector3(q.x, y, q.z) + lead * maxf(pr.y, 0.0)
 	# При частичной загрузке вершин движок не пересчитывает границы поверхности.
 	_body.custom_aabb = bounds.grow(65.0)
+	_update_clumps()
 	if _body_mesh.get_surface_count() == 0:
 		var arr := []
 		arr.resize(Mesh.ARRAY_MAX)
@@ -727,7 +734,6 @@ func _update_puffs(delta: float, active: bool) -> void:
 			v.y -= 15.0 * delta
 			p.z = maxf(p.z, z_mid)
 			_puff_age[i] += delta * 1.35
-		_puff_vel[i] = v
 		if (i + _puff_frame) % 6 == 0:
 			_puff_g[i] = _h(p.x, p.z)
 		var g: float = _puff_g[i] + (0.6 if p.z >= z_lip else -2.0)
@@ -741,10 +747,16 @@ func _update_puffs(delta: float, active: bool) -> void:
 		if p.y < g:
 			p.y = g
 			v.y = maxf(v.y, 0.0)
+		_puff_vel[i] = v
 		_puff_pos[i] = p
 		var sz: float = _puff_size[i] * (0.82 + smoothstep(0.0, 0.68, a) * 1.22 + a * 0.44)
 		var al := smoothstep(0.0, 0.058, a) * (1.0 - smoothstep(0.46, 1.0, a)) * (0.51 if dk > 1.0 else 0.82)
 		var dcp := p.distance_to(cam_p)
+		# На уровне ног у фронта сквозь взвесь виден плотный вал и летящие комья.
+		# Выше гребня и вдали клубы сохраняют объём.
+		var detail:float=(1.-smoothstep(42.,122.,dcp))*(1.-smoothstep(1.8,7.8,p.y-g))
+		al*=1.-detail*(.81 if head else .53)
+		sz*=1.-detail*(.35 if head else .08)
 		al *= smoothstep(4.0, 9.0, dcp)
 		if far:
 			al *= 1.0 + 0.6 * smoothstep(60.0, 220.0, dcp)
@@ -795,7 +807,7 @@ func _update_skirt(eye: Vector3, z_lip: float) -> void:
 		_puff_buf[o + 3] = p.x
 		_puff_buf[o + 7] = p.y
 		_puff_buf[o + 11] = p.z
-		_puff_buf[o + 12] = al * (0.69 + 0.15 * wave)
+		_puff_buf[o + 12] = al * (.64+.15*wave)*lerpf(.29,1.,smoothstep(35.,132.,dist))
 		_puff_buf[o + 13] = float(j % 4) * 2.0 + 0.32 + 0.13 * pulse
 		_puff_buf[o + 14] = float(j) * 0.38 + wave * 0.074
 		_puff_buf[o + 15] = 0.73 + pulse * 0.05
@@ -852,9 +864,63 @@ func _emit_warn_dust(delta: float) -> void:
 #  Глыбы (физика)
 # ---------------------------------------------------------------------------
 
+# Выбросы снега из нескольких рядов вала. Общая сетка и отдельный
+# генератор не меняют последовательность физических глыб в сетевой игре.
+const CLUMPS := 176
+var _clumps:MultiMesh
+var _ejecta:=PackedVector4Array()
+
+func _update_clumps() -> void:
+	var cam:=get_viewport().get_camera_3d()
+	if stopped or cam==null or speed<1.:
+		_clumps.visible_instance_count=0
+		return
+	var eye:=cam.global_position
+	var count:=0
+	var energy:=minf(speed/21.,1.)*minf(1.,_height*.4)
+	var rows:=PROFILE.size()
+	for i in CLUMPS:
+		var seed4:=_ejecta[i]
+		var j:=int(seed4.x)
+		if front[j].distance_squared_to(eye)>130.*130.: continue
+		var row:=1+(i%5)
+		var k:=rows*j+row
+		var point:=_b_verts[k].lerp(_b_verts[k+rows],seed4.x-j)
+		var phase:=fposmod(t/seed4.w+seed4.y,1.)
+		var size:=seed4.z*energy*smoothstep(0.,.11,phase)*(1.-smoothstep(.72,1.,phase))
+		size*=1.-smoothstep(70.,123.,point.distance_to(eye))
+		if size<.04: continue
+		var dt:=phase*seed4.w
+		var dir:Vector3=dirs[j]
+		var axis:=Vector3.UP.cross(dir).normalized()
+		point+=dir*(dt*speed*(.145+.22*seed4.y))
+		point+=axis*((seed4.y-.5)*dt*3.)
+		var fall:=4.905*dt*(seed4.w-dt)*energy
+		point.y+=fall-phase*phase*row*.7
+		var rot:=Basis(axis,seed4.x+dt*(6.+10.*seed4.y))*Basis(Vector3.UP,seed4.x)
+		_clumps.set_instance_transform(count,Transform3D(rot.scaled_local(Vector3(1.,.69,1.15)*size),point))
+		count+=1
+	_clumps.visible_instance_count=count
+
+
 func _make_chunks() -> void:
 	_chunk_mat = chunk_material()
 	_chunk_meshes = chunk_meshes()
+	_clumps=MultiMesh.new()
+	_clumps.transform_format=MultiMesh.TRANSFORM_3D
+	_clumps.mesh=_chunk_meshes[0]
+	_clumps.instance_count=CLUMPS
+	_clumps.visible_instance_count=0
+	var spray:=MultiMeshInstance3D.new()
+	spray.multimesh=_clumps
+	spray.material_override=_chunk_mat
+	spray.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_body.add_child(spray)
+	var rng:=RandomNumberGenerator.new()
+	rng.seed=_lobe.seed
+	for i in CLUMPS:
+		_ejecta.append(Vector4(lerpf(1.,N-2.,(i+rng.randf())/CLUMPS),rng.randf(),
+			.09+.59*pow(rng.randf(),2.),rng.randf_range(.62,1.52)))
 
 
 func _spawn_chunk(at: Vector3, vel: Vector3, big := 1.0) -> void:
@@ -865,8 +931,10 @@ func _spawn_chunk(at: Vector3, vel: Vector3, big := 1.0) -> void:
 	var rb := RigidBody3D.new()
 	rb.collision_layer = 0
 	rb.collision_mask = 1
-	rb.mass = 40.0
 	var s := _rng.randf_range(0.48, 1.75) * big
+	rb.mass=clampf(135.*s*s*s,8.,1150.)
+	rb.linear_damp=.09/maxf(s,.42)
+	rb.angular_damp=.19+.12*s
 	var cs := CollisionShape3D.new()
 	var bs := SphereShape3D.new()
 	bs.radius = 0.5 * s
@@ -879,7 +947,7 @@ func _spawn_chunk(at: Vector3, vel: Vector3, big := 1.0) -> void:
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	rb.add_child(mi)
 	var pm := PhysicsMaterial.new()
-	pm.bounce = 0.13
+	pm.bounce = lerpf(.24,.065,smoothstep(.35,2.,s))
 	pm.friction = 0.6
 	rb.physics_material_override = pm
 	add_child(rb)
@@ -964,6 +1032,8 @@ func _stamp() -> void:
 		rows = clampi(ceili(step / 1.42), 1, 5)
 	elif step < 0.55 and absf(fcs - _stamp_s) < 0.55:
 		return
+	elif is_finite(_stamp_s):
+		rows=clampi(ceili(absf(fcs-_stamp_s)/1.42),3,8)
 	_stamp_x = fc.x
 	_stamp_s = fcs
 	var dmax := 2.0 if (kind == K.CHASE or far) else 1.3

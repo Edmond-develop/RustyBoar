@@ -19,7 +19,7 @@ const CHECKPOINT := preload("res://scenes/world/checkpoint.gd")
 const HEATER := preload("res://scenes/world/heat_source.gd")
 const WEATHER := preload("res://scenes/world/mountain_weather.gd")
 const OBSTACLE := preload("res://scenes/world/mountain_obstacle.gd")
-const PARCEL := preload("res://scenes/props/parcel.tscn")
+const PARCEL := preload("res://scenes/props/pole.tscn")
 const BUILDER := preload("res://scenes/world/peak_builder.gd")
 const LODGE := preload("res://scenes/world/peak_lodge.gd")
 const HUT := preload("res://scenes/world/peak_hut.gd")
@@ -61,6 +61,8 @@ var hold_map := {}                 ## хост: id дрона → точка
 var weather: Node
 var main_parcel: Node
 var delivered := false
+const Departure := preload("res://scenes/world/departure.gd")
+var departure: Departure
 var beacon: Node3D                 ## шаг 122: станция-маяк на вершине
 var pad := Vector3.ZERO
 var warm_spots: Array[Vector3] = []
@@ -87,23 +89,17 @@ var _sync_t := 0.0
 var _prev_floor := {}
 var _boosted := {}                 ## дрон → [сколько ещё, направление, № уступа] — летит на уступ
 var _lift_until := {}              ## подсаживающий (мой дрон) → до какого времени поднимает
-var _hint: Label
-var _hint_t := 0.0
-var _parcel_last := Vector3.INF
-var _parcel_back_t := 0.0
 var _final: CanvasLayer
 var _snow_mat: StandardMaterial3D
 var _rope_mat: StandardMaterial3D
 var _clock := 0.0
 var _ladders := {}                 ## шаг 75: № уступа → когда сброшена лестница (висит насовсем)
-var _qte: Label3D                  ## шаг 76: маленькая «E» у края (в мире)
 
 
 func _ready() -> void:
 	add_to_group("mountain")
 	cabin = self
 	_ter = get_tree().get_first_node_in_group("terrain")
-	_build_hud()
 	_build.call_deferred()
 
 
@@ -124,7 +120,7 @@ func now() -> float:
 # ---------------------------------------------------------------------------
 
 func _build() -> void:
-	_rock_mat = _ter.get("terrain_material") if _ter else null
+	_rock_mat = _ter._mat_for_z(M.CZ) if _ter else null
 	if _rock_mat == null:
 		var rm := StandardMaterial3D.new()
 		rm.albedo_color = Color(0.38, 0.4, 0.45)
@@ -146,7 +142,6 @@ func _build() -> void:
 	_build_cornices()
 	_build_camps()
 	_build_summit()
-	_build_signs()
 	for pair in [["mech", MECH, "Mech"], ["spires", SPIRES, "Spires"], ["glacier", GLACIER, "Glacier"],
 			["chasm", CHASM, "Chasm"], ["ropeway", ROPEWAY, "Ropeway"], ["night", NIGHT, "Night"],
 			["face", FACE, "Face"], ["scenery", SCENERY, "Scenery"]]:
@@ -340,7 +335,6 @@ func _decor_step0(ob: Dictionary, c: Vector3, t: Vector3, out: Vector3, hin: flo
 	b.beam(pit, pit - t * 0.18, 0.025, "iron", 6)
 	b.cyl(0.05, 0.05, 0.02, pit - t * 0.18, basis_y_t(t), "iron", 8)
 	b.beam(pit - t * 0.16, pit - t * 0.22 + Vector3.DOWN * 0.9 + out * 0.1, 0.02, "rope", 5)
-	sign_at(c - t * 4.5 + out * (hout - 1.2), "УСТУП 4,5 м\nЗапрыгнуть нельзя — только с подсадкой.\nДруг подбросит до края —\nв этот миг ЖМИ E: ухватиться!\nНаверху E у мотка — лестница", Color(1.0, 0.85, 0.5))
 
 
 static func basis_y_t(dir: Vector3) -> Basis:
@@ -443,16 +437,8 @@ func _quad_box(st: SurfaceTool, center: Vector3, size: Vector3, ax := Vector3.RI
 func _build_guides() -> void:
 	var pole_mm := MultiMesh.new()
 	pole_mm.transform_format = MultiMesh.TRANSFORM_3D
-	var pm := CylinderMesh.new()
-	pm.top_radius = 0.05
-	pm.bottom_radius = 0.06
-	pm.height = 2.0
-	pm.radial_segments = 6
-	pm.rings = 1
-	var pole_mat := StandardMaterial3D.new()
-	pole_mat.albedo_color = Color(0.2, 0.2, 0.22)
-	pm.material = pole_mat
-	pole_mm.mesh = pm
+	var kit := preload("res://scenes/world/field_kit.gd")
+	pole_mm.mesh = kit.mesh("LampStand")
 	var lamp_mm := MultiMesh.new()
 	lamp_mm.transform_format = MultiMesh.TRANSFORM_3D
 	var lm := SphereMesh.new()
@@ -470,14 +456,7 @@ func _build_guides() -> void:
 	lamp_mm.mesh = lm
 	var post_mm := MultiMesh.new()
 	post_mm.transform_format = MultiMesh.TRANSFORM_3D
-	var ptm := CylinderMesh.new()
-	ptm.top_radius = 0.04
-	ptm.bottom_radius = 0.05
-	ptm.height = 1.1
-	ptm.radial_segments = 6
-	ptm.rings = 1
-	ptm.material = pole_mat
-	post_mm.mesh = ptm
+	post_mm.mesh = kit.mesh("GuidePost")
 	var rope_mm := MultiMesh.new()
 	rope_mm.transform_format = MultiMesh.TRANSFORM_3D
 	var rm := CylinderMesh.new()
@@ -490,10 +469,9 @@ func _build_guides() -> void:
 	rope_mm.mesh = rm
 	var stone_mm := MultiMesh.new()
 	stone_mm.transform_format = MultiMesh.TRANSFORM_3D
-	var sbm := BoxMesh.new()
-	sbm.size = Vector3(1.0, 1.0, 1.0)
-	sbm.material = _rock_mat
-	stone_mm.mesh = sbm
+	var masonry := kit.mesh("Drystone").duplicate() as ArrayMesh
+	masonry.surface_set_material(0, _rock_mat)
+	stone_mm.mesh = masonry
 	var pole_x: Array[Transform3D] = []
 	var lamp_x: Array[Transform3D] = []
 	var post_x: Array[Transform3D] = []
@@ -524,7 +502,15 @@ func _build_guides() -> void:
 		if u < M.RAIL_FROM:
 			if not skip:
 				var t := M.tangent(u)
-				var sxf := Transform3D(Basis(M.outward(u), Vector3.UP, -t) * Basis.from_scale(Vector3(0.7, 1.05, 6.2)), edge + Vector3.UP * 0.45)
+				# Секции следуют уклону между ступенями. Разворачиваем часть кладки.
+				var rise := M.height(u + step * .5) - M.height(u - step * .5)
+				var axis := (t * 6.0 + Vector3.UP * rise).normalized()
+				var lateral := Vector3.UP.cross(axis).normalized()
+				var frame := Basis(lateral, axis.cross(lateral), axis)
+				if seg % 5 in [1, 2, 4]:
+					frame = frame * Basis(Vector3.UP, PI)
+				var size := Vector3(.7, 1.28, 6.24 / axis.slide(Vector3.UP).length())
+				var sxf := Transform3D(frame * Basis.from_scale(size), edge + Vector3.UP * .53)
 				stone_x.append(sxf)
 				var cs := CollisionShape3D.new()
 				var bs := BoxShape3D.new()
@@ -552,7 +538,12 @@ func _build_guides() -> void:
 	multi_chunks(self, lamp_mm.mesh, lamp_x, 700.0)
 	multi_chunks(self, post_mm.mesh, post_x, 200.0)
 	multi_chunks(self, rope_mm.mesh, rope_x, 200.0)
-	multi_chunks(self, stone_mm.mesh, stone_x, 450.0)
+	# The recessed core spans the joints and remains visible beyond the masonry.
+	var core := BoxMesh.new()
+	core.size = Vector3(.73, .94, .997)
+	core.material = _rock_mat
+	multi_chunks(self, core, stone_x, 450.0)
+	multi_chunks(self, stone_mm.mesh, stone_x, 124.0, 76.0)
 
 
 ## Твёрдая кромка полки снаружи (сетка рельефа скругляет край): плиты вровень с полкой
@@ -610,9 +601,12 @@ func _build_lip() -> void:
 				cs.transform = Transform3D(basis, c)
 				body.add_child(cs)
 		u0 = u1
-	var bm := BoxMesh.new()
-	bm.material = _rock_mat
-	multi_chunks(self, bm, xf, 450.0)
+	var bm := preload("res://scenes/world/field_kit.gd").mesh("Schist").duplicate() as ArrayMesh
+	bm.surface_set_material(0, _rock_mat)
+	multi_chunks(self, bm, xf, 154.0, 94.0)
+	var far_lip := BoxMesh.new()
+	far_lip.material = _rock_mat
+	multi_chunks(self, far_lip, xf, 450.0, 94.0, null, false, 154.0)
 
 
 ## Шаг 74: много одинаковых предметов — MultiMesh кусками по клеткам (рисуются только те, что в кадре и ближе vis)
@@ -748,8 +742,6 @@ func _make_hut(c: Vector3, door_dir: Vector3, title: String, sub: String, cp: bo
 	h.set_script(HUT)
 	h.name = "Hut%d" % huts.size()
 	h.setup_hut(title, sub)
-	if is_equal_approx(c.y, M.SH_Y):
-		h.roof_kit = preload("res://assets/peak/plecho/shelter.res")
 	h.set("with_checkpoint", cp)
 	builder.add_child(h)
 	# build ставит избу на 4 м «против двери» от середины двора — сдвигаю середину вперёд
@@ -821,12 +813,6 @@ func _build_summit() -> void:
 	s.y = _gy(s.x, s.z)
 	pad = s + Vector3(4.0, 0.0, 4.0)
 	pad.y = _gy(pad.x, pad.z)
-	var metal := StandardMaterial3D.new()
-	metal.albedo_color = Color(0.75, 0.77, 0.8)
-	metal.metallic = 0.6
-	metal.roughness = 0.35
-	var orange := StandardMaterial3D.new()
-	orange.albedo_color = Color(0.95, 0.45, 0.08)
 	var st := s + Vector3(4.0, 0.0, -9.0)
 	st.y = _gy(st.x, st.z)
 	# шаг 122: станция-маяк (Kenney Space Kit + решётчатая мачта с вращающимся маяком)
@@ -835,6 +821,12 @@ func _build_summit() -> void:
 	beacon.name = "PeakBeacon"
 	add_child(beacon)
 	beacon.call("build", self, s, st, pad)
+	var site := s + Vector3(-7.,0.,1.5)
+	site.y = _gy(site.x, site.z)
+	departure = Departure.new()
+	departure.name = "Departure"
+	add_child(departure)
+	departure.build(site, pad)
 	var ring_mat := StandardMaterial3D.new()
 	ring_mat.albedo_color = Color(0.3, 1.0, 0.5)
 	ring_mat.emission_enabled = true
@@ -848,44 +840,10 @@ func _build_summit() -> void:
 	ring.material_override = ring_mat
 	ring.position = pad + Vector3.UP * 0.05
 	add_child(ring)
-	_box(self, Vector3(PAD_R * 1.6, 0.12, PAD_R * 1.6), Transform3D(Basis.IDENTITY, pad + Vector3.UP * 0.03), metal, false)
-	sign_at(pad + Vector3(0.0, 0.0, 3.5), "СТАНЦИЯ-МАЯК «ПИК»\nПоставь посылку\nв светящийся круг", Color(0.3, 0.9, 0.5))
+	preload("res://scenes/world/field_kit.gd").put(self, "Platform", pad - Vector3.UP * 0.03, Basis.from_scale(Vector3(PAD_R * 1.6, 1, PAD_R * 1.6)))
 	warm_spots.append(st)
 	_heater(st + Vector3(-2.5, 0.0, 3.0))
 	_checkpoint(s, Vector3(30, 10, 30), "Вершина «Пик»", "700 м. Пункт приёма — зелёный круг")
-
-
-func _build_signs() -> void:
-	var base := M.point(0.0) + Vector3(8.0, 0.0, 14.0)
-	base.y = _gy(base.x, base.z)
-	sign_at(base, "ПИК — 700 м\nТропа на предвершину (380 м), канатка на Плечо (520 м),\nночная дорога и ледовая стена 152 м — на ледорубах.\nВЕТЕР: в порыв — Ctrl (присесть) или держись за леер.\nМОРОЗ: держитесь вместе, грейтесь в приютах.", Color(0.95, 0.75, 0.1))
-	for ob in obstacles:
-		var t: Vector3 = ob["t"]
-		var at: Vector3 = (ob["foot"] as Vector3) - t * 7.0 + (ob["out"] as Vector3) * (float(ob["hout"]) - 1.2)
-		sign_at(at, "УСТУП\nОдин держит E у камня —\nдругой прыгает рядом.\nНаверху — E у крюка: лестница", Color(0.95, 0.75, 0.1))
-	for c in M.CORNICES:
-		var u: float = float(c[0]) - 8.0 / M.len_per_u(float(c[0]))
-		var at2 := M.point(u) - M.outward(u) * (M.half_in(u) - 1.0)
-		sign_at(at2, "КАРНИЗЫ!\nСнаружи — снег над пустотой.\nИдите у скалы, по одному", Color(1.0, 0.45, 0.3))
-
-
-func sign_at(at: Vector3, text: String, col: Color, parent: Node3D = null) -> void:
-	var lb := Label3D.new()
-	lb.text = text
-	lb.font_size = 30
-	lb.outline_size = 8
-	lb.modulate = col
-	lb.billboard = BaseMaterial3D.BILLBOARD_FIXED_Y
-	lb.position = at + Vector3.UP * 2.6
-	(parent if parent else self).add_child(lb)
-	var pst := MeshInstance3D.new()
-	var cm := CylinderMesh.new()
-	cm.top_radius = 0.05
-	cm.bottom_radius = 0.06
-	cm.height = 1.8
-	pst.mesh = cm
-	pst.position = at + Vector3.UP * 0.9
-	(parent if parent else self).add_child(pst)
 
 
 func _spawn_main_parcel() -> void:
@@ -894,10 +852,8 @@ func _spawn_main_parcel() -> void:
 		return
 	var p := PARCEL.instantiate()
 	p.name = "MainParcel"
-	p.set("display_name", "Посылка для станции «Пик»")
-	p.set("base_price", 1000)
-	var at := Vector3(4.0, 0.0, 1079.0)
-	at.y = _gy(at.x, at.z) + 0.8
+	var at := Vector3(7.5, 0.0, 1079.0 + IceRiver.SOUTH_SHIFT)
+	at.y = _gy(at.x, at.z) + 0.52
 	p.position = at
 	root.add_child(p)
 	main_parcel = p
@@ -917,7 +873,6 @@ func _physics_process(delta: float) -> void:
 	for m in modules:
 		if m.has_method("visual"):
 			m.visual(delta)
-	_update_hint(delta)
 
 
 ## Шаг 74: с горы не видно дна озера Ледяной реки (в 2 км, под льдом и туманом) — не рисуем его
@@ -1064,7 +1019,7 @@ func _server(delta: float) -> void:
 			arr.append(active[k3])
 		_sync_active.rpc(arr)
 	_cornice_server(delta)
-	_parcel_server(delta)
+	_parcel_server()
 	for m in modules:
 		if m.has_method("server"):
 			m.server(delta)
@@ -1201,11 +1156,8 @@ func drive(d: Node3D, kind: int, t: float, data: Dictionary, _delta: float) -> v
 			d.global_position = grab + Vector3.DOWN * 0.25 * k4 * k4
 			d.snow.set_mpose(5, 1.0, grab + Vector3.UP * 2.0, tv)
 			var me_local: bool = d == Network.local_player
-			if me_local:
-				_qte_show(Vector3(grab.x, y1 + 0.35, grab.z) + tv * 0.3, true)
 			var bot_auto: bool = bool(d.get("is_bot")) and k4 > 0.35
 			if bool(data.get("caught", false)) or bot_auto or (me_local and (d._just("interact") or d._held("interact"))):
-				_qte_show(Vector3.ZERO, false)
 				SFX.play(self, d.global_position + Vector3.UP * 2.0, "thunk", -6.0, 1.4)
 				if me_local:
 					d.add_shake(0.08)
@@ -1215,7 +1167,6 @@ func drive(d: Node3D, kind: int, t: float, data: Dictionary, _delta: float) -> v
 		else:
 			# не успел (или схватился раньше времени) — сорвался вниз
 			if d == Network.local_player:
-				_qte_show(Vector3.ZERO, false)
 				say("Сорвался! Жми E, когда руки у края" if not bool(data.get("early", false)) else "Рано — руки соскользнули. Жми E у самого края")
 				d.add_shake(0.12)
 			SFX.play(self, d.global_position, "slide", -2.0, 0.7)
@@ -1375,25 +1326,13 @@ func _collapse(ci: int) -> void:
 #  Посылка: упала с горы — назад; на площадке приёма — финал
 # ---------------------------------------------------------------------------
 
-func _parcel_server(delta: float) -> void:
+func _parcel_server() -> void:
 	if main_parcel == null or not is_instance_valid(main_parcel) or delivered:
 		return
 	var pp: Vector3 = (main_parcel as Node3D).global_position
 	var held: bool = main_parcel.is_held
 	var hoisted: bool = (face != null and face.has_method("parcel_busy") and face.parcel_busy()) or (spires != null and spires.parcel_busy())
-	if held and M.on_mountain(pp):
-		for h in main_parcel.holders:
-			var drone := drone_by_id(int(h))
-			if drone and drone.is_on_floor():
-				_parcel_last = drone.global_position + Vector3.UP * 0.8
-	_parcel_back_t -= delta
-	if not held and not hoisted and _parcel_last != Vector3.INF and pp.y < _parcel_last.y - 18.0 and M.on_mountain(pp) and _parcel_back_t <= 0.0:
-		_parcel_back_t = 2.0
-		var rb := main_parcel as RigidBody3D
-		rb.linear_velocity = Vector3.ZERO
-		rb.angular_velocity = Vector3.ZERO
-		rb.global_position = _parcel_last
-		get_tree().call_group("level", "show_banner", "Посылка сорвалась вниз…", "Её вернули туда, где несли в последний раз")
+	if main_parcel.returning: return
 	if not held and not hoisted and Vector2(pp.x - pad.x, pp.z - pad.z).length() < PAD_R and absf(pp.y - pad.y) < 1.6 \
 			and (main_parcel as RigidBody3D).linear_velocity.length() < 1.0:
 		var xf := (main_parcel as Node3D).global_transform
@@ -1403,11 +1342,6 @@ func _parcel_server(delta: float) -> void:
 		else:
 			main_parcel._set_delivered(xf)
 			_finish(int(main_parcel.price), int(main_parcel.base_price))
-
-
-## Последнее надёжное место посылки (лебёдка подняла — тут)
-func set_parcel_last(p: Vector3) -> void:
-	_parcel_last = p
 
 
 func drone_by_id(id: int) -> Node3D:
@@ -1430,6 +1364,10 @@ func _finish(price: int, base_price: int) -> void:
 	var names: Array[String] = []
 	for d in get_tree().get_nodes_in_group("player"):
 		names.append(String(d.get("player_name")))
+	departure.begin(main_parcel, _show_results.bind(price, base_price, elapsed, deaths, names))
+
+
+func _show_results(price: int, base_price: int, elapsed: float, deaths: int, names: Array[String]) -> void:
 	_final = CanvasLayer.new()
 	_final.layer = 40
 	add_child(_final)
@@ -1437,12 +1375,13 @@ func _finish(price: int, base_price: int) -> void:
 	dim.color = Color(0.02, 0.04, 0.08, 0.72)
 	dim.set_anchors_preset(Control.PRESET_FULL_RECT)
 	_final.add_child(dim)
+	var center := CenterContainer.new()
+	_final.add_child(center)
+	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	var box := VBoxContainer.new()
-	box.set_anchors_preset(Control.PRESET_CENTER)
-	box.alignment = BoxContainer.ALIGNMENT_CENTER
-	box.custom_minimum_size = Vector2(760, 420)
-	box.position = Vector2(-380, -210)
-	_final.add_child(box)
+	center.add_child(box)
+	var size := get_viewport().get_visible_rect().size
+	var factor := minf(1., minf(size.x / 900., size.y / 500.))
 	var lines := [
 		["ПОСЫЛКА ДОСТАВЛЕНА!", 54, Color(0.4, 1.0, 0.55)],
 		["Станция «Пик», высота %d м" % int(M.PEAK), 26, Color(0.85, 0.92, 1.0)],
@@ -1458,10 +1397,10 @@ func _finish(price: int, base_price: int) -> void:
 		var l := Label.new()
 		l.text = ln[0]
 		l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		l.add_theme_font_size_override("font_size", int(ln[1]))
+		l.add_theme_font_size_override("font_size", roundi(ln[1]*factor))
 		l.add_theme_color_override("font_color", ln[2])
-		l.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.8))
-		l.add_theme_constant_override("outline_size", 6)
+		l.custom_minimum_size.x = 810.0*factor
+		l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		box.add_child(l)
 
 
@@ -1506,94 +1445,6 @@ func _update_visuals() -> void:
 			SFX.play(self, ob["ladder_base"], "thunk", -2.0, 1.3)
 
 
-func _build_hud() -> void:
-	var layer := CanvasLayer.new()
-	layer.layer = 6
-	add_child(layer)
-	_hint = Label.new()
-	_hint.add_theme_font_size_override("font_size", 22)
-	_hint.add_theme_color_override("font_color", Color(1.0, 0.92, 0.6))
-	_hint.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.85))
-	_hint.add_theme_constant_override("outline_size", 7)
-	_hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_hint.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
-	_hint.position = Vector2(-500, -150)
-	_hint.size = Vector2(1000, 60)
-	_hint.visible = false
-	layer.add_child(_hint)
-## Шаг 76: «E» маленькой меткой у края уступа (над руками), мигает; без полосок и крупных надписей
-func _qte_show(at: Vector3, on: bool) -> void:
-	if _qte == null:
-		_qte = Label3D.new()
-		_qte.text = "E"
-		_qte.font_size = 56
-		_qte.outline_size = 12
-		_qte.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-		_qte.no_depth_test = true
-		_qte.fixed_size = true
-		_qte.pixel_size = 0.0012
-		_qte.modulate = Color(1.0, 0.88, 0.35)
-		add_child(_qte)
-	_qte.visible = on
-	if on:
-		_qte.global_position = at
-		_qte.modulate.a = 0.65 + 0.35 * sin(now() * 18.0)
-
-func say(msg: String) -> void:
-	_hint.text = msg
-	_hint_t = 0.25
-
-
-func _update_hint(delta: float) -> void:
-	_hint_t -= delta
-	var me: Node3D = Network.local_player
-	if me and is_instance_valid(me) and not me.is_dead and M.on_mountain(me.global_position):
-		_context_hint(me)
-	_hint.visible = _hint_t > 0.0
-
-
-func _context_hint(me: Node3D) -> void:
-	for m in modules:
-		if m.has_method("hint"):
-			var h: String = m.hint(me)
-			if h != "":
-				say(h)
-				return
-	if me.snow.climb == 1:
-		say("Поднимаюсь по лестнице…")
-		return
-	var hp := _hold_point_of(me)
-	var holding: bool = me._held("interact")
-	if hp.begins_with("B"):
-		say("Подсаживаешь — друг разбегается и прыгает рядом" if holding else "Держи E — сложить руки «ступенькой» и подсадить друга")
-		return
-	if hp.begins_with("A"):
-		var oiA := -1
-		for k in obstacles.size():
-			if String(obstacles[k].get("hold_anchor", "")) == hp:
-				oiA = k
-		say("Лестница сброшена — друг может лезть (держи E у её низа)" if oiA >= 0 and ladder_down(oiA) else "E — сбросить лестницу друзьям внизу")
-		return
-	if weather and weather.intensity > 0.3 and weather.gust_phase in [1, 2]:
-		var safe: bool = me.get("sitting") or gripping(me) or weather.protection < 0.05
-		if not safe:
-			say("Гул в скалах — сейчас ПОРЫВ! Ctrl — присесть, или схватись за леер / фонарь" if weather.gust_phase == 1 \
-				else "ПОРЫВ! Ctrl — присесть, или держись за леер / фонарь!")
-			return
-	var p := me.global_position
-	for oi in obstacles.size():
-		var ob2: Dictionary = obstacles[oi]
-		if absf(p.y - float(ob2["y0"])) > 1.4:
-			continue
-		var rel := p - (ob2["foot"] as Vector3)
-		if absf(rel.dot(ob2["t"] as Vector3)) > 4.0 or absf(rel.dot(ob2["out"] as Vector3)) > 7.0:
-			continue
-		if active.has(String(ob2["hold_boost"])):
-			say("Разбегись и прыгни рядом с другом — он подсадит!")
-		elif not ob2.has("no_ladder") and ladder_down(oi):
-			say("Лестница сброшена: держи E у неё — лезть")
-		elif oi == 0:
-			say("Уступ 4,5 м: друг держит E у камня — подсадит до края; у края ЖМИ E — ухватиться!")
-		else:
-			say("Уступ: одному не запрыгнуть. Друг держит E у камня — подсадит")
-		return
+func say(_msg: String) -> void:
+	# Модули горы сообщают о действиях через этот метод. Инструкции теперь на щитах.
+	pass

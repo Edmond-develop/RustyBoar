@@ -99,8 +99,6 @@ func _build() -> void:
 	for i in 3:
 		_add_smoke(_at(8.0 + i * 5.0, _rng.randf_range(-1.5, 1.5), 3.4 + i * 0.4), 0.9 + i * 0.25)
 
-	_make_labels()
-	_make_signpost(Vector3(SnowTerrain.BASE_SPAWN.x + 2.0, 0.0, SnowTerrain.BASE_SPAWN.y - 14.0))
 	_attach_to_hull.call_deferred()
 
 
@@ -214,17 +212,10 @@ func _build_cargo() -> void:
 	_add_logo(cp, cb, size)
 	_add_blinker(cp + cb * Vector3(-1.4, size.y / 2 + 0.15, 0.0), Color(1.0, 0.55, 0.1), 1.6, true)
 	# из открытого торца вывалились припасы корабля: ящики с запчастями и баллоны
-	var crate_mat := DEBRIS.metal(Color(0.3, 0.36, 0.3), 0.4, 0.3, 0.3, 0.0, 0.0, 0.0, 0.5)
-	var tank_mat := DEBRIS.metal(Color(0.75, 0.2, 0.15), 0.35, 0.25, 0.2)
 	var mouth := cp + cb * Vector3(size.x / 2 + 0.3, -size.y / 2, 0.0)
 	var out := (cb * Vector3.RIGHT).normalized()
-	var crate := BoxMesh.new()
-	crate.material = crate_mat
-	var tank := CylinderMesh.new()
-	tank.top_radius = 0.22
-	tank.bottom_radius = 0.22
-	tank.height = 1.2
-	tank.material = tank_mat
+	var crate := preload("res://scenes/world/field_kit.gd").mesh("Cache")
+	var tank := preload("res://scenes/world/field_kit.gd").mesh("Tank")
 	for i in 14:
 		var dir := out.rotated(Vector3.UP, _rng.randf_range(-0.6, 0.6))
 		var dist := pow(_rng.randf(), 0.7) * 5.5
@@ -551,56 +542,6 @@ func _add_steam(pos: Vector3) -> void:
 # ---------------------------------------------------------------------------
 #  Надписи
 # ---------------------------------------------------------------------------
-func _make_labels() -> void:
-	var center := _nose + _along * ship_length * 0.5
-	var sign := Label3D.new()
-	sign.text = "«РЖАВЫЙ БОРОВ»"
-	sign.font_size = 96
-	sign.outline_size = 18
-	sign.modulate = Color(1.0, 0.78, 0.45)
-	sign.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-	sign.position = Vector3(center.x, _ground(center.x, center.y) + 10.0, center.y)
-	add_child(sign)
-	var sub := Label3D.new()
-	sub.text = "место крушения · база"
-	sub.font_size = 48
-	sub.outline_size = 12
-	sub.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-	sub.position = sign.position + Vector3.DOWN * 1.1
-	add_child(sub)
-
-
-## Указатель к Борее
-func _make_signpost(pos: Vector3) -> void:
-	pos.y = _ground(pos.x, pos.z)
-	var wood := StandardMaterial3D.new()
-	wood.albedo_color = Color(0.36, 0.3, 0.26)
-	wood.roughness = 0.9
-	var post := MeshInstance3D.new()
-	var cm := CylinderMesh.new()
-	cm.top_radius = 0.07
-	cm.bottom_radius = 0.09
-	cm.height = 2.4
-	cm.material = wood
-	post.mesh = cm
-	post.position = pos + Vector3.UP * 1.2
-	add_child(post)
-	var board := MeshInstance3D.new()
-	var bm := BoxMesh.new()
-	bm.size = Vector3(1.6, 0.4, 0.06)
-	bm.material = wood
-	board.mesh = bm
-	board.position = pos + Vector3.UP * 2.1
-	add_child(board)
-	var label := Label3D.new()
-	label.text = "↑ БОРЕЯ  ·  лёд и снег"
-	label.font_size = 40
-	label.outline_size = 10
-	label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-	label.position = pos + Vector3.UP * 2.7
-	add_child(label)
-
-
 func _process(delta: float) -> void:
 	_t += delta
 	for b in _blinkers:

@@ -6,7 +6,7 @@ extends Node3D
 ##    каждый шаг оставляет трещины, по чужим следам — риск провала, стоять на месте нельзя.
 ##  * По полю — группы валунов (ориентиры, укрытия).
 ## Валуны — Poly Haven (Boulder 01, Rock Boulder Cracked, CC0; облегчённые меши с уровнями LOD),
-## шейдер snow_boulder — снег сверху. Мелкие камни — Quaternius Rock_Snow (CC0).
+## шейдер snow_boulder — снег сверху. Мелкие камни — из набора FieldKit.
 ## Всё по фиксированному зерну — одинаково у всех.
 
 const BIG := {"boulder": "res://assets/lake_boulders/boulder_01_lo.res", "cracked": "res://assets/lake_boulders/rock_cracked_lo.res"}
@@ -38,29 +38,12 @@ func _ready() -> void:
 			sm.set_shader_parameter("rough_channel", 1 if src.ao_enabled else 0)
 		sm.set_shader_parameter("tint", Color(0.9, 0.93, 1.0) if k == "boulder" else Color(0.72, 0.74, 0.8))
 		_mats[k] = sm
-	var snow := _flat(Color(0.9, 0.93, 0.98), 0.85)
-	var rock := _flat(Color(0.3, 0.31, 0.35), 0.9)
 	for k2 in SMALL:
-		var src_m: Mesh = load("res://assets/hill_nature/%s.obj" % k2)
-		var m2 := src_m.duplicate() as Mesh
-		for i in m2.get_surface_count():
-			var nm := ""
-			var sm2 := src_m.surface_get_material(i)
-			if sm2:
-				nm = sm2.resource_name
-			m2.surface_set_material(i, snow if nm == "Snow" else rock)
-		_meshes[k2] = m2
+		_meshes[k2] = preload("res://scenes/world/field_kit.gd").mesh("Scree%d" % SMALL.find(k2))
 		_lists[k2] = []
 	_blockade()
 	_field_groups()
 	_flush()
-
-
-func _flat(c: Color, r: float) -> StandardMaterial3D:
-	var m := StandardMaterial3D.new()
-	m.albedo_color = c
-	m.roughness = r
-	return m
 
 
 ## Валун: модель, центр на льду, «радиус» по горизонтали и высота
@@ -149,15 +132,6 @@ func _blockade() -> void:
 		var px2 := sd2 * (_rng.randf_range(28.5, 29.8) if inner else _rng.randf_range(39.2, 40.5))
 		_rock(_small(), Vector3(px2, y, _rng.randf_range(166.0, 210.0)), _rng.randf_range(0.35, 0.55), _rng.randf_range(0.6, 1.3), _rng.randf() * TAU)
 	# табличка у входа в проход
-	var lb := Label3D.new()
-	lb.text = "ЗАВАЛ\nОбход — по тонкому льду вдоль камней.\nИдите НЕ след в след и не стойте на месте:\nлёд трещит от каждого шага."
-	lb.font_size = 34
-	lb.outline_size = 10
-	lb.modulate = Color(0.75, 0.92, 1.0)
-	lb.billboard = BaseMaterial3D.BILLBOARD_FIXED_Y
-	add_child(lb)
-	lb.global_position = Vector3(0.0, y + 4.2, 222.0)
-
 
 func _ground(x: float, z: float) -> float:
 	var t := get_tree().get_first_node_in_group("terrain")

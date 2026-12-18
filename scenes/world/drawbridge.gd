@@ -41,7 +41,6 @@ var land := Vector3.ZERO           ## куда сходить на том бер
 var _drums: Array[Node3D] = []
 var _grips: Array[Node3D] = []
 var _braces: Array[Node3D] = []
-var _labels: Array[Label3D] = []
 var _turn := [0.0, 0.0]
 var _effort := [0.0, 0.0]
 var _cranking := [false, false]
@@ -162,12 +161,6 @@ func _build(yf: float, yn: float, _s_far: float, _s_near: float) -> void:
 	_box(frame, Vector3(DECK_W + 2.4, 0.18, 0.7), Vector3(0.0, 0.0, -0.8), iron)     # ось шарнира
 	# противовес — тяжёлый ящик, висит за рамой
 	_box(frame, Vector3(1.8, 1.4, 1.2), Vector3(0.0, 3.0, -2.2), _mat(Color(0.3, 0.32, 0.35), 0.7, 0.4))
-	var lb := Label3D.new()
-	lb.text = "ПРОТИВОВЕС"
-	lb.font_size = 40
-	lb.outline_size = 8
-	lb.position = Vector3(0.0, 3.0, -1.55)
-	frame.add_child(lb)
 	# цепи: от верха столбов к концу моста
 	for sx in [-1.0, 1.0]:
 		var top := frame.global_transform * Vector3(sx * (DECK_W * 0.5 + 0.6), post_h - 0.4, -0.6)
@@ -291,15 +284,6 @@ func _winch(p: Vector3, near: bool, wood: Material, yellow: Material) -> void:
 			part.visibility_range_end = 75.0
 	for part in hub.get_children():
 		part.visibility_range_end = 75.0
-	var lb := Label3D.new()
-	lb.text = "ЛЕБЁДКА МОСТА\nдержи E — крутить"
-	lb.font_size = 24
-	lb.visibility_range_end = 48.0
-	lb.outline_size = 8
-	lb.billboard = BaseMaterial3D.BILLBOARD_FIXED_Y
-	lb.position = Vector3(0.0, 2.1, 0.0)
-	_labels.append(lb)
-	w.add_child(lb)
 	var st := p + face * 1.1
 	st.y = _gy(st.x, st.z)
 	_stand.append(st)
@@ -343,8 +327,6 @@ func _physics_process(delta: float) -> void:
 func _process(delta: float) -> void:
 	for i in _handles.size():
 		var engaged: bool = _cranking[i] or (not multiplayer.is_server() and _mine.find_key(i) != null)
-		if _labels[i].visible == engaged:
-			_labels[i].visible = not engaged
 		if _effort[i] <= 0.0 and (not engaged or angle < 0.01):
 			continue
 		var moving := engaged and angle > 0.01

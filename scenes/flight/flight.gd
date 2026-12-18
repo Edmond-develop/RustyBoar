@@ -1,0 +1,502 @@
+extends Node3D
+## Server simulation in ship coordinates. Local controls send intent, never damage or progress.
+const Craft:=preload("res://scenes/flight/courier.gd")
+const Screen:=preload("res://scenes/flight/display.gd")
+const Space:=preload("res://scenes/flight/space.gd")
+const Actor:=preload("res://scenes/player/player.tscn")
+const LENGTH:=1540.
+const RADIUS:=6.6
+const REPAIR_TIME:=10.8
+const TETHER:=12.
+const ANCHOR:=Vector3(5.58,2.55,-.32)
+const EXIT:=Vector3(7.32,2.77,-1.)
+const LOCK:=Vector3(3.12,0.,4.51)
+const RACK:=Vector3(3.1,0.,2.56)
+const HELM:=Vector3(0.,0.,-3.08)
+const ORDER:=Vector3(-2.22,0.,.9)
+var uid:int
+var members:Dictionary={}
+var actors:Dictionary={}
+var commands:Dictionary={}
+var accepted:=false
+var pilot:=0
+var offset:=Vector2.ZERO
+var speed:=0.
+var drift:=Vector2.ZERO
+var distance:=0.
+var breach:=-1
+var repair:=0.
+var repairs:=0
+var entrance:=-1.
+var course:Array[Vector4]=[]
+var ship:=Craft.new()
+var space:=Space.new()
+var cam:=Camera3D.new()
+var panels:=[]
+var yaw:=0.
+var pitch:=-.035
+var _send:=0.
+var _refresh:=0.
+var _walking:=0.
+var _shake:=0.
+var _sent:=false
+var _was_pilot:=false
+var _last_step:=0
+var _view_pos:=Vector3.ZERO
+var _roll:=0.
+var ropes:={}
+var port_lights:=[]
+var tool:Node3D
+var plate:=preload("res://scenes/flight/repair.gd").new()
+var flare:GPUParticles3D
+var light:OmniLight3D
+var shutter:=ColorRect.new()
+var visor:=ShaderMaterial.new()
+var loading:=Label.new()
+var packs:={}
+var preloading:=false
+var surface:PackedScene
+
+func _ready():
+	Network.ensure_players()
+	uid=multiplayer.get_unique_id()
+	add_child(ship)
+	ship.build(true)
+	add_child(space)
+	_course()
+	space.setup(ship.stones,course)
+	add_child(cam)
+	cam.fov=75.
+	cam.far=8000.
+	cam.near=.042
+	cam.make_current()
+	add_child(plate)
+	_screen_setup()
+	_spawn()
+	Network.player_left.connect(_left)
+	Input.mouse_mode=Input.MOUSE_MODE_CAPTURED
+	Network.report_level_ready()
+
+func _course():
+	var rng:=RandomNumberGenerator.new()
+	rng.seed=341
+	for i in 9:
+		var depth:=145.+i*151.
+		var centers:=[Vector2(0,0),Vector2(-13,10),Vector2(12,-7),Vector2(-4,-12),Vector2(8,11),Vector2(0,1),Vector2(-15,7),Vector2(16,-9),Vector2(2,5)]
+		var c:Vector2=centers[i]
+		course.append(Vector4(c.x,c.y,depth,5.6+rng.randf()*2.6))
+		for j in 5:
+			var a:float=TAU*(j/5.+i*.07)
+			var pos:=Vector2(cos(a)*32.,sin(a)*24.)
+			if pos.distance_to(c)<20.: continue
+			course.append(Vector4(pos.x,pos.y,depth+rng.randf_range(-18.,22.),rng.randf_range(3.,6.)))
+	# Last passage narrows towards the landing corridor.
+	for j in 8:
+		var a:=TAU*j/8.
+		course.append(Vector4(cos(a)*21.,sin(a)*21.,1440.,5.))
+
+func _screen_setup():
+	panels.append(Screen.mount(self,"order",Vector3(-2.22,1.56,-.235),2.56,1.34))
+	panels.append(Screen.mount(self,"radar",Vector3(0,1.02,-4.43),2.34,.81))
+	panels.append(Screen.mount(self,"lock",Vector3(3.57,2.72,3.64),3.41,1.22,-PI*.5))
+	panels.append(Screen.mount(self,"outside",Vector3(5.59,2.75,-1.15),3.13,1.05,PI*.5))
+	for i in 3:
+		panels.append(Screen.mount(self,str(i),Vector3(5.6,1.32,-5.62+2.23*i),2.19,.76,PI*.5))
+		var dot:=OmniLight3D.new()
+		dot.position=patch(i)+Vector3(.34,.14,0.)
+		dot.omni_range=2.8
+		dot.light_color=Color(1.,.11,.034)
+		add_child(dot)
+		port_lights.append(dot)
+	for row in [[Vector3(0.,3.52,-2.16),Color(.57,.84,1.),3.8],[Vector3(-2.25,2.69,.75),Color(.15,.83,1.),1.56],[Vector3(2.87,2.95,4.14),Color(1.,.53,.21),4.3],[Vector3(-2.,3.3,5.),Color(.41,.72,1.),3.]]:
+		var lum:=OmniLight3D.new()
+		lum.position=row[0]
+		lum.light_color=row[1]
+		lum.light_energy=row[2]
+		lum.omni_range=6.9
+		add_child(lum)
+	tool=Node3D.new()
+	cam.add_child(tool)
+	for j in 5:
+		var bit:=MeshInstance3D.new()
+		var barrel:=CylinderMesh.new()
+		barrel.top_radius=[.067,.083,.045,.02,.014][j]
+		barrel.bottom_radius=barrel.top_radius
+		barrel.height=[.29,.11,.14,.12,.08][j]
+		var mat:=StandardMaterial3D.new()
+		mat.albedo_color=[Color("#184777"),Color("#e4690d"),Color("#26364f"),Color("#d4e4ff"),Color("#53dfff")][j]
+		mat.metallic=.61
+		barrel.material=mat
+		bit.mesh=barrel
+		tool.add_child(bit)
+		bit.rotation.x=-PI*.5
+		bit.position.z=-[.14,.32,.41,.526,.617][j]
+	tool.position=Vector3(.256,-.243,-.13)
+	tool.rotation=Vector3(.17,.24,0.)
+	flare=FX.particles(Color(.57,.95,1.),36,.42,.012,1.,2.8,Vector3.ZERO,69.,false,true)
+	add_child(flare)
+	light=OmniLight3D.new()
+	light.light_color=Color(.13,.74,1.)
+	light.omni_range=3.
+	add_child(light)
+	var overlay:=CanvasLayer.new()
+	overlay.layer=20
+	add_child(overlay)
+	var helmet:=ColorRect.new()
+	overlay.add_child(helmet)
+	helmet.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	helmet.mouse_filter=Control.MOUSE_FILTER_IGNORE
+	visor.shader=preload("res://scenes/flight/visor.gdshader")
+	helmet.material=visor
+	overlay.add_child(shutter)
+	overlay.add_child(loading)
+	loading.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	loading.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
+	loading.vertical_alignment=VERTICAL_ALIGNMENT_CENTER
+	loading.add_theme_font_size_override("font_size",33)
+	loading.text="БОРЕЯ     /     Загрузка местности"
+	loading.visible=false
+	shutter.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	shutter.mouse_filter=Control.MOUSE_FILTER_IGNORE
+	shutter.color=Color(1.,.87,.74,0.)
+
+func _spawn():
+	var ids:=Network.players.keys()
+	ids.sort()
+	for i in ids.size():
+		var id:int=ids[i]
+		var pos:=Vector3(-1.73+i*1.29,.04,2.04+absf(i-1)*.14)
+		members[id]={"pos":pos,"yaw":0.,"step":0,"vel":Vector3.ZERO,"fix":false}
+		var actor=Actor.instantiate()
+		actor.name=str(id)
+		actor.position=pos
+		add_child(actor)
+		actor.set_physics_process(false)
+		actor.set_process(false)
+		actor.set_process_unhandled_input(false)
+		actor.collision_layer=0
+		actor.collision_mask=0
+		for node in actor.get_children():
+			if node is CanvasLayer: node.hide()
+			if node.name in ["FPView","SnowState","Rope","SpringArm3D"] or node is CanvasLayer:
+				node.process_mode=Node.PROCESS_MODE_DISABLED
+		actor.visual.visible=id!=uid
+		var pack:=MeshInstance3D.new()
+		pack.mesh=ship.rig.get_node("Vacuum").mesh
+		actor.visual.add_child(pack)
+		pack.scale=Vector3(.81,.75,.81)
+		pack.rotation.y=-PI*.5
+		pack.position=Vector3(0.,.04,.43)
+		pack.visible=false
+		packs[id]=pack
+		actors[id]=actor
+		var rope:=MeshInstance3D.new()
+		rope.mesh=ImmediateMesh.new()
+		var wire:=StandardMaterial3D.new()
+		wire.shading_mode=BaseMaterial3D.SHADING_MODE_UNSHADED
+		wire.albedo_color=Color(1.,.65,.054)
+		rope.material_override=wire
+		add_child(rope)
+		ropes[id]=rope
+	_view_pos=members[uid].pos
+	cam.make_current()
+
+func _left(id:int):
+	if pilot==id: pilot=0
+	if actors.has(id):
+		actors[id].queue_free()
+		ropes[id].queue_free()
+		actors.erase(id)
+		packs.erase(id)
+		ropes.erase(id)
+		members.erase(id)
+		commands.erase(id)
+
+static func patch(i:int)->Vector3:
+	return Vector3(5.73,.19,-5.62+i*2.23)
+
+func outside_count()->int:
+	var count:=0
+	for m in members.values():
+		if m.step==3: count+=1
+	return count
+
+func _unhandled_input(event:InputEvent):
+	if entrance>=0.: return
+	if event.is_action_pressed("ui_cancel"):
+		Input.mouse_mode=Input.MOUSE_MODE_VISIBLE
+	elif event is InputEventMouseButton and event.pressed:
+		Input.mouse_mode=Input.MOUSE_MODE_CAPTURED
+	elif event is InputEventMouseMotion and pilot!=uid and Input.mouse_mode==Input.MOUSE_MODE_CAPTURED:
+		yaw=wrapf(yaw-event.relative.x*.00255,-PI,PI)
+		pitch=clampf(pitch-event.relative.y*.00255,-1.43,1.43)
+	elif event.is_action_pressed("interact") and Network.in_game:
+		if multiplayer.is_server(): interact(uid)
+		else: _request.rpc_id(1)
+
+@rpc("any_peer","call_remote","reliable")
+func _request():
+	if multiplayer.is_server(): interact(multiplayer.get_remote_sender_id())
+
+func interact(id:int):
+	if not members.has(id) or entrance>=0.: return
+	var m:Dictionary=members[id]
+	var p:Vector3=m.pos
+	if pilot==id:
+		pilot=0
+	elif m.step==3:
+		if p.distance_to(EXIT)<1.62 and (breach<0 or (p+Vector3.UP*.1).distance_to(patch(breach))>2.32):
+			m.step=0
+			m.pos=LOCK-Vector3.RIGHT*.32
+			m.vel=Vector3.ZERO
+			m.fix=false
+	elif not accepted and p.distance_to(ORDER)<2.13:
+		accepted=true
+	elif breach>=0 and m.step==0 and p.distance_to(RACK)<1.84:
+		m.step=1
+	elif m.step in [1,2] and p.distance_to(LOCK)<1.72:
+		if breach<0:
+			m.step=0
+		elif m.step==1:
+			m.step=2
+		else:
+			m.step=3
+			m.pos=EXIT
+			m.vel=Vector3.ZERO
+	elif accepted and breach<0 and pilot==0 and outside_count()==0 and p.distance_to(HELM)<1.75:
+		pilot=id
+		m.step=0
+		m.pos=HELM
+		m.vel=Vector3.ZERO
+	_refresh=0.
+
+@rpc("any_peer","call_remote","unreliable_ordered")
+func _intent(axis:Vector2,heading:float,tilt:float,brake:bool,work:bool,rise:float):
+	if not multiplayer.is_server() or not axis.is_finite() or not is_finite(heading) or not is_finite(tilt) or not is_finite(rise): return
+	var id:=multiplayer.get_remote_sender_id()
+	if members.has(id):
+		commands[id]=[axis.limit_length(),heading,clampf(tilt,-1.43,1.43),brake,work,clampf(rise,-1.,1.),Time.get_ticks_msec()]
+
+@rpc("authority","call_remote","unreliable_ordered")
+func _snapshot(team:Dictionary,course_state:Dictionary):
+	members=team
+	if breach<0 and course_state.breach>=0: _shake=.52
+	pilot=course_state.pilot
+	accepted=course_state.accepted
+	offset=course_state.offset
+	speed=course_state.speed
+	distance=course_state.distance
+	drift=course_state.drift
+	repair=course_state.repair
+	breach=course_state.breach
+	entrance=course_state.entrance
+
+func _physics_process(dt:float):
+	if not Network.in_game: return
+	var axis:=Input.get_vector("move_left","move_right","move_forward","move_back")
+	var input:=[axis,yaw,pitch,Input.is_action_pressed("sprint"),Input.is_action_pressed("interact"),Input.get_axis("quiet","jump"),Time.get_ticks_msec()]
+	_send-=dt
+	if not multiplayer.is_server():
+		if _send<=0. and entrance<0.:
+			_send=.033
+			_intent.rpc_id(1,axis,yaw,pitch,input[3],input[4],input[5])
+		return
+	commands[uid]=input
+	if entrance>=0.:
+		entrance+=dt
+		if entrance>10.2 and not _sent:
+			_sent=true
+			Network.land_on_borea()
+			return
+	else:
+		simulate(dt)
+	if _send<=0. and Network.is_online():
+		_send=.033
+		_snapshot.rpc(members,{"pilot":pilot,"accepted":accepted,"offset":offset,"speed":speed,"distance":distance,"drift":drift,"repair":repair,"breach":breach,"entrance":entrance})
+
+func simulate(dt:float):
+	var staff:=0
+	for id in members:
+		var m:Dictionary=members[id]
+		var cmd:Array=commands.get(id,[])
+		if cmd.is_empty() or Time.get_ticks_msec()-int(cmd[6])>450: cmd=[Vector2.ZERO,m.yaw,0.,false,false,0.,0]
+		m.yaw=cmd[1]
+		m.fix=false
+		if pilot==id:
+			_fly(dt,cmd[0],cmd[3])
+			continue
+		var pos:Vector3=m.pos
+		var axis:Vector2=cmd[0]
+		var turn:=Basis(Vector3.UP,cmd[1])
+		var vel:Vector3=m.vel
+		if m.step==3:
+			var desired:Vector3=turn*Basis(Vector3.RIGHT,cmd[2])*Vector3(axis.x,0,axis.y)+Vector3.UP*cmd[5]
+			vel=vel.move_toward(desired.limit_length()*3.2,dt*6.4)
+			pos+=vel*dt
+			pos=pos.clamp(Vector3(6.34,-2.85,-7.),Vector3(15.,7.,-.91))
+			pos=ANCHOR+(pos-ANCHOR).limit_length(TETHER)
+			var hit:=pos+Vector3.UP*.1
+			if breach>=0 and cmd[4] and hit.distance_to(patch(breach))<2.32:
+				m.fix=true
+				vel*=exp(-dt*12.)
+				staff+=1
+		else:
+			var desired:Vector3=turn*Vector3(axis.x,0.,axis.y)*(5.7 if cmd[3] else 3.8)
+			vel=vel.move_toward(desired,dt*24.)
+			var bound:=3.74 if m.step!=2 else 3.48
+			pos=(pos+vel*dt).clamp(Vector3(-3.64,.04,-3.49),Vector3(bound,.04,6.85))
+			for box in [Rect2(-3.96,-1.42,3.56,2.08),Rect2(3.09,1.49,1.5,4.25)]:
+				if box.has_point(pos_to_plane(pos)):
+					var old:=pos_to_plane(m.pos)
+					if old.x<=box.position.x or old.x>=box.end.x: pos.x=m.pos.x
+					else: pos.z=m.pos.z
+		m.pos=pos
+		m.vel=vel
+	if staff>0:
+		repair=minf(REPAIR_TIME,repair+dt*sqrt(float(staff)))
+		if repair>=REPAIR_TIME:
+			repairs+=1
+			breach=-1
+			for member in members.values(): member.fix=false
+
+static func pos_to_plane(pos:Vector3)->Vector2:
+	return Vector2(pos.x,pos.z)
+
+func _fly(dt:float,axis:Vector2,brake:bool):
+	speed=move_toward(speed,9. if brake else 28.,dt*18.)
+	drift=drift.move_toward(Vector2(axis.x,-axis.y)*16.,dt*37.)
+	offset=(offset+drift*dt).clamp(Vector2(-26.,-19.),Vector2(26.,19.))
+	distance+=speed*dt
+	for stone in course:
+		if absf(stone.z-distance)>18.: continue
+		var delta:=Vector3(offset.x-stone.x,offset.y-stone.y,distance-stone.z)
+		if delta.length_squared()<pow(RADIUS+stone.w,2.):
+			breach=repairs%3
+			repair=0.
+			pilot=0
+			speed=0.
+			drift=Vector2.ZERO
+			_shake=.55
+			# Clear the impacting rock and its immediate wake, retaining the next field.
+			distance=stone.z+20.
+			return
+	if distance>=LENGTH:
+		distance=LENGTH
+		entrance=0.
+		pilot=0
+
+func _wire(id:int,m:Dictionary):
+	var cable:MeshInstance3D=ropes[id]
+	var mesh:=cable.mesh as ImmediateMesh
+	mesh.clear_surfaces()
+	if m.step<2: return
+	var start:=ANCHOR if m.step==3 else Vector3(3.64,1.,4.68)
+	var tip:Vector3=actors[id].position+Vector3.UP*(.33 if m.step==3 else 1.07)
+	var slack:=clampf(1.-start.distance_to(tip)/TETHER,.03,1.)
+	mesh.surface_begin(Mesh.PRIMITIVE_TRIANGLES)
+	var prev:=start
+	for i in range(1,17):
+		var u:=i/16.
+		var p:=start.lerp(tip,u)+Vector3(.32,-.4,.08)*sin(u*PI)*slack
+		var axis:=(p-prev).normalized()
+		var a:=axis.cross(Vector3.FORWARD)
+		if a.length()<.05: a=axis.cross(Vector3.RIGHT)
+		a=a.normalized()*.018
+		var b:=axis.cross(a)
+		for j in 5:
+			var r:=a*cos(j*TAU/5.)+b*sin(j*TAU/5.)
+			var s:=a*cos((j+1)*TAU/5.)+b*sin((j+1)*TAU/5.)
+			for v in [prev+r,p+r,p+s,prev+r,p+s,prev+s]: mesh.surface_add_vertex(v)
+		prev=p
+	mesh.surface_end()
+
+func _process(dt:float):
+	if not members.has(uid): return
+	_refresh-=dt
+	_shake=maxf(0.,_shake-dt)
+	var local:Dictionary=members[uid]
+	var flying:=pilot==uid
+	var vacuum:bool=local.step==3
+	if _last_step!=local.step:
+		_last_step=local.step
+		if vacuum:
+			yaw=PI*.5
+			pitch=-.57
+		elif local.step==0:
+			yaw=0.
+			pitch=0.
+		_refresh=0.
+		_view_pos=local.pos
+	if _was_pilot!=flying:
+		_was_pilot=flying
+		_refresh=0.
+		yaw=-2.59 if breach>=0 else 0.
+		pitch=-.11
+	if _refresh<=0.:
+		_refresh=.08 if flying or vacuum else .24
+		for panel in panels:
+			if panel.kind=="radar" or (panel.kind=="order" and not flying and not vacuum) or (panel.kind=="lock" and not vacuum and not flying) or (vacuum and panel.kind not in ["order","lock"]):
+				panel.refresh()
+	var working:=false
+	for id in members:
+		if not actors.has(id): continue
+		var m:Dictionary=members[id]
+		var actor=actors[id]
+		packs[id].visible=m.step>0
+		actor.position=actor.position.lerp(m.pos,1.-exp(-dt*22.))
+		actor.visual.rotation.y=m.yaw
+		if id!=uid:
+			actor.velocity=m.vel
+			actor._update_visual(dt,m.vel.normalized(),m.vel.length(),false)
+		_wire(id,m)
+		working=working or m.fix
+	ship.rig.get_node("Vacuum").visible=local.step==0
+	visor.set_shader_parameter("suit",1. if local.step>0 else 0.)
+	tool.visible=vacuum
+	var fastener:=plate.update_plate(breach,repair/REPAIR_TIME,working)
+	flare.emitting=working
+	light.visible=working
+	if working:
+		flare.position=fastener
+		light.position=flare.position
+		light.light_energy=2.5+sin(Time.get_ticks_msec()*.066)*1.6
+	for i in 3: port_lights[i].light_energy=(3.+sin(Time.get_ticks_msec()*.008)*1.4) if breach==i else 0.
+	space.update_world(distance,offset,drift,dt)
+	if entrance>=0.:
+		for a in actors.values(): a.hide()
+		ship.hide()
+		space.entry(entrance,cam)
+		shutter.color=Color(.006,.027,.093,smoothstep(8.12,9.76,entrance))
+		loading.visible=entrance>9.11
+		loading.modulate.a=smoothstep(9.11,9.86,entrance)
+		return
+	if accepted and not preloading:
+		preloading=true
+		ResourceLoader.load_threaded_request(Network.level_scene)
+	if preloading and not surface and ResourceLoader.load_threaded_get_status(Network.level_scene)==ResourceLoader.THREAD_LOAD_LOADED:
+		surface=ResourceLoader.load_threaded_get(Network.level_scene)
+		SnowTerrain.prepare_surface(surface)
+	_view_pos=_view_pos.lerp(local.pos,1.-exp(-dt*31.))
+	_walking+=dt*local.vel.length()*2.2
+	var bob:=.031*sin(_walking)*minf(1.,local.vel.length()*.33) if not vacuum else .015*sin(Time.get_ticks_msec()*.002)
+	var eye:=_view_pos+Vector3(0.,(.14 if vacuum else 1.66)+bob,0.)
+	_roll=lerpf(_roll,-drift.x*.004,1.-exp(-dt*6.))
+	if flying:
+		eye=Vector3(0.,1.89,-3.07)
+		pitch=-.21
+		yaw=0.
+	var j:=Time.get_ticks_msec()*.063
+	cam.position=eye+Vector3(sin(j),cos(j*1.6),0.)*_shake*.24
+	cam.rotation=Vector3(pitch,yaw,_roll+_shake*.059*sin(j))
+	if vacuum and local.fix and cam.is_position_in_frustum(fastener):
+		var aim:=cam.to_local(fastener)-tool.position
+		tool.basis=Basis.looking_at(aim,Vector3.UP)
+		tool.scale=Vector3(1.,1.,maxf(.04,aim.length()/.656))
+	else:
+		tool.basis=Basis.from_euler(Vector3(.17,.24,0.))
+	shutter.color=Color(1.,.12,.025,_shake*.45)
+
+
+func _exit_tree():
+	if not Network.arriving:
+		SnowTerrain.cancel_surface()

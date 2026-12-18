@@ -11,6 +11,8 @@ extends Area3D
 
 var _lamp_mat: StandardMaterial3D
 var _light: OmniLight3D
+var _work: SpotLight3D
+const POST := Vector3(-4, 0, 0)
 var _activated := false
 var _t := 0.0
 
@@ -31,19 +33,18 @@ func _build_beacon() -> void:
 	var terrain := get_tree().get_first_node_in_group("terrain")
 	if terrain and snap_to_terrain:
 		global_position.y = terrain.height_at(global_position.x, global_position.z)
-	var metal := StandardMaterial3D.new()
-	metal.albedo_color = Color(0.3, 0.32, 0.36)
-	metal.metallic = 0.8
-	metal.roughness = 0.4
-	var pole := MeshInstance3D.new()
-	var cm := CylinderMesh.new()
-	cm.top_radius = 0.08
-	cm.bottom_radius = 0.14
-	cm.height = 3.2
-	cm.material = metal
-	pole.mesh = cm
-	pole.position = Vector3(-4.0, 1.6, 0.0)
-	add_child(pole)
+	preload("res://scenes/world/field_kit.gd").put(self, "Beacon", POST)
+	_work = SpotLight3D.new()
+	_work.position = POST + Vector3(0.47, 2.35, 0.26)
+	_work.rotation_degrees = Vector3(-26, -148, 0)
+	_work.spot_angle = 34.0
+	_work.spot_range = 17.0
+	_work.light_color = Color(1.0, 0.76, 0.43)
+	_work.light_energy = 9.0
+	_work.distance_fade_enabled = true
+	_work.distance_fade_begin = 40.0
+	_work.visible = false
+	add_child(_work)
 	_lamp_mat = StandardMaterial3D.new()
 	_lamp_mat.albedo_color = Color(1.0, 0.25, 0.2)
 	_lamp_mat.emission_enabled = true
@@ -81,3 +82,15 @@ func _process(delta: float) -> void:
 	_t += delta
 	if _light:
 		_light.light_energy = 1.2 + sin(_t * (6.0 if not _activated else 2.0)) * 0.4
+
+
+func _in_reach() -> bool:
+	var player = Network.local_player
+	return _activated and is_instance_valid(player) and not player.is_dead and player.global_position.distance_squared_to(to_global(POST)) < 10.0
+
+
+func _unhandled_input(event: InputEvent) -> void:
+	if event is InputEventKey and event.physical_keycode == KEY_H and event.pressed and not event.echo:
+		if _work and _in_reach() and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
+			_work.visible = not _work.visible
+			get_viewport().set_input_as_handled()

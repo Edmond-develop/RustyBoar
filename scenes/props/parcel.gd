@@ -35,6 +35,8 @@ var price := 0
 var hit_count := 0
 var holders: Array = []
 var is_delivered := false
+var tandem := false  ## Для единственного груза помощник необязателен.
+var revision := 0
 ## Посылку нельзя толкать/подбирать: её несут или она уже доставлена
 var is_held: bool:
 	get:
@@ -63,6 +65,7 @@ func _ready() -> void:
 	add_to_group("parcel")
 	price = base_price
 	value_label.top_level = true
+	value_label.visible = false
 	_saved_layer = collision_layer
 	_saved_mask = collision_mask
 	_net_pos = global_position
@@ -118,7 +121,8 @@ func get_condition() -> float:
 # ---------------------------------------------------------------------------
 
 func _process(_delta: float) -> void:
-	value_label.global_position = global_position + Vector3.UP * label_height
+	if value_label.visible:
+		value_label.global_position = global_position + Vector3.UP * label_height
 	if is_delivered:
 		return
 	if is_carried():
@@ -299,7 +303,7 @@ func server_return_to_path() -> void:
 	angular_velocity = Vector3.ZERO
 	_prev_velocity = Vector3.ZERO
 	if Network.is_online():
-		_net_state.rpc(global_position, quaternion)
+		_net_state.rpc(global_position, quaternion, revision)
 	# объявляем не чаще раза в 10 с на посылку (иначе надпись могла висеть без конца)
 	var now := Time.get_ticks_msec() / 1000.0
 	if now - _return_announced > 10.0:
@@ -314,11 +318,12 @@ func _send_state(delta: float) -> void:
 	if _send_timer > 0.0:
 		return
 	_send_timer = 0.05
-	_net_state.rpc(global_position, quaternion)
+	_net_state.rpc(global_position, quaternion, revision)
 
 
 @rpc("authority", "call_remote", "unreliable_ordered")
-func _net_state(pos: Vector3, rot: Quaternion) -> void:
+func _net_state(pos: Vector3, rot: Quaternion, generation: int) -> void:
+	if generation!=revision: return
 	_net_pos = pos
 	_net_rot = rot
 
@@ -335,6 +340,12 @@ func request_pickup(peer_id: int) -> void:
 func _rpc_request_pickup(peer_id: int) -> void:
 	if not multiplayer.is_server() or not can_be_grabbed_by(peer_id):
 		return
+	if tandem:
+		var sender:=multiplayer.get_remote_sender_id()
+		var p = Network.find_player(peer_id)
+		if sender>1 and sender!=peer_id: return
+		if not p or p.is_dead or p.on_shift or p.held_parcel or p.held_friend or p.held_limb or p.carried_by or p.arms_count()<2: return
+		if p.global_position.distance_to(global_position)>3.7: return
 	var new_holders := holders.duplicate()
 	new_holders.append(peer_id)
 	_server_set_holders(new_holders)
@@ -348,6 +359,7 @@ func request_release(peer_id: int, xform: Transform3D, vel: Vector3) -> void:
 func _rpc_request_release(peer_id: int, xform: Transform3D, vel: Vector3) -> void:
 	if not multiplayer.is_server() or not holders.has(peer_id):
 		return
+	if tandem and multiplayer.get_remote_sender_id()>1 and multiplayer.get_remote_sender_id()!=peer_id: return
 	if is_carried():
 		_server_release(xform, vel)     # отпустил — падает вся посылка
 	else:
@@ -405,7 +417,7 @@ func _server_release(xform: Transform3D, vel: Vector3) -> void:
 	_prev_velocity = vel
 	_damage_cooldown = 0.2
 	if Network.is_online():
-		_net_state.rpc(global_position, quaternion)
+		_net_state.rpc(global_position, quaternion, revision)
 
 
 func _server_damage(percent: float) -> void:
@@ -421,6 +433,7 @@ func _server_damage(percent: float) -> void:
 @rpc("authority", "call_local", "reliable")
 func _set_holders(new_holders: Array) -> void:
 	var was_carried := is_carried()
+	if tandem: required_carriers=2 if new_holders.size()==2 else 1
 	holders = new_holders.duplicate()
 	var now_carried := is_carried()
 	if now_carried and not was_carried:
@@ -437,8 +450,8 @@ func _set_holders(new_holders: Array) -> void:
 		if multiplayer.is_server():
 			freeze = false
 	holders_changed.emit()
-	if Network.local_player:
-		Network.local_player.on_parcel_holders_changed(self)
+	for player in get_tree().get_nodes_in_group("player"):
+		if player.is_local: player.on_parcel_holders_changed(self)
 
 
 @rpc("authority", "call_local", "reliable")
@@ -464,8 +477,8 @@ func _set_delivered(xform: Transform3D) -> void:
 	global_transform = xform
 	if had_holders:
 		holders_changed.emit()
-		if Network.local_player:
-			Network.local_player.on_parcel_holders_changed(self)
+		for player in get_tree().get_nodes_in_group("player"):
+			if player.is_local: player.on_parcel_holders_changed(self)
 
 
 # ---------------------------------------------------------------------------

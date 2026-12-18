@@ -37,6 +37,8 @@ var tdep := PackedFloat32Array()   ## когда насыпано (часы сл
 var any_snow := false
 var no_zones: Array = []           ## [центр Vector2, r0, r1] — тут снег не насыпается (укрытия)
 var _clock := 0.0
+var _prints := preload("res://scenes/world/snow_prints.gd").new()
+var _cover_pending := false
 var _ground := {}                  ## кусок → высоты рельефа в вершинах (с каймой в 1 вершину)
 var _chunks := {}                  ## кусок → [MeshInstance3D, StaticBody3D, CollisionShape3D]
 var _dirty := {}
@@ -84,6 +86,8 @@ uniform sampler2D snow_nrm : filter_linear_mipmap_anisotropic, repeat_enable;
 uniform sampler2D scree_tex : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
 uniform sampler2D noise : filter_linear_mipmap, repeat_enable;
 uniform sampler2D press_tex : filter_nearest, repeat_disable;
+uniform sampler2D treads : filter_linear,repeat_disable;
+uniform vec3 print_window = vec3(0.0);
 uniform float has_press = 0.0;
 uniform vec3 press_geom = vec3(-240.0, 0.0, 1.5);
 uniform vec2 press_size = vec2(321.0, 586.0);
@@ -129,6 +133,11 @@ void fragment() {
 	float n_close = 1.0 - smoothstep(32.0, 95.0, cam_dist);
 	vec2 uv = wp.xz * 0.33;
 	vec3 tex = texture(snow_tex, uv).rgb;
+	vec2 alt=mat2(vec2(.62,.785),vec2(-.785,.62))*wp.xz*.163;
+	if(n_lod>.02){
+		float patches=smoothstep(.26,.75,texture(noise,wp.xz*.043).r);
+		tex=mix(tex,texture(snow_tex,alt).rgb,patches*.73*n_lod);
+	}
 	float n = texture(noise, wp.xz * 0.025).r;
 	float n2 = n_lod > 0.02 ? texture(noise, wp.xz * 0.21 + 0.37).r : 0.5;
 	// продольные гряды, волны сжатия и комковатые следы потока лавины
@@ -162,12 +171,32 @@ void fragment() {
 	float blanket = smoothstep(0.055, 0.40, dep + (n2 - 0.5) * 0.075);
 	float distant = smoothstep(90.0, 480.0, cam_dist);
 	c = mix(tex * vec3(0.39, 0.43, 0.52), c, blanket * (1.0 - 0.72 * distant));
+	float track=0.;
+	if(print_window.z>0. && cam_dist<14.){
+		vec2 local=(wp.xz-print_window.xy)*print_window.z;
+		float fade=1.-smoothstep(.42,.49,max(abs(local.x),abs(local.y)));
+		if(fade>0.){
+			float h=texture(treads,local+.5).r-.502;
+			track=h*fade;
+			c*=1.+track*vec3(1.29,1.02,.61);
+			c*=1.+clamp(dFdx(track)*2.+dFdy(track)*1.5,-.18,.18);
+		}
+	}
 	ALBEDO = c;
 	if (n_close > 0.02) {
-		NORMAL_MAP = texture(snow_nrm, uv * 1.3).rgb;
-		NORMAL_MAP_DEPTH = mix(1.9, 0.55, pressed) * (1.0 - grit * 0.35) * n_close;
+		vec3 nm=texture(snow_nrm,uv*1.3).rgb;
+		if(cam_dist<32.){
+			vec2 detail=texture(snow_nrm,alt*10.4).rg-.5;
+			nm.xy+=detail*.42*(1.-smoothstep(8.,32.,cam_dist));
+		}
+		// В сетке есть мировая развёртка XZ, но нет касательных у вершин.
+		vec2 relief=(nm.xy*2.-1.)*mix(.89,.29,pressed)*(1.-grit*.35)*n_close;
+		vec3 tangent_x=normalize(vec3(1.,0.,0.)-wn.x*wn);
+		vec3 tangent_z=cross(tangent_x,wn);
+		vec3 micro=normalize(wn+relief.x*tangent_x-relief.y*tangent_z);
+		NORMAL=mat3(VIEW_MATRIX)*micro;
 	}
-	ROUGHNESS = mix(mix(0.86, 0.55, pressed), 0.94, grit * 0.5);
+	ROUGHNESS = mix(mix(0.86, 0.59, pressed), 0.94, grit * 0.5)+.35*min(0.,track);
 	if (n_lod > 0.02) {
 		RIM = 0.22 * (1.0 - margin * 0.6) * n_lod;
 		RIM_TINT = 0.45;
@@ -366,6 +395,7 @@ func pile(x: float, z: float, target: float, dir := Vector3.ZERO) -> void:
 		if fill_d:
 			depth[k] = t
 		tdep[k] = _clock
+		_cover_pending = true
 		any_snow = true
 		_pristine = false
 		_mark(ix, iz, 2 if grow_b else 1)
@@ -385,8 +415,8 @@ func _set_press_px(ix: int, iz: int, k: int) -> void:
 	_press_dirty = true
 
 
-## Примять снег (там, где прошёл дрон): траншея до опоры, по краям — бортики
-func press(x: float, z: float, r: float) -> void:
+## Каждый проход уплотняет часть рыхлого слоя и выдавливает снег на края.
+func press(x: float, z: float, r: float, weight:=1.) -> void:
 	var rb := r + 0.9
 	var ix0 := int(floor(_ix(x - rb)))
 	var ix1 := int(ceil(_ix(x + rb)))
@@ -401,27 +431,30 @@ func press(x: float, z: float, r: float) -> void:
 				continue
 			var k := iz * NX + ix
 			var d := depth[k]
-			if d < 0.35:
+			if d < 0.17:
 				continue
 			if dd > r * r:
 				# бортик: снег из траншеи — по краям (не выше чем насыпано + 0.25; дно колеи не трогаю)
 				if d < base[k] - 0.05:
 					continue
-				var nb := minf(d + 0.08, base[k] + 0.35)
+				var nb := minf(d + .028*weight*(1.-smoothstep(r,rb,sqrt(dd))), base[k] + .105)
 				if nb > d + 0.01:
 					depth[k] = nb
 					_set_press_px(ix, iz, k)
 				continue
-			# траншея — до опоры под ногами, не глубже (шаг 137: пробиваешь сразу почти до опоры — проём в снегу)
-			var nd := maxf(d - 0.7, base[k] - SINK + 0.05)
-			nd = maxf(nd, 0.3)
-			if nd < d - 0.02:
+			# Each pass compresses part of the remaining loose layer.
+			var limit:=maxf(.16,base[k]-SINK+.08)
+			var radial:=1.-.66*smoothstep(.22,r,sqrt(dd))
+			var nd:=lerpf(d,limit,clampf(.41*weight*radial,0.,.68))
+			if nd < d-.006:
 				depth[k] = nd
 				_pristine = false
 				_set_press_px(ix, iz, k)
 
 
 func clear() -> void:
+	_prints.clear(_mat)
+	_last_press.clear()
 	for b in _blocks:
 		if is_instance_valid(b):
 			(b as Node).queue_free()
@@ -594,6 +627,8 @@ func _process(delta: float) -> void:
 	var cam := get_viewport().get_camera_3d()
 	if cam == null or cam.global_position.z < -3100.0:
 		_mat.set_shader_parameter("now", _clock)
+		if cam and not _prints.marks.is_empty():
+			_prints.update(Vector2(cam.global_position.x,cam.global_position.z),_mat)
 
 
 
@@ -601,28 +636,34 @@ func _physics_process(delta: float) -> void:
 	_press_t -= delta
 	var do_press := _press_t <= 0.0
 	if do_press:
-		_press_t = 0.22
+		_press_t = 0.10
 	for d in get_tree().get_nodes_in_group("player"):
 		var node := d as Node3D
 		var moving := false
 		var p: Vector3 = node.global_position
 		var effort := 0.0
+		var fill:=0.
 		if any_snow and not d.is_dead and W.inside(p, 40.0) and d.snow != null and not d.snow.busy() and d.is_grounded():
 			var floor_body: Object = d.get_floor_body()
 			var on_layer: bool = d.on_deep_snow or (floor_body == _ter if d.is_local else d.is_on_safe_ground())
 			var hs := Vector2(d.velocity.x, d.velocity.z).length()
-			if on_layer:
-				effort = _resistance(p, d.velocity)
-			if on_layer and hs > 0.8 and depth_at(p.x, p.z) > 0.4:
+			if on_layer and not d.gear.has("sled"):
+				var under:=footing(p.x,p.z)
+				effort=_resistance(p,d.velocity,under.x)
+				fill=under.y
+			if on_layer and hs > .27 and depth_at(p.x,p.z) > .20:
 				moving = true
 				if do_press:
 					var p2 := Vector2(p.x, p.z)
-					if not _last_press.has(d) or p2.distance_squared_to(_last_press[d]) >= 0.90:
+					if not _last_press.has(d) or p2.distance_squared_to(_last_press[d]) >= .68:
 						_last_press[d] = p2
-						press(p.x, p.z, 1.15)          # шаг 137: сетка 1.5 м — без дублирующих перестроек на шаге
-		if d.snow != null and (effort > 0.0 or d.snow.powder > 0.0):
+						var load_weight:=1.22 if d.is_carrying() else 1.
+						press(p.x,p.z,1.24,load_weight*(1.12 if d.is_sprinting else 1.))
+		if d.snow!=null and (effort>0. or d.snow.powder>0. or d.snow.immersion>0. or fill>0.):
+			d.snow.immersion=lerpf(d.snow.immersion,fill,1.-exp(-delta*9.))
+			if d.snow.immersion<.002: d.snow.immersion=0.
 			# Плавный вход и выход, в том числе при смене опоры между чанками.
-			var load_k := lerpf(d.snow.powder, effort, minf(delta * 6.0, 1.0))
+			var load_k := lerpf(d.snow.powder, effort, 1.-exp(-delta*(8. if effort>d.snow.powder else 5.5)))
 			d.snow.powder = load_k if load_k > 0.001 else 0.0
 		var kp: GPUParticles3D = _kick.get(d)
 		if moving and kp == null:
@@ -630,9 +671,9 @@ func _physics_process(delta: float) -> void:
 			add_child(kp)
 			_kick[d] = kp
 		if kp != null:
-			kp.emitting = moving
+			kp.emitting = moving and d.velocity.length_squared()>12.25
 			if moving:
-				kp.global_position = p + Vector3.UP * 0.25
+				kp.global_position = p + Vector3.UP * (fill+.02)
 				var pm := kp.process_material as ParticleProcessMaterial
 				if pm != null:
 					pm.direction = Vector3(-d.velocity.x, 2.5, -d.velocity.z).normalized()
@@ -656,6 +697,10 @@ func _physics_process(delta: float) -> void:
 	_fe_t -= delta
 	if _fe_t <= 0.0:
 		_fe_t = 0.15
+		if _cover_pending:
+			_prints.cover(self)
+			if _prints.marks.is_empty(): _prints.clear(_mat)
+			_cover_pending=false
 		if _fe_hi.x >= 0:
 			_fe_queue.append([_clock, _fe_lo, _fe_hi])
 			_fe_lo = Vector2i(1 << 30, 1 << 30)
@@ -739,7 +784,7 @@ func _physics_process(delta: float) -> void:
 
 
 func _make_kick() -> GPUParticles3D:
-	var k := FX.particles(Color(0.95, 0.97, 1.0, 0.9), 16, 0.6, 0.08, 1.2, 3.0, Vector3(0, -6, 0), 55.0, false)
+	var k := FX.particles(Color(0.95, 0.97, 1.0, 0.74), 24, 0.43, 0.023, .72, 2.25, Vector3(0, -9.8, 0), 55.0, false)
 	k.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	k.visibility_range_end = 70.0
 	return k
@@ -995,15 +1040,46 @@ func _rebuild(key: Vector2i, solid: bool) -> void:
 	cs.disabled = top < 0.03
 
 
-## Передняя нога встречает свежий снег раньше, чем мы примнём его под собой.
-## Высота насыпи определяет усилие, разница двух карт — насколько путь уже утоптан.
-func _resistance(p: Vector3, velocity: Vector3) -> float:
-	var lead := Vector2(velocity.x, velocity.z).limit_length(1.0) * 0.85
-	var x := p.x + lead.x
-	var z := p.z + lead.y
-	var loose := _sample(base, x, z)
-	var packed := smoothstep(0.08, 0.68, loose - _sample(depth, x, z))
-	return smoothstep(0.4, 1.32, loose) * (1.0 - 0.52 * packed)
+## Return the resistance (0..1), snow remaining above the support (metres),
+## and compacted fraction. Old drifts, fresh debris and tracks feel different.
+func footing(x:float,z:float) -> Vector3:
+	var h:=_sample(base,x,z)
+	if h<MIN_D: return Vector3.ZERO
+	var d:=_sample(depth,x,z)
+	var initial:=_sample(_base0,x,z) if not _base0.is_empty() else 0.
+	var fallen:=smoothstep(.035,.48,h-initial)
+	var fresh:=fallen*(1.-smoothstep(0.,SETTLE*3.,_clock-_sample(tdep,x,z)))
+	var pocket:=maxf(.08,minf(h-.16,SINK-.08))
+	var packed:=clampf((h-d)/pocket,0.,1.)
+	var loose:=maxf(0.,d-.10-maxf(h-SINK,0.))
+	var shin:=smoothstep(.035,.52,loose)
+	var knee:=smoothstep(.45,.81,loose)
+	var overburden:=smoothstep(.55,1.58,h)
+	var effort:=(.36*shin+.34*knee+.19*overburden)*(.80+.2*fallen)+.095*fresh
+	effort*=1.-.62*packed
+	return Vector3(clampf(effort,0.,1.),loose,packed)
+
+
+func _resistance(p:Vector3,velocity:Vector3,under:float) -> float:
+	var heading:=Vector2(velocity.x,velocity.z)
+	var lead:=heading.limit_length(1.)*clampf(.42+.085*heading.length(),.42,.84)
+	if lead.length_squared()<.001: return under
+	var ahead:=footing(p.x+lead.x,p.z+lead.y)
+	return lerpf(under,ahead.x,.58 if ahead.x>under else .28)
+
+
+func boot_contact(at:Vector3,forward:Vector3,fx:GPUParticles3D):
+	if not any_snow or depth_at(at.x,at.z)<MIN_D: return
+	var eye:=get_viewport().get_camera_3d()
+	if eye and eye.global_position.distance_squared_to(at)>42.*42.: return
+	var dir:=Vector2(forward.x,forward.z).normalized()
+	var point:=Vector2(at.x,at.z)+dir*.065
+	_prints.add(point,dir,_clock)
+	if is_instance_valid(fx):
+		fx.global_position=Vector3(point.x,surface(point.x,point.y)+.018,point.y)
+		var pm:=fx.process_material as ParticleProcessMaterial
+		pm.direction=Vector3(-dir.x*.84,1.,-dir.y*.84).normalized()
+		fx.restart()
 
 
 ## Высота опоры (куда встают ноги) — для проверок

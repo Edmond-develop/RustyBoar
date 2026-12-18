@@ -200,7 +200,6 @@ func build() -> void:
 	_status.position = _pivot + Vector3.UP * 1.1
 	_status.visibility_range_end = 40.0
 	add_child(_status)
-	mtn.sign_at(sp + _out * 2.6 + _t * 1.5, "ВЕСЫ-ЗАМОК\nНа левой чаше — камень 60 кг.\nПоложите гири на правую чашу\n(не больше трёх) — ровно 60 кг.\nПотом ВДВОЁМ — оба рычага (E)", Color(1.0, 0.85, 0.5))
 	_spawn_weights.call_deferred()
 	var gate := Node3D.new()
 	gate.set_script(load("res://scenes/world/mountain_gate.gd"))

@@ -188,6 +188,9 @@ func _set_tile_stage(key: Vector2i, stage: int) -> void:
 	if not _tiles.has(key):
 		return
 	var t: Dictionary = _tiles[key]
+	if stage > t["stage"]:
+		var point := (t["body"] as Node3D).global_position
+		preload("res://scripts/sfx.gd").nearby(self,point,"ice_crack" if stage==1 else "ice_crack_hi",-10. if stage==1 else -6.,26.)
 	if stage > t["stage"] and Network.local_player and _tile_key_at(Network.local_player.global_position) == key:
 		Network.local_player.add_shake(0.05)   # хруст под ногами
 	t["stage"] = stage
@@ -224,6 +227,7 @@ func _break_tile(key: Vector2i) -> void:
 	(t["shape"] as CollisionShape3D).set_deferred("disabled", true)
 	(t["mesh"] as MeshInstance3D).visible = false
 	var body := t["body"] as Node3D
+	preload("res://scripts/sfx.gd").nearby(self,body.global_position,"ice_break",-6.,48.)
 	_splash.global_position = body.global_position
 	_splash.restart()
 	if Network.local_player and Network.local_player.global_position.distance_to(body.global_position) < 6.0:

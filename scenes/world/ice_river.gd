@@ -77,6 +77,7 @@ const HEATER_Z := [920.0 + SOUTH_SHIFT, 900.0 + SOUTH_SHIFT, 505.0 + SOUTH_SHIFT
 const TOROS_Z := Vector2(518.0 + SOUTH_SHIFT, 916.0 + SOUTH_SHIFT)
 ## Размеры озера для статических функций (как z_start / z_end); LAKE_HALF — ширина у катка и на севере
 const LAKE_HALF := 225.0
+const MAZE_HALF := 255.0
 const LAKE_Z_START := 915.0 + SOUTH_SHIFT
 const LAKE_Z_END := -2354.0    ## (сдвиг на −1700 за Снежной горой)
 
@@ -151,7 +152,9 @@ static func river_y(z: float) -> float:
 ## Полуширина льда на этой широте (в каньоне — 0, там только пруды)
 static func hw_at(z: float) -> float:
 	if z >= FIELD_S:
-		return LAKE_HALF
+		var local_z := z - SOUTH_SHIFT
+		var widen := smoothstep(518.0, 524.0, local_z) * (1.0 - smoothstep(772.0, 820.0, local_z))
+		return lerpf(LAKE_HALF, MAZE_HALF, widen)
 	if z >= FIELD_S - 36.0:
 		return lerpf(LAKE_HALF, FIELD_HALF, smoothstep(FIELD_S, FIELD_S - 36.0, z))
 	if z >= FIELD_N:
@@ -464,6 +467,8 @@ func _ready() -> void:
 	var sm := ice_material as ShaderMaterial
 	if sm:
 		sm.set_shader_parameter("snow_edge_z", z_start)
+		sm.set_shader_parameter("veins", preload("res://assets/maze/fissures.png"))
+		sm.set_shader_parameter("crust", preload("res://assets/expedition/drift.png"))
 		sm.render_priority = 0
 	if water_material:
 		water_material.render_priority = -2

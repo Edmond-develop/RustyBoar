@@ -122,14 +122,6 @@ func _build_tower() -> void:
 	top.mesh = tm
 	top.position = base + Vector3(0, TOWER_H - 0.1, 0)
 	add_child(top)
-	var sign := Label3D.new()
-	sign.text = "ЛЕДЯНАЯ ГОРКА\nподъём — с востока"
-	sign.font_size = 72
-	sign.outline_size = 16
-	sign.modulate = Color(0.75, 0.95, 1.0)
-	sign.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-	sign.position = base + Vector3(0, TOWER_H + 3.5, 0)
-	add_child(sign)
 	var flag_mat := StandardMaterial3D.new()
 	flag_mat.albedo_color = Color(1.0, 0.45, 0.1)
 	flag_mat.emission_enabled = true

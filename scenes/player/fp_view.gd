@@ -225,6 +225,9 @@ func _physics_process(delta: float) -> void:
 	# шаг 128: глаз отодвинут от стены — значит, он внутри своего корпуса/рюкзака: их своей камере не рисую (руки — рисую)
 	# шаг 142: на подъёмнике руки целиком (без наплечника) — видно, как держишься; на доске руки не показываю
 	# вовсе (вниз — ноги и доска, ничего не «висит в воздухе»)
+	if p.legs_count() == 0 and not special and mp0 == 0 and not p.is_dead:
+		# Keep the viewpoint low while clearing the shoulder on the pull stroke.
+		eye += Vector3.UP*.032 + fwd_b.z*.053
 	if on_face or face_mantle or bridge_fall:
 		_hide_body(false)
 	elif mp0 in [28, 50, 53] or _reach > 0.0 or mp0 == 22 or onto_snow or (mp0 in [17, 19] and int(p.snow.climb) in [8, 9]) or (mp0 == 18 and p.ice_axes):
@@ -242,6 +245,20 @@ func _physics_process(delta: float) -> void:
 	# Сглаживаю высоту головы ОТНОСИТЕЛЬНО ТЕЛА, а не в мире: иначе в прыжке и на подъёме
 	# камера отставала вниз — внутрь корпуса.
 	var base_y: float = p.visual.global_position.y
+	# Follow the swimmer forward while keeping the horizon steady between strokes.
+	if (p.is_swimming or p.is_diving) and not special:
+		var offset:Vector3=fwd_b.transposed()*(eye-p.global_position)
+		offset.x*=.32
+		offset.z-=.035
+		if p.is_swimming:
+			offset.y=maxf(offset.y,float(p.float_depth)+.185)
+		eye=p.global_position+fwd_b*offset
+	if p.snow.powder>.01 and not special and p.is_grounded() and mp0==0:
+		# Soften lateral head travel while the hips shift over the supporting boot.
+		var weight:float=p.snow.powder
+		var sway:float=(eye-p.global_position).dot(fwd_b.x)
+		eye-=fwd_b.x*clampf(sway,-.12,.12)*weight*.55
+		eye-=fwd_b.z*weight*.054
 	var rel_y := eye.y - base_y
 	if special or mp0 == 50 or absf(rel_y - _eye_y) > 0.4:
 		_eye_y = rel_y
@@ -284,8 +301,8 @@ func _physics_process(delta: float) -> void:
 		_eye_rel_prev = _eye_rel_cur
 		_eye_snap = false
 	var cur_ph := float(p.suit.get("_phase")) if p.suit != null else 0.0
-	var cur_rk := clampf((Vector2(p.velocity.x, p.velocity.z).length() - 3.0) / 8.5, 0.0, 1.0) * float(p.suit.get("_amp")) \
-		if (p.suit != null and p.is_on_floor() and _follow_k <= 0.001) else 0.0
+	var cur_rk := clampf(Vector2(p.velocity.x, p.velocity.z).length() / 10.5, 0.0, 1.0) * float(p.suit.get("_amp")) \
+		if (p.suit != null and p.is_on_floor() and p.legs_count() > 0 and _follow_k <= 0.001) else 0.0
 	_ph_prev = _ph_cur
 	_ph_cur = cur_ph
 	_rk_prev = _rk_cur
@@ -422,7 +439,7 @@ func _place(off := Vector3.ZERO, frac := 1.0) -> void:
 	var rk := lerpf(_rk_prev, _rk_cur, frac)
 	if rk > 0.01:
 		var ph := fposmod(_ph_prev + fposmod(_ph_cur - _ph_prev, 1.0) * frac, 1.0)
-		b = b * Basis(Vector3(0.0, 0.0, 1.0), sin(TAU * ph) * 0.0085 * rk) * Basis(Vector3(1.0, 0.0, 0.0), -absf(sin(TAU * ph)) * 0.005 * rk)
+		b = b * Basis(Vector3(0.0, 0.0, 1.0), sin(TAU * ph-.28) * 0.007 * rk) * Basis(Vector3(1.0, 0.0, 0.0), cos(2.*TAU * ph-.44) * 0.003 * rk)
 	if p.snow.swept:
 		var tum := float(p._time)
 		var tk := clampf(Vector2(p.velocity.x, p.velocity.z).length() / 12.0, 0.45, 1.35)

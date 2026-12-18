@@ -29,6 +29,7 @@ float fbm(vec3 p) {
 	return n3(p) * 0.55 + n3(p * 2.3 + 5.0) * 0.3 + n3(p * 5.7 - 2.0) * 0.15;
 }
 
+#include "res://shaders/stone.gdshaderinc"
 void vertex() {
 	wp = VERTEX;
 	wn = NORMAL;
@@ -45,13 +46,11 @@ void fragment() {
 	vec3 col = mix(rock_a, rock_b, tone);
 	col = mix(col, rock_c, smoothstep(0.75, 0.95, h3(vec3(bid, 9.0, 4.0))));
 	// Две выборки вместо двух трёхоктавных шумов.
-	float face = step(abs(n.x), abs(n.z));
-	vec2 uv = mix(wp.zy, wp.xy, face) * 0.145 + (big - 0.5) * 0.16;
-	vec3 grain = texture(stone, uv).rgb;
-	float relief = dot(grain, vec3(0.3, 0.5, 0.2));
-	col *= clamp(0.25 + 6.4 * relief, 0.38, 2.15);
-	vec2 slope = texture(stone_nrm, uv).rg * 2.0 - 1.0;
-	vec3 bump = mix(vec3(0.0, slope.y, slope.x), vec3(slope, 0.0), face);
+	vec3 bump;
+	float detail=1.-smoothstep(80.,260.,length(CAMERA_POSITION_WORLD-wp));
+	vec3 grain=exposed_stone(stone,stone_nrm,wp,n,.092,detail,big,bump);
+	float relief=dot(grain,vec3(.3,.5,.2));
+	col*=clamp(.25+6.4*relief,.38,2.15);
 	// шов между пластами и вертикальные трещины
 	float seam = smoothstep(0.0, 0.06, band) * smoothstep(1.0, 0.94, band);
 	col *= mix(0.55, 1.0, seam);

@@ -76,6 +76,9 @@ float bubbles(vec2 p) {
 	return present * (1.0 - smoothstep(r * 0.5, r, length(fp - c)));
 }
 
+uniform sampler2D veins : repeat_enable, filter_linear_mipmap_anisotropic;
+uniform sampler2D crust : repeat_enable, filter_linear_mipmap_anisotropic;
+
 void vertex() {
 	wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 }
@@ -97,8 +100,12 @@ void fragment() {
 	col = mix(col, milky_color, milky * 0.25);
 
 	// Старые трещины глубоко во льду: тонкие, бледные, «плавают» при движении камеры
-	float deep1 = cell_edges((wpos.xz - par * 1.6) * 0.09 + 31.0, 0.02);
-	col = mix(col, milky_color, deep1 * 0.07);
+	vec3 cut = texture(veins, (wpos.xz - par*.51)*.066).rgb;
+	vec3 rind = texture(crust, wpos.xz*.08).rgb;
+	float deep1 = smoothstep(.49,.81,cut.r);
+	vec3 skin = texture(veins, wpos.xz*.19).rgb;
+	col *= vec3(.38,.73,.77)*(.68+.55*cut.r);
+	col = mix(col, vec3(.55,.93,1.0), deep1*.31 + smoothstep(.63,.98,skin.r)*.46);
 
 	// Пузырьки воздуха на разной глубине
 	float bub = bubbles((wpos.xz - par * 0.4) * 2.5) + bubbles((wpos.xz - par * 1.0) * 1.6 + 5.0) * 0.6;
@@ -111,17 +118,21 @@ void fragment() {
 		if (w.z <= 0.0) {
 			continue;
 		}
-		float d = length(wpos.xz - w.xy);
+		vec2 delta = wpos.xz - w.xy;
+		float dist2 = dot(delta, delta);
+		if (dist2 > w.z*w.z*1.211) continue;
+		float d = sqrt(dist2);
 		// неровный край, чтобы пятно не выглядело кругом
 		float edge = w.z * (0.85 + 0.25 * vnoise(wpos.xz * 0.6 + w.xy));
 		weak = max(weak, 1.0 - smoothstep(edge * 0.55, edge, d));
 	}
 	col = mix(col, deep_color * 1.25, weak * 0.3);
-	float web = cell_edges(wpos.xz * 1.3 + 51.0, 0.03);
+	float web = 0.0;
+	if (weak > 0.0) web = cell_edges(wpos.xz * 1.3 + 51.0, 0.03);
 	col = mix(col, milky_color, web * weak * 0.22);
 
 	// Редкий иней пятнами (не полосами)
-	float frost = smoothstep(0.72, 0.92, fbm(wpos.xz * 0.11 + 17.0)) * 0.55;
+	float frost = smoothstep(0.615, 0.87, fbm(wpos.xz * 0.11 + 17.0)*.62+rind.r*.38) * 0.74;
 	// Южный край присыпан снегом — плавный переход со снега на лёд
 	frost *= 1.0 - weak;   // на тонком льду инея нет
 	frost = max(frost, smoothstep(snow_edge_z - 7.0, snow_edge_z - 0.5, wpos.z));
@@ -136,6 +147,8 @@ void fragment() {
 	float fresnel = pow(1.0 - clamp(dot(NORMAL, VIEW), 0.0, 1.0), 4.0);
 	float intact = FRONT_FACING ? (1.0 - weak) * (1.0 - frost) : 0.0;
 	col = mix(col, vec3(0.42, 0.68, 0.83), intact * fresnel * 0.23);
+	vec2 slope = (skin.gb-.5)*.11 + (rind.gb-.5)*(.105+.47*frost);
+	NORMAL = normalize(NORMAL+(VIEW_MATRIX*vec4(slope.x,0.0,slope.y,0.0)).xyz);
 	ALBEDO = col;
 	ROUGHNESS = mix(0.07 + intact * (0.06 * milky + 0.08 * bed), 0.75, frost);
 	SPECULAR = 0.45;

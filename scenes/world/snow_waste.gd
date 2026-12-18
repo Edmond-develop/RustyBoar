@@ -194,6 +194,17 @@ func mat(key: String) -> Material:
 			s.albedo_color = spec[0]
 			s.roughness = spec[1]
 			s.metallic = spec[2]
+			if key in ["logs", "wood", "wood_dark", "planks", "crate"]:
+				s.uv1_triplanar = true
+				s.uv1_scale = Vector3.ONE * 0.41
+				s.albedo_texture = preload("res://assets/bridge/wood_planks_diff_1k.jpg")
+				s.normal_enabled = true
+				s.normal_texture = preload("res://assets/bridge/wood_planks_nor_gl_1k.jpg")
+				s.albedo_color = Color(0.68,0.52,0.4) if key == "wood_dark" else Color(1.0,0.88,0.73)
+			if key in ["metal", "rust", "barrel", "iron", "yellow"]:
+				s.uv1_triplanar = true
+				s.roughness_texture = preload("res://assets/expedition/alloy.png")
+				s.roughness_texture_channel = BaseMaterial3D.TEXTURE_CHANNEL_RED
 			if spec[4] > 0.0:
 				s.emission_enabled = true
 				s.emission = spec[3]
@@ -357,15 +368,8 @@ func _poles() -> void:
 
 func _pole(base: Vector3, wd: Vector2) -> void:
 	var h := 2.8
-	var n := 7
-	for k in n:
-		var y0 := h * k / n
-		cyl(0.055, 0.06, h / n, base + Vector3(0, y0 + h / n * 0.5, 0), Basis(), "pole_red" if k % 2 == 0 else "pole_white", 6)
-	sph(0.11, base + Vector3(0, h + 0.08, 0), Basis(), "lamp", 8)
-	# флажок по ветру
-	var fd := Vector3(wd.x, 0.0, wd.y)
-	var fb := Basis.looking_at(fd, Vector3.UP).rotated(Vector3.UP, PI * 0.5)
-	box(Vector3(0.55, 0.32, 0.02), base + Vector3(0, h - 0.25, 0) + fd * 0.3, fb * Basis(Vector3.FORWARD, -0.12), "flag")
+	var b := Basis(Vector3.UP, atan2(-wd.y,wd.x))
+	preload("res://scenes/world/field_kit.gd").put(self, "Stake", base, b)
 	solid_cyl(base + Vector3(0, h * 0.5, 0), 0.09, h)
 
 
@@ -402,25 +406,6 @@ func _turn_marks() -> void:
 			rock(Vector3(base.x, y + r * 0.5, base.z), Vector3(r, r * 0.7, r), _rng.randf() * TAU, "rock")
 			y += r * 0.9
 			r *= 0.72
-		# указатель: столб и доска со стрелкой — куда поворачивать
-		var sp := base + Vector3(sd.x, 0, sd.y) * outer * -1.6
-		beam(sp + Vector3(0, -0.3, 0), sp + Vector3(0, 2.4, 0), 0.08, "wood_dark", 6)
-		solid_cyl(sp + Vector3(0, 1.1, 0), 0.12, 2.6)
-		var face := Vector3(-d_in.x, 0, -d_in.y)          # доска смотрит навстречу идущему
-		var bb := Basis.looking_at(face, Vector3.UP)
-		var board_c := sp + Vector3(0, 2.0, 0) + face * 0.06
-		box(Vector3(1.3, 0.55, 0.06), board_c, bb, "wood")
-		# стрелка в сторону нового направления (в плоскости доски)
-		var go := Vector3(d_out.x, 0, d_out.y)
-		var right := bb.x
-		var lr := signf(go.dot(right))
-		if lr == 0.0:
-			lr = 1.0
-		var ac := board_c + face * 0.05
-		box(Vector3(0.62, 0.1, 0.03), ac - right * lr * 0.1, bb, "sign")
-		for k in [-1.0, 1.0]:
-			var hb := bb * Basis(Vector3.FORWARD, k * lr * 0.75)
-			box(Vector3(0.3, 0.09, 0.03), ac + right * lr * 0.26 + Vector3(0, k * 0.07, 0), hb, "sign")
 
 
 # ---------------------------------------------------------------------------
@@ -525,12 +510,7 @@ func _camp() -> void:
 
 func _tent(p: Vector3, yaw: float, key: String) -> void:
 	var b := yaw_b(yaw)
-	# двускатная: две наклонные полотнища и задняя стенка
-	for sgn in [-1.0, 1.0]:
-		var pb := b * Basis(Vector3.FORWARD, -sgn * 0.62)
-		box(Vector3(0.06, 2.0, 2.8), p + b * Vector3(sgn * 0.62, 0.78, 0), pb, key)
-	box(Vector3(2.2, 1.4, 0.05), p + b * Vector3(0, 0.6, -1.38), b, key)
-	beam(p + b * Vector3(0, 1.55, -1.5), p + b * Vector3(0, 1.55, 1.5), 0.04, "metal", 5)
+	preload("res://scenes/world/field_kit.gd").put(self, "Shelter" if key == "canvas_o" else "Bivouac", p, b)
 	solid_box(p + Vector3(0, 0.8, 0), Vector3(2.4, 1.6, 2.8), b)
 	# снег налип с наветренной стороны
 	sph(1.0, p + b * Vector3(0, 0.2, -1.6), b.scaled(Vector3(1.3, 0.5, 0.7)), "snowblock", 10)
@@ -539,12 +519,7 @@ func _tent(p: Vector3, yaw: float, key: String) -> void:
 func _snowcat(p: Vector3, yaw: float) -> void:
 	var b := yaw_b(yaw) * Basis(Vector3.FORWARD, 0.18)
 	var up := b * Vector3.UP
-	box(Vector3(2.6, 1.3, 5.0), p + up * 0.9, b, "rust")
-	box(Vector3(2.3, 1.2, 2.2), p + up * 2.1 + b * Vector3(0, 0, 1.2), b, "yellow")
-	box(Vector3(2.0, 0.5, 0.05), p + up * 2.3 + b * Vector3(0, 0, 2.31), b, "window")
-	for sgn in [-1.0, 1.0]:
-		box(Vector3(0.7, 0.9, 5.4), p + up * 0.35 + b * Vector3(sgn * 1.55, 0, 0), b, "dark")
-	box(Vector3(2.8, 0.5, 2.0), p + up * 0.2 + b * Vector3(0, 0.6, -1.8), b, "snowblock")
+	preload("res://scenes/world/field_kit.gd").put(self, "Crawler", p - up * 0.12, b)
 	solid_box(p + up * 1.2, Vector3(3.6, 2.6, 5.5), b, _shelter_body)
 
 
@@ -596,12 +571,11 @@ func _hut() -> void:
 	var wd := W.wind_dir(h2.y)
 	var yaw := atan2(wd.x, wd.y)
 	var b := yaw_b(yaw)
-	box(Vector3(3.2, 2.4, 3.0), c + Vector3(0, 1.1, 0), b, "wood", false)
-	solid_box(c + Vector3(0, 1.1, 0), Vector3(3.2, 2.4, 3.0), b, _shelter_body)
-	for sgn in [-1.0, 1.0]:
-		box(Vector3(1.85, 0.08, 3.4), c + b * Vector3(sgn * 0.8, 2.6, 0), b * Basis(Vector3.FORWARD, -sgn * 0.45), "snowblock")
-	box(Vector3(0.9, 1.7, 0.05), c + b * Vector3(0.6, 0.85, 1.52), b, "wood_dark")
-	box(Vector3(0.7, 0.5, 0.05), c + b * Vector3(-0.8, 1.45, 1.52), b, "window")
+	preload("res://scenes/world/winter_kit.gd").put(self,"Met",c,b)
+	solid_box(c + Vector3(0,1.1,0),Vector3(3.5,2.4,3.3),b,_shelter_body)
+	for sign_x in [-1.,1.]:
+		var pitch := b*Basis(Vector3.BACK,-sign_x*atan(.57))
+		solid_box(c+b*Vector3(sign_x*1.105,3.122,0.),Vector3(2.544,.39,4.46),pitch,_shelter_body)
 	# мачта с анемометром (крутится)
 	var mp := c + b * Vector3(-2.2, 0, -1.0)
 	beam(mp, mp + Vector3(0, 5.0, 0), 0.05, "metal", 5)
@@ -793,13 +767,7 @@ func _relics() -> void:
 
 func _sled(p: Vector3, yaw: float) -> void:
 	var b := yaw_b(yaw)
-	for sgn in [-1.0, 1.0]:
-		box(Vector3(0.08, 0.08, 2.8), p + b * Vector3(sgn * 0.5, 0.05, 0), b, "wood_dark")
-		beam(p + b * Vector3(sgn * 0.5, 0.05, 1.4), p + b * Vector3(sgn * 0.5, 0.35, 1.65), 0.04, "wood_dark", 4)
-	box(Vector3(1.1, 0.06, 2.4), p + b * Vector3(0, 0.3, 0), b, "wood")
-	box(Vector3(0.8, 0.5, 0.6), p + b * Vector3(0, 0.6, -0.5), b, "crate")
-	box(Vector3(0.7, 0.4, 0.5), p + b * Vector3(0.05, 0.55, 0.4), b * Basis(Vector3.UP, 0.3), "crate")
-	sph(1.0, p + b * Vector3(0, 0.2, -1.0), b.scaled(Vector3(0.9, 0.35, 0.9)), "snowblock", 8)
+	preload("res://scenes/world/field_kit.gd").put(self, "Sledge", p, b)
 	solid_box(p + Vector3(0, 0.45, 0), Vector3(1.2, 0.9, 2.8), b)
 
 
@@ -821,10 +789,8 @@ func _barrels(p: Vector3) -> void:
 		var a := TAU * k / 4.0 + 0.4
 		var q := p + Vector3(cos(a), 0, sin(a)) * 0.75
 		q.y = ground(q.x, q.z)
-		if k == 3:
-			cyl(0.32, 0.32, 0.95, q + Vector3(0, 0.3, 0), Basis(Vector3.RIGHT, PI * 0.5) * yaw_b(a), "barrel", 10)
-		else:
-			cyl(0.32, 0.32, 0.95, q + Vector3(0, 0.4, 0), Basis(), "barrel", 10)
+		var tilt := Basis(Vector3.RIGHT, PI * 0.5) * yaw_b(a) if k == 3 else yaw_b(a)
+		preload("res://scenes/world/field_kit.gd").put(self, "Drum", q + Vector3.UP * (0.32 if k == 3 else 0.42), tilt)
 	solid_cyl(p + Vector3(0, 0.5, 0), 1.2, 1.0)
 
 
@@ -832,7 +798,7 @@ func _skis(p: Vector3, yaw: float) -> void:
 	var b := yaw_b(yaw)
 	for sgn in [-1.0, 1.0]:
 		var sb := b * Basis(Vector3.FORWARD, sgn * 0.22)
-		box(Vector3(0.09, 1.9, 0.03), p + b * Vector3(sgn * 0.18, 0.8, 0), sb, "yellow")
+		preload("res://scenes/world/field_kit.gd").put(self, "Ski", p + b * Vector3(sgn * 0.18, 0.8, 0), sb * Basis(Vector3.FORWARD, PI * 0.5) * Basis(Vector3.RIGHT, PI * 0.5))
 	beam(p + b * Vector3(0.7, -0.2, 0.3), p + b * Vector3(0.7, 2.2, 0.3), 0.025, "metal", 4)
 	box(Vector3(0.7, 0.45, 0.02), p + b * Vector3(1.05, 1.95, 0.3), b, "canvas_b")
 	solid_cyl(p + Vector3(0, 0.8, 0), 0.3, 1.6)
@@ -840,9 +806,7 @@ func _skis(p: Vector3, yaw: float) -> void:
 
 func _container(p: Vector3, yaw: float) -> void:
 	var b := yaw_b(yaw) * Basis(Vector3.FORWARD, 0.12)
-	box(Vector3(2.4, 2.5, 6.0), p + Vector3(0, 0.7, 0), b, "rust")
-	for k in 5:
-		box(Vector3(2.5, 2.3, 0.08), p + Vector3(0, 0.7, 0) + b * Vector3(0, 0, -2.4 + k * 1.2), b, "rust")
+	preload("res://scenes/world/field_kit.gd").put(self, "Container", p + Vector3.UP * 0.7, b)
 	sph(1.0, p + b * Vector3(0, 0.4, -3.0), b.scaled(Vector3(2.0, 1.4, 1.6)), "snowblock", 10)
 	solid_box(p + Vector3(0, 0.7, 0), Vector3(2.4, 2.5, 6.0), b, _shelter_body)
 

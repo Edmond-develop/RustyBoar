@@ -11,7 +11,6 @@ var with_checkpoint := true
 
 var _stove_light: OmniLight3D
 var _glow: StandardMaterial3D
-var _flames: Array = []
 var _heat: Node3D
 var _lamp: OmniLight3D
 
@@ -41,11 +40,7 @@ func _interior() -> void:
 	_glow.emission = Color(1.0, 0.38, 0.06)
 	_glow.emission_energy_multiplier = 3.0
 	waste.box(Vector3(1.4, 0.06, 1.2), L(0, 0.03, sz + 0.1), b, "cab_stone")
-	waste.box(Vector3(0.75, 0.62, 0.62), L(0, 0.52, sz), b, "iron")
-	waste.box(Vector3(0.82, 0.05, 0.68), L(0, 0.85, sz), b, "iron")
-	for q in [-1.0, 1.0]:
-		for w in [-1.0, 1.0]:
-			waste.box(Vector3(0.06, 0.22, 0.06), L(q * 0.3, 0.11, sz + w * 0.24), b, "iron")
+	WINTER.put(self,"Stove",stove_pos,b)
 	var door := MeshInstance3D.new()
 	var dm := BoxMesh.new()
 	dm.size = Vector3(0.36, 0.26, 0.03)
@@ -53,28 +48,7 @@ func _interior() -> void:
 	door.material_override = _glow
 	door.transform = Transform3D(b, L(0, 0.5, sz + 0.32))
 	add_child(door)
-	waste.beam(L(0, 0.88, sz - 0.1), L(0, WALL_H + 1.8, sz - 0.1), 0.08, "iron", 8)
 	waste.solid_box(L(0, 0.45, sz), Vector3(0.8, 0.9, 0.66), b, waste._solids)
-	# чайник на печке
-	waste.cyl(0.11, 0.14, 0.18, L(0.15, 0.97, sz), b, "barrel", 10)
-	waste.beam(L(0.27, 0.98, sz), L(0.36, 1.06, sz), 0.015, "iron", 4)
-	# огонёк за дверцей
-	for k in 3:
-		var fm := StandardMaterial3D.new()
-		fm.albedo_color = Color(1.0, 0.6, 0.15)
-		fm.emission_enabled = true
-		fm.emission = Color(1.0, 0.45, 0.08)
-		fm.emission_energy_multiplier = 4.0
-		var sm := SphereMesh.new()
-		sm.radius = 0.06
-		sm.height = 0.22
-		var fl := MeshInstance3D.new()
-		fl.mesh = sm
-		fl.material_override = fm
-		fl.position = L(-0.1 + k * 0.1, 0.45, sz + 0.28)
-		fl.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		add_child(fl)
-		_flames.append([fm, fl, float(k) * 2.1])
 	_stove_light = OmniLight3D.new()
 	_stove_light.light_color = Color(1.0, 0.55, 0.25)
 	_stove_light.light_energy = 2.0
@@ -190,12 +164,6 @@ func _process(delta: float) -> void:
 		_stove_light.light_energy = 2.0 * fl * k
 	if _glow:
 		_glow.emission_energy_multiplier = (2.0 + 1.0 * sin(_t * 9.0)) * k
-	for e in _flames:
-		var m: StandardMaterial3D = e[0]
-		var mi: MeshInstance3D = e[1]
-		mi.visible = fire > 0.01
-		m.emission_energy_multiplier = (3.0 + 1.5 * sin(_t * 9.0 + float(e[2]))) * k
-		mi.scale = Vector3(1.0, (0.7 + 0.3 * sin(_t * 8.0 + float(e[2]))) * (0.4 + 0.6 * k), 1.0)
 
 
 func _physics_process(delta: float) -> void:

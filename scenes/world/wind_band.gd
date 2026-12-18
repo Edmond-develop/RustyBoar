@@ -15,7 +15,6 @@ extends Node3D
 
 var _local_t := 0.0
 var _snow: GPUParticles3D
-var _label: Label
 
 
 func _ready() -> void:
@@ -23,22 +22,6 @@ func _ready() -> void:
 	FX.set_box(_snow, Vector3(2.0, 3.0, 18.0))
 	_snow.top_level = true
 	add_child(_snow)
-
-	var hud := CanvasLayer.new()
-	add_child(hud)
-	_label = Label.new()
-	_label.add_theme_font_size_override("font_size", 34)
-	_label.add_theme_color_override("font_color", Color(1, 0.85, 0.4))
-	_label.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.9))
-	_label.add_theme_constant_override("outline_size", 10)
-	_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_label.set_anchors_preset(Control.PRESET_CENTER_TOP)
-	_label.offset_left = -300.0
-	_label.offset_right = 300.0
-	_label.offset_top = 120.0
-	_label.offset_bottom = 170.0
-	_label.visible = false
-	hud.add_child(_label)
 
 
 func _physics_process(delta: float) -> void:
@@ -58,8 +41,6 @@ func _physics_process(delta: float) -> void:
 		var p: Vector3 = me.global_position
 		inside = p.z < z_max and p.z > z_min and absf(p.x - center_x) < half_width
 
-	_label.visible = inside and (gusting or (warning and fmod(cycle, 0.3) < 0.2))
-	_label.text = ("ПОРЫВ ВЕТРА  →" if dir > 0.0 else "←  ПОРЫВ ВЕТРА") + (("\n" + hint) if hint != "" else "")
 	_snow.emitting = inside and gusting
 	if not inside:
 		return

@@ -143,6 +143,7 @@ margin = 0.35
 
 [node name="Camera3D" type="Camera3D" parent="CameraPivot/SpringArm3D"]
 fov = 70.0
+far = 1400.0
 
 [node name="CarryHUD" type="CanvasLayer" parent="."]
 
@@ -190,12 +191,6 @@ offset_bottom = -24.0
 grow_horizontal = 2
 grow_vertical = 0
 alignment = 2
-
-[node name="Prompt" type="Label" parent="CarryHUD/Panel"]
-layout_mode = 2
-theme_override_colors/font_outline_color = Color(0, 0, 0, 0.8)
-theme_override_constants/outline_size = 6
-horizontal_alignment = 1
 
 [node name="ParcelInfo" type="Label" parent="CarryHUD/Panel"]
 visible = false

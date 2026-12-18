@@ -17,6 +17,7 @@ func _ready() -> void:
 	_bind_keys("quiet", [KEY_CTRL, KEY_C])
 	_bind_keys("interact", [KEY_E])
 	_bind_keys("throw", [KEY_Q])
+	_bind_keys("reactor", [KEY_Y])
 	_bind_keys("shake_ice", [KEY_R])
 	_bind_keys("rip", [KEY_F])             # держать рядом с другом — оторвать ему руку/ногу
 	_bind_keys("view_toggle", [KEY_L])     # вид от первого / третьего лица
@@ -30,6 +31,7 @@ func _ready() -> void:
 	# ВРЕМЕННО, для проверки: следующая локация (Shift — предыдущая)
 	_bind_keys("teleport", [KEY_EQUAL])
 	# Инвентарь и предмет в руках
+	_bind_keys("depot", [KEY_J])
 	_bind_keys("inventory", [KEY_I])
 	_ensure_action("use_item")
 	var lmb_use := InputEventMouseButton.new()
@@ -40,6 +42,7 @@ func _ready() -> void:
 	rmb.button_index = MOUSE_BUTTON_RIGHT
 	InputMap.action_add_event("use_alt", rmb)
 	# ВРЕМЕННО: карта лабиринта, пока держишь Tab
+	_bind_keys("atlas", [KEY_M])
 	_bind_keys("map", [KEY_TAB])
 	# Хоккей: бросок шайбы (левая кнопка мыши / правый курок)
 	_ensure_action("shoot")

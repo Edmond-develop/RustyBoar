@@ -9,14 +9,11 @@ render_mode blend_mix, depth_draw_always, cull_back, diffuse_burley, specular_sc
 //  * crush 0..1 — глыба на дне: лёд мутнеет и трескается от давления.
 
 uniform sampler2D screen_tex : hint_screen_texture, filter_linear_mipmap, repeat_disable;
+uniform sampler2D relief : hint_normal, filter_linear_mipmap, repeat_enable;
 uniform float cracks : hint_range(0.0, 1.0) = 0.0;
 uniform float crush : hint_range(0.0, 1.0) = 0.0;
 uniform float inner_view : hint_range(0.0, 1.0) = 0.0;
 uniform float grow : hint_range(0.0, 1.0) = 1.0;
-uniform vec3 deep : source_color = vec3(0.22, 0.52, 0.70);
-uniform vec3 shallow : source_color = vec3(0.80, 0.94, 1.0);
-uniform float refract_amount = 0.05;
-
 varying vec3 lp;
 
 vec3 hash33(vec3 p) {
@@ -38,17 +35,6 @@ float noise3(vec3 x) {
 			mix(hash13(i + vec3(0, 1, 0)), hash13(i + vec3(1, 1, 0)), f.x), f.y),
 		mix(mix(hash13(i + vec3(0, 0, 1)), hash13(i + vec3(1, 0, 1)), f.x),
 			mix(hash13(i + vec3(0, 1, 1)), hash13(i + vec3(1, 1, 1)), f.x), f.y), f.z);
-}
-
-float fbm(vec3 p) {
-	float a = 0.5;
-	float s = 0.0;
-	for (int k = 0; k < 4; k++) {
-		s += noise3(p) * a;
-		p = p * 2.03 + vec3(1.7, 9.2, 3.1);
-		a *= 0.5;
-	}
-	return s;
 }
 
 // x — расстояние до ребра ячейки (трещина), y — до центра ячейки (пузырёк), z — id
@@ -83,60 +69,49 @@ void vertex() {
 }
 
 void fragment() {
-	vec3 n = normalize(NORMAL);
-	float ndv = clamp(dot(n, VIEW), 0.0, 1.0);
-	float fres = pow(1.0 - ndv, 3.0);
-	float thick = ndv;                       // в центре глыбы лёд толще
-
-	// иней и наледь: пятнами, у основания — сплошь
-	float rime_n = fbm(lp * 2.6);
-	float rime = smoothstep(0.46, 0.74, rime_n) * 0.9;
-	rime = max(rime, smoothstep(-0.25, -0.75, lp.y) * (0.55 + 0.45 * rime_n));
-	float fine = noise3(lp * 38.0);
-	rime *= 0.75 + 0.25 * fine;
-
-	// внутренние плоскости трещин (видны «в глубине» — смещаем по взгляду)
-	vec3 vdir = normalize((inverse(MODEL_MATRIX) * vec4((INV_VIEW_MATRIX * vec4(VIEW, 0.0)).xyz, 0.0)).xyz);
-	vec3 inner = lp - vdir * (0.22 * (1.0 - inner_view * 0.4));
-	vec3 c_big = cells(inner * 1.5);
-	float veil = (1.0 - smoothstep(0.0, 0.03, c_big.x)) * step(0.5, c_big.z) * 0.4;
-	veil *= smoothstep(0.42, 0.62, fbm(inner * 1.7 + 5.0));     // трещины-вуали — обрывками, не сеткой
-	// пузырьки воздуха — мелкие белые точки, гуще внизу
-	vec3 c_bub = cells(inner * 7.0 + 11.0);
-	float bub_mask = step(0.72 - smoothstep(0.3, -0.6, lp.y) * 0.2, c_bub.z);
-	float bubbles = (1.0 - smoothstep(0.035, 0.075, c_bub.y)) * bub_mask;
-	// трещины от ударов: «включаются» всё новые рёбра ячеек
-	vec3 c_hit = cells(lp * 2.8);
-	float active = step(c_hit.z, cracks * 1.1);
-	float hit = (1.0 - smoothstep(0.0, 0.025 + cracks * 0.04, c_hit.x)) * active * smoothstep(0.02, 0.15, cracks);
-	// давление на дне: сеть мелких трещин
-	vec3 c_cr = cells(lp * 6.0);
-	float crushl = (1.0 - smoothstep(0.0, 0.03, c_cr.x)) * step(c_cr.z, crush) * smoothstep(0.05, 0.3, crush);
-	float crackw = clamp(hit + crushl * 0.8 + veil, 0.0, 1.0);
-
-	// преломление: картинка позади сдвинута гранями
-	vec2 off = n.xy * refract_amount * (0.5 + thick) * mix(1.0, 0.95, inner_view);
-	vec3 bg = textureLod(screen_tex, clamp(SCREEN_UV - off, vec2(0.002), vec2(0.998)), mix(1.2, 0.12, inner_view)).rgb;
-	vec3 tint = mix(shallow, deep, clamp(thick * 0.85 + crush * 0.2, 0.0, 1.0));
-	vec3 inner_tint = mix(vec3(0.56, 0.86, 0.98), vec3(0.22, 0.62, 0.88), clamp(pow(1.0 - ndv, 1.25) + crush * 0.3, 0.0, 1.0));
-	vec3 through = bg * mix(tint * 1.25, inner_tint, inner_view);
-
-	// Наращивание кристалла снизу вверх (из-под ног к макушке в виде от 1-го лица)
-	float rise = mix(1.0, smoothstep(-1.15, -0.85, lp.y - (2.35 * grow - 1.1)), inner_view);
-	if (inner_view > 0.5 && rise < 0.02) {
-		discard;
+	vec3 n=normalize(NORMAL);
+	float cosine=clamp(dot(n,VIEW),0.,1.);
+	float rim=pow(1.-cosine,2.4);
+	float core=smoothstep(.22,.91,cosine);
+	// A fixed surface with a moving crystallisation front keeps the suit in place.
+	vec2 frost_uv=vec2(lp.x*.79+lp.z*.61,lp.y-.28*lp.z);
+	vec2 relief_xy=texture(relief,frost_uv*.59).rg*2.-1.;
+	float grain=noise3(lp*14.);
+	float drift=noise3(lp*3.2);
+	float front=mix(-1.36,1.93,grow)-lp.y+.30*(drift-.5)+.095*(grain-.5);
+	if(front<-.05) discard;
+	float band=1.-smoothstep(.0,.11,abs(front));
+	float basal=1.-smoothstep(-.95,-.47,lp.y);
+	float frost=clamp(.51*basal+smoothstep(.53,.83,drift)*(.24+.54*rim)+.13*grain*rim,0.,1.);
+	vec3 view_obj=transpose(mat3(MODEL_MATRIX))*mat3(INV_VIEW_MATRIX)*VIEW;
+	vec3 sub=lp-normalize(view_obj)*(.055+.09*drift);
+	vec3 veins=cells(sub*2.15+vec3(3.1,.4,1.1));
+	float width=max(.003,.58*fwidth(veins.x));
+	float hair=(1.-smoothstep(.002,.006+width,veins.x))*smoothstep(.49,.74,grain);
+	vec3 air=cells(sub*vec3(9.,6.5,9.)+23.);
+	float bubbles=(1.-smoothstep(.014,.059,air.y))*step(.59-.25*basal,air.z);
+	float fracture=0.;
+	if(cracks+crush>.001){
+		vec3 damage=cells(lp*3.22+drift*.25+vec3(relief_xy,grain-.5)*.064);
+		float opening=max(crush,cracks);
+		float active=smoothstep(damage.z*.86,damage.z*.86+.13,opening);
+		fracture=active*(1.-smoothstep(.002,.009+.039*opening,damage.x));
 	}
-	float prism_edge = pow(1.0 - ndv, 1.85) * inner_view;
-	float view_clear = mix(1.0, mix(0.20, 0.78, clamp(prism_edge + hit * 0.85, 0.0, 1.0)), inner_view);
-	float cover = clamp((rime * view_clear + crackw * mix(0.95, 0.92, inner_view) + bubbles * mix(0.85, 0.85, inner_view) + fres * 0.48 + prism_edge * 0.55) * rise, 0.0, 1.0);
-	vec3 white = mix(vec3(0.9, 0.96, 1.0), vec3(0.32, 0.72, 0.92), inner_view * 0.68);
-	ALBEDO = white * cover;
-	vec3 inner_glow = mix(vec3(0.03, 0.16, 0.28), vec3(0.36, 0.78, 0.98), clamp(prism_edge * 1.2 + crackw * 0.6, 0.0, 1.0)) * (inner_view * rise);
-	EMISSION = through * (1.0 - cover * mix(0.85, 0.44, inner_view)) + inner_glow + vec3(hit * 0.42);
-	ROUGHNESS = mix(0.03, 0.6, clamp(rime + crackw * 0.3, 0.0, 1.0));
-	SPECULAR = 0.95;
-	METALLIC = 0.0;
-	RIM = 0.4;
-	RIM_TINT = 0.6;
-	ALPHA = 1.0;
+	float glint=pow(max(0.,dot(reflect(-VIEW,n),normalize(vec3(-.54,.72,.44)))),23.);
+	float fleck=.48*hair+.74*fracture+.57*bubbles;
+	float edge=clamp(rim*.83+frost+band*.66+fleck+crush*.08,0.,1.);
+	// Preserve the faceplate and chest through the centre. Refract mostly at grazing angles.
+	vec2 wiggle=vec2(grain-.5,drift-.5);
+	vec2 offset=(n.xy+wiggle*.18+relief_xy*.19)*mix(.003,.022,1.-core)*mix(1.,.50,inner_view);
+	vec3 scene=textureLod(screen_tex,clamp(SCREEN_UV-offset,vec2(.002),vec2(.998)),.68*frost).rgb;
+	vec3 transmission=exp(-vec3(.38,.123,.052)*(.36+.83*(1.-core)+.44*crush));
+	vec3 scatter=mix(vec3(.13,.41,.58),vec3(.81,.95,1.),clamp(edge+.3*grain,0.,1.));
+	float veil=clamp(.06+.72*edge+.08*(1.-core)+.08*crush,0.,.86);
+	if(inner_view>.5) veil*=.36+.44*rim;
+	NORMAL=normalize(n+vec3(relief_xy,0.)*.132);
+	ALBEDO=scatter*veil*.48;
+	EMISSION=scene*transmission*(1.-veil)+scatter*(veil*.46+fleck*.31+band*.34)+vec3(.45,.71,.88)*glint*(1.-inner_view)*.54;
+	ROUGHNESS=mix(.115,.53,frost);
+	SPECULAR=.38+.21*rim;
+	ALPHA=smoothstep(-.05,.01,front)*mix(.65,.99,clamp(edge*1.7+.13,0.,1.));
 }

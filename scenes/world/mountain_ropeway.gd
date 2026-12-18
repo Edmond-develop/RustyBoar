@@ -821,7 +821,8 @@ func _block(size: Vector3, xf: Transform3D, mat: Material, solid: bool) -> void:
 		b.add_child(cs)
 		add_child(b)
 		b.global_transform = xf
-	_static(_bm(size), xf, mat)
+	if mat != null:
+		_static(_bm(size), xf, mat)
 
 
 func _beam(a: Vector3, b: Vector3, r: float, mat: Material, _shadow := true) -> void:
@@ -879,8 +880,6 @@ func _build_stations() -> void:
 		var wheel := _mesh(self, _cyl(1.7, 1.7, 0.28, 24), Transform3D.IDENTITY, _m_metal)
 		wheel.global_position = base + bk * 3.4 + Vector3.UP * 12.9
 		_wheels.append(wheel)
-		_label(self, "КАНАТНАЯ ДОРОГА\n%s" % ("Плато → Плечо" if st == 0 else "Плечо → Плато"),
-			base + bk * 4.9 + Vector3.UP * 15.6, 34, Color(1.0, 0.85, 0.5))
 		# будка пульта — сбоку от платформы, дверью к платформе
 		var bc := base + bk * 3.6 - _side * 5.75
 		var gb: float = mtn._gy(bc.x, bc.z)
@@ -894,15 +893,15 @@ func _build_booth(st: int, c: Vector3, b: Basis, ground: float) -> void:
 	_shadowed = true
 	var hh := maxf(c.y - ground + 1.5, 0.8)
 	_block(Vector3(3.6, hh, 3.4), xf * Transform3D(Basis.IDENTITY, Vector3(0, -hh * 0.5, 0)), _m_concrete, true)
-	var wall: Material = mtn.builder.mat("rw_wall")
-	# стены (дверной проём на +z — к платформе)
-	_block(Vector3(3.2, 2.6, 0.12), xf * Transform3D(Basis.IDENTITY, Vector3(0, 1.3, -1.5)), wall, true)
+	# Keep the console and 1.2 m opening in station coordinates.
+	var booth := preload("res://scenes/world/winter_kit.gd").put(self,"ControlRoom",Vector3.ZERO)
+	booth.global_transform=xf
+	_block(Vector3(3.2, 2.6, 0.12), xf * Transform3D(Basis.IDENTITY, Vector3(0, 1.3, -1.5)), null, true)
 	for sx in [-1.0, 1.0]:
-		_block(Vector3(0.12, 2.6, 3.0), xf * Transform3D(Basis.IDENTITY, Vector3(sx * 1.6, 1.3, 0)), wall, true)
-		_block(Vector3(1.0, 2.6, 0.12), xf * Transform3D(Basis.IDENTITY, Vector3(sx * 1.1, 1.3, 1.5)), wall, true)
-	_block(Vector3(1.2, 0.5, 0.12), xf * Transform3D(Basis.IDENTITY, Vector3(0, 2.35, 1.5)), wall, true)
-	_block(Vector3(3.6, 0.16, 3.4), xf * Transform3D(Basis.IDENTITY, Vector3(0, 2.68, 0)), _m_paint, true)
-	_block(Vector3(3.2, 0.04, 3.0), xf * Transform3D(Basis.IDENTITY, Vector3(0, 0.02, 0)), _m_dark, false)
+		_block(Vector3(0.12, 2.6, 3.0), xf * Transform3D(Basis.IDENTITY, Vector3(sx * 1.6, 1.3, 0)), null, true)
+		_block(Vector3(1.0, 2.6, 0.12), xf * Transform3D(Basis.IDENTITY, Vector3(sx * 1.1, 1.3, 1.5)), null, true)
+	_block(Vector3(1.2, 0.5, 0.12), xf * Transform3D(Basis.IDENTITY, Vector3(0, 2.35, 1.5)), null, true)
+	_block(Vector3(3.68, 0.32, 3.54), xf * Transform3D(Basis.IDENTITY, Vector3(0, 2.74, 0)), null, true)
 	var lamp := OmniLight3D.new()
 	lamp.light_color = Color(1.0, 0.88, 0.7)
 	lamp.light_energy = 1.1
@@ -913,7 +912,6 @@ func _build_booth(st: int, c: Vector3, b: Basis, ground: float) -> void:
 	add_child(lamp)
 	lamp.global_position = xf * Vector3(0, 2.3, -0.4)
 	_shadowed = false
-	_label(self, "ПУЛЬТ КАНАТКИ", xf * Vector3(0, 3.2, 1.55), 30, Color(0.7, 0.9, 1.0))
 	_booths.append([c, b])
 	_panels.append(_build_console(st, xf))
 
@@ -965,7 +963,6 @@ func _build_console(st: int, bx: Transform3D) -> Dictionary:
 		_pl(face, GEAR_NAMES[g], Vector2(LEV_X + 0.1, gv), 0.04, Color(1.0, 0.45, 0.35) if g < GEAR_N else (white if g == GEAR_N else Color(0.55, 1.0, 0.6)))
 		_mesh(face, _bm(Vector3(0.1, 0.006, 0.006)), Transform3D(Basis.IDENTITY, Vector3(LEV_X, gv, 0.012)), trim)
 	_pl(face, "ХОД", Vector2(LEV_X, 0.47), 0.044, amber)
-	_pl(face, "W / S", Vector2(LEV_X, -0.33), 0.034, grey)
 	var lever := Node3D.new()
 	face.add_child(lever)
 	lever.position = Vector3(LEV_X, _gear_v(GEAR_N), 0.0)
@@ -1012,7 +1009,7 @@ func _build_console(st: int, bx: Transform3D) -> Dictionary:
 	stop.position = Vector3(STOP_C.x, STOP_C.y, 0.0)
 	_lens(stop, 0.074, red)
 	P["stop"] = stop
-	_pl(face, "СТОП (пробел)", Vector2(STOP_C.x, -0.33), 0.032, white)
+	_pl(face, "СТОП", Vector2(STOP_C.x, -0.33), 0.032, white)
 	# --- монитор ---
 	_mesh(face, _bm(Vector3(MON_S.x + 0.06, MON_S.y + 0.06, 0.04)), Transform3D(Basis.IDENTITY, Vector3(MON_C.x, MON_C.y, 0.015)), _m_dark)
 	var scr := QuadMesh.new()
@@ -1030,12 +1027,12 @@ func _build_console(st: int, bx: Transform3D) -> Dictionary:
 	# --- под монитором: камера, развилка, вызов ---
 	var blu := _glow(Color(0.15, 0.45, 1.0), 0.6)
 	P["cam_b"] = _button_n(face, CAM_C, blu, 0.045)
-	_pl(face, "КАМЕРА (V)", Vector2(CAM_C.x, CAM_C.y - 0.075), 0.03, white)
+	_pl(face, "КАМЕРА", Vector2(CAM_C.x, CAM_C.y - 0.075), 0.03, white)
 	_build_fork(face, P, trim)
 	var grn := _glow(Color(0.1, 0.75, 0.25), 0.3)
 	P["call"] = _button_n(face, CALL_C, grn, 0.045)
 	P["keys"] = {"cam": P["cam_b"], "stop": P["stop"], "swl": P["fork_btns"][0], "swr": P["fork_btns"][1], "call": P["call"]}
-	_pl(face, "ВЫЗОВ (C)", Vector2(CALL_C.x, CALL_C.y - 0.075), 0.03, white)
+	_pl(face, "ВЫЗОВ", Vector2(CALL_C.x, CALL_C.y - 0.075), 0.03, white)
 	# --- лебёдка: Т-образная рукоять в прорези (вверх — кабина выше) и шкала подвеса ---
 	_pl(face, "ЛЕБЁДКА", Vector2(0.57, 0.47), 0.044, amber)
 	_mesh(face, _bm(Vector3(0.2, 0.055, 0.01)), Transform3D(Basis.IDENTITY, Vector3(HS_X, 0.37, 0.006)), _m_dark)
@@ -1069,7 +1066,6 @@ func _build_console(st: int, bx: Transform3D) -> Dictionary:
 		_mesh(hs, _cyl(0.021, 0.021, 0.003, 14), Transform3D(Basis(Vector3.BACK, PI * 0.5), Vector3(i * 0.01, 0, 0.075)), th)
 	_merge_children(hs, [])
 	P["hw"] = hs
-	_pl(face, "тяни вверх / вниз · R / F", Vector2(0.57, -0.24), 0.026, grey)
 	# --- поворот: штурвал ---
 	_pl(face, "ПОВОРОТ", Vector2(ST_C.x, 0.47), 0.044, amber)
 	_dial(face, YD_C, 0.075, "", [])
@@ -1082,7 +1078,6 @@ func _build_console(st: int, bx: Transform3D) -> Dictionary:
 	P["icon"] = icon
 	var stw := _wheel(face, ST_C, Color(0.14, 0.145, 0.16), 4)
 	P["steer"] = stw
-	_pl(face, "крути · A / D", Vector2(ST_C.x, -0.15), 0.03, grey)
 	# --- сигналы из кабины ---
 	var lamps2: Array = []
 	for k3 in 9:
@@ -1295,7 +1290,6 @@ func _build_pylons() -> void:
 		_beam(tb2, tb2 + Vector3(0.6, 9.0, 0.4), 0.12, _m_paint)
 		_beam(tb2 + Vector3(0.6, 9.0, 0.4), tb2 + Vector3(2.6, 7.5, -1.2), 0.1, _m_paint)
 		_block(Vector3(1.0, 0.9, 0.7), Transform3D(Basis(Vector3.UP, atan2(tg.x, tg.z)), end + Vector3.DOWN * 0.3), mtn.builder.mat("rw_stripe"), false)
-		_label(self, "ТУПИК\nтрос оборван", end + Vector3.DOWN * 3.0, 44, Color(1.0, 0.35, 0.25))
 
 
 ## Скала-столб из пропасти (шейдер выступов): вершина в top
@@ -1693,7 +1687,6 @@ func _build_obstacles() -> void:
 						var sp5: Vector3 = c + lat * sx5 * (GAP * 0.5 + rng.randf_range(3.5, 6.0)) + tg * rng.randf_range(-half + 2.0, half - 2.0)
 						sp5.y = c.y + rng.randf_range(8.0, 16.0)
 						_spire(sp5, rng.randf_range(2.0, 3.2), 40.0)
-				_label(self, "КАНЬОН\nтолько вдоль троса!", c - tg * (half + 1.0) + lat * (GAP * 0.5 + 0.2) + Vector3.UP * 2.0, 40, Color(1.0, 0.6, 0.2))
 			RGATE:
 				# скальные ворота поперёк каньона: окно на своей высоте (рыжие метки по краям — видно в камеру)
 				var th6 := s1 - s0
@@ -1908,9 +1901,6 @@ func _build_cabin() -> void:
 		_cbox(Vector3(0.14, 0.07, wln + 0.08), Vector3(wxx, WIN_Y.y, wzc), _m_dark, false)
 		for ez2 in [-1.0, 1.0]:
 			_cbox(Vector3(0.13, WIN_Y.y - WIN_Y.x, 0.07), Vector3(wxx, (WIN_Y.x + WIN_Y.y) * 0.5, wzc + ez2 * wln * 0.5), _m_dark, false)
-		var wl2 := _label(_cabin, "ОКНО ОТКРЫТО!\nНЕ ВЫСОВЫВАТЬСЯ", Vector3(sxw * (hw - 0.08), 0.28, wzc), 26, Color(1.0, 0.3, 0.2), 0.0035, false)
-		wl2.rotation.y = -sxw * PI * 0.5
-		wl2.double_sided = false
 	# шаг 115: глухие половины бортов — отдельные куски (целый / выбитый / заколоченный); рама вокруг
 	_slots.clear()
 	for k8 in 2:
@@ -1937,18 +1927,12 @@ func _build_cabin() -> void:
 	_rack_hammer = th1
 	hb.add_child(th1)
 	th1.transform = Transform3D(Basis(Vector3.RIGHT, -PI * 0.5) * Basis(Vector3.BACK, PI * 0.5) * Basis.from_scale(Vector3.ONE * 1.14), Vector3(0, -0.14, 0.068))
-	var hbl := _label(hb, "МОЛОТОК — E", Vector3(0, -0.324, 0.042), 24, Color(1.0, 0.95, 0.8), 0.0032, false)
-	hbl.double_sided = false
 	_mesh(hb, _cyl(0.04, 0.04, 0.1, 10), Transform3D(Basis.IDENTITY, Vector3(0, 0, -0.03)), chrome)
 	_merge_children(hb, [th1])
 	var wb := _part(_cabin, preload("res://assets/ropeway/coach/inverter.res"), WELD_BOX)
 	_rack_torch = _part(wb, preload("res://assets/ropeway/coach/torch.res"), Vector3(0.087, 0.408, -0.124))
 	_rack_torch.rotation.y = -PI * 0.5
 	_arc_meter = _mesh(wb, _bm(Vector3(0.17, 0.008, 0.007)), Transform3D(Basis.IDENTITY, Vector3(-0.109, 0.238, -0.225)), _glow(Color(0.35, 1.0, 0.77), 1.3), false)
-	var wbl := _label(wb, "СВАРКА   [E]", Vector3(0, 0.337, -0.216), 36, Color(1.0, 0.94, 0.8), 0.00155, false)
-	wbl.rotation.y = PI
-	var hl3 := _label(_cabin, "↑   ЛЮК   •   ПРЫЖОК", Vector3(0, 2.39, -1.324), 30, Color(1, 0.87, 0.43), 0.0018, false)
-	hl3.double_sided = false
 	_lid = Node3D.new()
 	_cabin.add_child(_lid)
 	_lid.position = Vector3(0, 2.67, HATCH.z)
@@ -2006,7 +1990,6 @@ func _build_cabin() -> void:
 		lm.name = "Btn%d" % k4
 		var lb2 := _label(sigp, "%d\n%s" % [k4 + 1, SIG_SHORT[k4]], Vector3(-0.68 + k4 * 0.17, -0.086, 0.037), 32, Color.WHITE, 0.00125, false)
 		lb2.name = "Lbl%d" % k4
-	_label(sigp, "СИГНАЛЫ ОПЕРАТОРУ — клавиши 1…9", Vector3(0, 0.27, 0.03), 22, Color(1.0, 0.85, 0.4), 0.0008, false)
 	# схема маршрута с огоньком кабины (под потолком у другого торца)
 	_build_map(Vector3(0.0, 1.98, -hl + 0.42))
 	# свет в салоне
@@ -4889,17 +4872,6 @@ func _make_ui() -> CanvasLayer:
 	cl.layer = 50
 	cl.visible = false
 	add_child(cl)
-	var lb := Label.new()
-	lb.text = "Перетаскивай рычаги и крути штурвал мышью. Колесо меняет положение регулятора.\nW/S ход · R/F выше/ниже · A/D поворот · X стрелка · V камера · пробел СТОП · C вызвать · 1–4 спецрежимы · E отойти"
-	lb.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	lb.add_theme_font_size_override("font_size", 16)
-	lb.add_theme_color_override("font_color", Color(0.95, 0.95, 0.9))
-	lb.add_theme_color_override("font_outline_color", Color(0, 0, 0))
-	lb.add_theme_constant_override("outline_size", 6)
-	lb.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
-	lb.offset_top = -52.0
-	lb.offset_bottom = -6.0
-	cl.add_child(lb)
 	return cl
 
 
@@ -5261,7 +5233,6 @@ func _build_map(pos: Vector3) -> void:
 		_label(mp, "%d" % (j + 1), c3 + Vector3(0.03, 0.03, 0.004), 20, Color(1.0, 0.85, 0.3), 0.0008, false)
 	var cm := _map_pt(_al(cable_pt(0, track_len(0) * MON_LOSE)))
 	_label(mp, "x", cm + Vector3(0, 0, 0.004), 22, Color(1.0, 0.4, 0.3), 0.0008, false)
-	_label(mp, "СХЕМА: зелёное — путь, красное — тупики, рыжее — опасно, x — дальше камера не ловит", Vector3(0, 0.335, 0.004), 15, Color(0.85, 0.9, 0.85), 0.0007, false)
 	var ds := SphereMesh.new()
 	ds.radius = 0.016
 	ds.height = 0.032
@@ -5472,40 +5443,17 @@ func _build_mill(i: int, c: Vector3, tg: Vector3, lat: Vector3) -> void:
 	_spire(hub + back + Vector3.DOWN * 2.6, 3.0, 230.0)
 	var wood := _cmat(Color(0.45, 0.3, 0.17), 0.8)
 	var wood2 := _cmat(Color(0.3, 0.19, 0.1), 0.85)
-	var roofm := _cmat(Color(0.5, 0.16, 0.1), 0.7)
 	var iron := _cmat(Color(0.16, 0.16, 0.17), 0.45, 0.7)
-	var glow := _glow(Color(1.0, 0.75, 0.35), 1.6)
 	var house := Node3D.new()
 	add_child(house)
 	house.global_transform = Transform3D(yb, hub + back + Vector3.UP * 0.4)
 	# шаг 114: каменный цоколь, сруб из досок с угловыми стойками, окна с огоньком, крыша с коньком и свесами
 	_mesh(house, _cyl(2.9, 3.3, 2.2, 14), Transform3D(Basis.IDENTITY, Vector3(0, -2.9, 0)), _m_crag)
-	_mesh(house, _bm(Vector3(4.2, 3.6, 4.6)), Transform3D.IDENTITY, wood)
-	for ky in 8:
-		var yy := -1.6 + ky * 0.45
-		_mesh(house, _bm(Vector3(4.26, 0.05, 4.66)), Transform3D(Basis.IDENTITY, Vector3(0, yy, 0)), wood2)
-	for cx in [-1.0, 1.0]:
-		for cz in [-1.0, 1.0]:
-			_mesh(house, _bm(Vector3(0.28, 3.7, 0.28)), Transform3D(Basis.IDENTITY, Vector3(cx * 2.1, 0, cz * 2.3)), wood2)
-	for wz in [-1.0, 1.0]:
-		for wx in [-1.0, 1.0]:
-			_mesh(house, _bm(Vector3(0.06, 0.8, 0.7)), Transform3D(Basis.IDENTITY, Vector3(wx * 2.13, 0.5, wz * 1.1)), glow)
-			_mesh(house, _bm(Vector3(0.1, 0.95, 0.12)), Transform3D(Basis.IDENTITY, Vector3(wx * 2.15, 0.5, wz * 1.1)), wood2)
-			_mesh(house, _bm(Vector3(0.1, 0.1, 0.85)), Transform3D(Basis.IDENTITY, Vector3(wx * 2.15, 0.5, wz * 1.1)), wood2)
-	_mesh(house, _bm(Vector3(1.0, 1.9, 0.08)), Transform3D(Basis.IDENTITY, Vector3(0, -0.85, 2.33)), wood2)
-	_mesh(house, _bm(Vector3(5.2, 0.3, 5.6)), Transform3D(Basis(Vector3.BACK, 0.38), Vector3(-1.15, 2.35, 0)), roofm)
-	_mesh(house, _bm(Vector3(5.2, 0.3, 5.6)), Transform3D(Basis(Vector3.BACK, -0.38), Vector3(1.15, 2.35, 0)), roofm)
-	_mesh(house, _bm(Vector3(0.3, 0.3, 5.8)), Transform3D(Basis.IDENTITY, Vector3(0, 3.27, 0)), wood2)
-	for gz in [-1.0, 1.0]:
-		var gab := PrismMesh.new()
-		gab.size = Vector3(4.2, 1.5, 0.1)
-		_mesh(house, gab, Transform3D(Basis.IDENTITY, Vector3(0, 2.55, gz * 2.28)), wood)
-	_mesh(house, _bm(Vector3(0.5, 1.2, 0.5)), Transform3D(Basis.IDENTITY, Vector3(1.2, 3.1, 1.4)), _m_crag)
 	_mesh(house, _cyl(0.35, 0.35, 3.6, 12), Transform3D(Basis(Vector3.RIGHT, PI * 0.5), Vector3(0, -0.4, -2.6)), _m_metal)
 	_mesh(house, _cyl(0.5, 0.5, 0.25, 14), Transform3D(Basis(Vector3.RIGHT, PI * 0.5), Vector3(0, -0.4, -2.35)), iron)
-	var hl := _label(house, "ВЕТРЯК\nне зевай!", Vector3(0, 1.3, -2.36), 40, Color(1.0, 0.85, 0.4), 0.006, false)
-	hl.rotation.y = PI
 	_merge_children(house, [])
+	# Keep the vertex-colour mesh separate from the rotor and shaft batch.
+	preload("res://scenes/world/winter_kit.gd").put(house,"Mill",Vector3.DOWN*1.8)
 	# ротор: колпак с железным обручем, лопасти — лонжерон, раскосы, решётка и парус (к концу шире), конец красный
 	var rotor := Node3D.new()
 	add_child(rotor)

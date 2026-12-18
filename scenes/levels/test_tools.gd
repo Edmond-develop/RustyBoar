@@ -5,26 +5,22 @@ extends Node
 ##  * «+» (цифровая клавиатура) — позвать бота, «−» — отпустить (только хост);
 ##  * 1–9 — команды выбранному боту (см. courier_brain.gd);
 ##  * G — переселиться в бота и управлять им (ещё раз — в следующего, потом обратно в себя);
-##  * тестовая площадка у места крушения: лёгкая, обычная и тяжёлая посылки
-##    и ящик «вдвоём» — чтобы сразу проверить, как их держат.
 
 const PLAYER := preload("res://scenes/player/player.tscn")
 const BRAIN := preload("res://scenes/bots/courier_brain.gd")
-const PARCEL := preload("res://scenes/props/parcel.tscn")
-const HEAVY := preload("res://scenes/props/heavy_parcel.tscn")
 const MAX_COURIERS := 3
-const YARD := Vector3(8.0, 0.0, 1070.0 + IceRiver.SOUTH_SHIFT)    ## тестовая площадка (x, -, z)
 
 ## [название, x, z]
+const MAZE_ENTRY := 6
 const LOCATIONS := [
 	["Место крушения", 8.0, 1084.0 + IceRiver.SOUTH_SHIFT],
-	["Тестовая площадка: грузы", 8.0, 1075.0 + IceRiver.SOUTH_SHIFT],
+	["Грузовая площадка", 8.0, 1075.0 + IceRiver.SOUTH_SHIFT],
 	["Борея — лагерь", 0.0, 935.0 + IceRiver.SOUTH_SHIFT],
 	["Каток", -75.0, 858.0 + IceRiver.SOUTH_SHIFT],
 	["Большая горка", 158.0, 892.0 + IceRiver.SOUTH_SHIFT],
 	["Ледяное озеро", 0.0, 905.0 + IceRiver.SOUTH_SHIFT],
-	["Ледяной лабиринт — вход", 0.0, 768.0 + IceRiver.SOUTH_SHIFT],
-	["Ледяной вал — луч маяка", 10.0, 550.0 + IceRiver.SOUTH_SHIFT],
+	["Ледяной лабиринт — вход", 0.0, 774.0 + IceRiver.SOUTH_SHIFT],
+	["Ледяной вал — луч маяка", 38.0, 555.0 + IceRiver.SOUTH_SHIFT],
 	["Ледяное поле — юг", 0.0, 512.0 + IceRiver.SOUTH_SHIFT],
 	["Ледяное поле — завал (три пути)", 0.0, 1215.0],
 	["Завал — центр-левый (ловушка стен)", -52.0, 1140.0],
@@ -78,7 +74,6 @@ var selected := 1                ## номер выбранного бота (д
 var panel: CanvasLayer
 var _home: Node3D = null         ## свой дрон (куда возвращаемся из бота)
 var _loc := 0
-var _help: Label
 ## Шаг 69: боты собираются заранее (в начале уровня, по одному за кадр) и лежат вне сцены —
 ## «+» только ставит готового бота на место, без подвисания. Отпустили — на его место собирается новый (через 1.5 с).
 var _pool := {}                  ## номер → готовый дрон (вне дерева сцены)
@@ -164,91 +159,10 @@ func _exit_tree() -> void:
 
 
 func _ready() -> void:
-	_build_yard.call_deferred()
-	_help = Label.new()
-	_help.name = "HelpText"
-	_help.add_theme_font_size_override("font_size", 15)
-	_help.add_theme_color_override("font_color", Color(0.85, 0.95, 1.0))
-	_help.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.8))
-	_help.add_theme_constant_override("outline_size", 5)
-	_help.position = Vector2(16, 150)
-	var layer := CanvasLayer.new()
-	layer.layer = 5
-	add_child(layer)
-	layer.add_child(_help)
-	var controls := level.get_node_or_null("LevelHUD/Controls") as Label
-	if controls:
-		controls.visibility_changed.connect(func(): _help.visible = controls.visible)
 	panel = CanvasLayer.new()
 	panel.set_script(BOT_PANEL)
 	panel.set("tools", self)
 	add_child(panel)
-	_update_help()
-
-
-# ---------------------------------------------------------------------------
-#  Тестовая площадка с грузами (одинаково у всех игроков)
-# ---------------------------------------------------------------------------
-func _build_yard() -> void:
-	var root := get_tree().current_scene
-	if root == null:
-		return
-	var terrain := get_tree().get_first_node_in_group("terrain")
-	var yard := Node3D.new()
-	yard.name = "TestYard"
-	root.add_child(yard)
-	var items := [
-		["TestLight", "Лёгкая посылка", 0.34, 1, 1, 120, Vector3(-4.5, 0, 0)],
-		["TestNormal", "Посылка", 0.6, 2, 1, 250, Vector3(-1.5, 0, 0)],
-		["TestHeavy", "Тяжёлый ящик", 0.8, 3, 1, 400, Vector3(1.8, 0, 0)],
-	]
-	for it in items:
-		var p: Parcel = PARCEL.instantiate()
-		p.name = it[0]
-		p.display_name = it[1]
-		p.weight = it[3]
-		p.required_carriers = it[4]
-		p.base_price = it[5]
-		_resize(p, it[2])
-		var pos: Vector3 = YARD + it[6]
-		pos.y = (terrain.height_at(pos.x, pos.z) if terrain else 0.0) + it[2] * 0.5 + 0.3
-		p.position = pos
-		p.mass = 3.0 + it[2] * 20.0
-		yard.add_child(p)
-	var h: Parcel = HEAVY.instantiate()
-	h.name = "TestDuo"
-	var hp := YARD + Vector3(6.0, 0, 0.5)
-	hp.y = (terrain.height_at(hp.x, hp.z) if terrain else 0.0) + 0.7
-	h.position = hp
-	h.rotation.y = 0.3
-	yard.add_child(h)
-	# табличка
-	var sign := Label3D.new()
-	sign.text = "ТЕСТОВАЯ ПЛОЩАДКА\nлёгкая · обычная · тяжёлая · вдвоём"
-	sign.font_size = 48
-	sign.pixel_size = 0.004
-	sign.outline_size = 12
-	sign.modulate = Color(1.0, 0.85, 0.5)
-	sign.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-	var sp := YARD + Vector3(0.5, 0, -2.5)
-	sp.y = (terrain.height_at(sp.x, sp.z) if terrain else 0.0) + 3.2
-	sign.position = sp
-	yard.add_child(sign)
-
-
-## Сделать посылку другого размера (свои копии формы и сеток)
-func _resize(p: Parcel, size: float) -> void:
-	var k := size / 0.6
-	for c in p.get_children():
-		if c is CollisionShape3D:
-			var b := BoxShape3D.new()
-			b.size = Vector3.ONE * size
-			(c as CollisionShape3D).shape = b
-		elif c is MeshInstance3D and (c as MeshInstance3D).mesh is BoxMesh:
-			var m: BoxMesh = ((c as MeshInstance3D).mesh as BoxMesh).duplicate()
-			m.size = m.size * k
-			(c as MeshInstance3D).mesh = m
-	p.label_height = p.label_height * k
 
 
 # ---------------------------------------------------------------------------
@@ -327,7 +241,7 @@ func _teleport(me: Node3D, i: int) -> void:
 	if _home and _home != me:
 		_home.teleport_to(_ground(pos + Vector3(-3.0, 0, 2.0)))
 	if level and level.has_method("show_banner"):
-		level.show_banner("%d/%d · %s" % [i + 1, LOCATIONS.size(), l[0]], "«=» — дальше,  Shift + «=» — назад")
+		level.show_banner("%d/%d    %s" % [i + 1, LOCATIONS.size(), l[0]], "«=» — дальше,  Shift + «=» — назад")
 
 
 ## Точка на земле (луч сверху), не в полынье
@@ -439,7 +353,6 @@ func add_courier() -> void:
 	if _couriers().size() == 1:
 		selected = idx
 	level.show_banner("Бот-курьер %d прибыл" % idx, "B — панель ботов: команды и управление.  G — переселиться в бота")
-	_update_help()
 	if panel:
 		panel.call("refresh")
 
@@ -466,7 +379,6 @@ func remove_courier() -> void:
 	var rest := _couriers()
 	if not rest.is_empty():
 		selected = int(rest[0].get_node("Brain").index)
-	_update_help()
 	if panel:
 		panel.call("refresh")
 
@@ -538,15 +450,3 @@ func _switch_to(target: Node3D) -> void:
 		level.show_banner("Ты — %s" % target.get("player_name"), "Управляешь ботом.  G — дальше / вернуться в себя")
 	else:
 		level.show_banner("Ты снова в своём скафандре", "G — переселиться в бота")
-	_update_help()
-
-
-func _update_help() -> void:
-	if _help == null:
-		return
-	var t := "«=» — следующая локация (Shift — назад)   I — инвентарь   F2 — графика"
-	if multiplayer.is_server():
-		t += "\nB — панель ботов   «+»/«−» — позвать/отпустить   G — переселиться в бота"
-		if not _couriers().is_empty():
-			t += "\n1 за мной · 2 стой · 3 ко мне · 4 туда · 5 нести · 6 в полынью · 7 кинь меня · 8 без сил · 9 замёрзни"
-	_help.text = t

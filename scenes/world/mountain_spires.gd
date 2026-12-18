@@ -1,6 +1,6 @@
 extends Node3D
-## Шаг 77: «Пропасть с выступами» (u 0.18, 60 м) — вместо весов-замка.
-## Тропа обрывается в пропасть (70 м, туман). В ней — 12 каменных столбов-выступов: широкие, узкие, острые
+## Пропасть с выступами, 200 м вдоль тропы.
+## Тропа обрывается в пропасть (70 м, туман). В ней — каменные выступы: широкие, узкие, острые
 ## (на остриё не встать — только висеть), обледенелые (ледоруб может соскользнуть); одни ниже, другие выше,
 ## расстояния разные — куда-то допрыгнешь, куда-то нет.
 ## У начала — стойка с ледорубами (по 2 на игрока). Взял (E) — в руках два ледоруба:
@@ -80,7 +80,6 @@ var _gfx := 2
 var piles: Array = []              ## шаг 85: брошенные ледорубы (пары) — где лежат
 var _pile_nodes: Array = []
 var _lod := 0                      ## шаг 82: 0 — близко (подробно), 1 — вдали (просто)
-var _hull_acc: Array = []          ## шаг 81: оболочки для коллизии, пока строю столб
 var _bv := {}                      ## шаг 80: скорость тела на ледорубах (пружина)
 var _cp_set := {}                  ## шаг 80: кому уже поставил точку возрождения у пропасти
 var _leap := {}                    ## мой дрон → [сколько ещё, скорость по горизонтали] — оттолкнулся от скалы
@@ -133,8 +132,6 @@ func build() -> void:
 		add_child(ax)
 		_rack_axes.append(ax)
 	_place_rack_axes()
-	mtn.sign_at(_rack_a + M.outward(_u0) * 2.2 - M.tangent(_u0) * 0.8, "ПРОПАСТЬ — 200 м по выступам\nВозьми ледорубы (E у стойки).\nЛКМ — левый, ПКМ — правый.\nНе допрыгнул — бей ледорубом в скалу!\nДЕРЖИ кнопку — ледоруб держит.\nОтпустил обе — падаешь!\nВверх: держи одну, бей другой и держи,\nпотом отпусти первую. A/D — вбок, Пробел — прыжок", Color(1.0, 0.85, 0.5))
-	mtn.sign_at(_rack_b + M.outward(_u1) * 2.2 + M.tangent(_u1) * 0.8, "Ледорубы оставь здесь (E)", Color(1.0, 0.85, 0.5))
 	_build_cable(b)
 	_build_icefalls()
 	add_to_group("gfx_listeners")
@@ -166,34 +163,15 @@ func _build_spire(b: Node3D, sf: Dictionary) -> void:
 	body.set_meta("surf_i", surfs.find(sf))
 	var cs := CollisionShape3D.new()
 	var cyl := CylinderShape3D.new()
-	cyl.radius = r
-	cyl.height = 62.0 if not sf["sharp"] else 61.0
-	cs.shape = cyl
-	cs.position = Vector3(0, -cyl.height * 0.5 - (0.0 if not sf["sharp"] else 1.0), 0)
+	# Нижняя опора заканчивается под рабочей частью скалы. У вершины
+	# контакт для ботинка, капсулы и клюва определяется самой породой.
+	cyl.radius=r*.84
+	cyl.height=57.
+	cs.shape=cyl
+	cs.position=Vector3.DOWN*33.5
 	body.add_child(cs)
-	if sf["sharp"]:
-		# остриё — конус: на нём не устоять
-		var cv := ConvexPolygonShape3D.new()
-		var pts := PackedVector3Array()
-		for k in 8:
-			var a := TAU * k / 8.0
-			pts.append(Vector3(cos(a) * r, -1.0, sin(a) * r))
-		pts.append(Vector3(0, 0.35, 0))
-		cv.points = pts
-		var cs2 := CollisionShape3D.new()
-		cs2.shape = cv
-		body.add_child(cs2)
-	var ty: String = sf["type"]
-	if ty == "ledge":
-		# полка сбоку (на неё можно спрыгнуть, оттуда — залезть наверх)
-		var sd := Vector3(cos(float(c.x) * 0.3), 0, sin(float(c.x) * 0.3)).normalized()
-		var lb := CollisionShape3D.new()
-		var lbs := BoxShape3D.new()
-		lbs.size = Vector3(1.4, 0.5, 1.4)
-		lb.shape = lbs
-		lb.position = sd * (r + 0.45) + Vector3.DOWN * 1.65
-		body.add_child(lb)
-		sf["shelf"] = sd
+	if sf["type"]=="ledge":
+		sf["shelf"]=Vector3(cos(c.x*.3),0,sin(c.x*.3))
 	sf["body"] = body
 	_spire_look(b, sf)
 	sf.erase("body")
@@ -377,7 +355,6 @@ func _spire_look(_b: Node3D, sf: Dictionary) -> void:
 	rng.seed = int(absf(c.x) * 13.0 + absf(c.z) * 7.0) + 11
 	var depth := float(sf["top"]) - (lerpf(_h0, _h1, 0.5) - M.SP_DEPTH - 6.0)
 	var mesh := ArrayMesh.new()
-	_hull_acc.clear()
 	_bands = []
 	if ty.begins_with("ice"):
 		if not _rime:
@@ -401,8 +378,7 @@ func _spire_look(_b: Node3D, sf: Dictionary) -> void:
 			var st := SurfaceTool.new()
 			st.begin(Mesh.PRIMITIVE_TRIANGLES)
 			st.set_color(Color.WHITE)
-			var horns: Array = []
-			_crag(st, r, depth, ty, rng, Vector2(c.x, c.z), horns, sf)
+			_crag(st, r, depth, ty, rng, Vector2(c.x, c.z), sf)
 			st.generate_normals()
 			st.index()
 			var mm := ArrayMesh.new() if lod == 1 else mesh
@@ -422,16 +398,26 @@ func _spire_look(_b: Node3D, sf: Dictionary) -> void:
 				_far_mi.append(mf)
 		_lod = 0
 	sf["bands"] = _bands
-	# шаг 81: всё, что видно у верха (блоки, зубья, рога, кристаллы), — твёрдое: в текстуру не провалиться
-	var body: StaticBody3D = sf.get("body")
+	# Не строим выпуклую оболочку вокруг впадин между отрогами.
+	var body:StaticBody3D=sf.get("body")
 	if body:
-		for pts: PackedVector3Array in _hull_acc:
-			var cv := ConvexPolygonShape3D.new()
-			cv.points = pts
-			var cs := CollisionShape3D.new()
-			cs.shape = cv
-			body.add_child(cs)
-	_hull_acc.clear()
+		var triangles:=mesh.get_faces()
+		var contact:=PackedVector3Array()
+		for j in range(0,triangles.size(),3):
+			var a:=triangles[j]
+			var b:=triangles[j+1]
+			var d:=triangles[j+2]
+			if maxf(a.y,maxf(b.y,d.y)) < -6.: continue
+			if (a-b).cross(d-b).length_squared()<.0000001: continue
+			contact.append(a)
+			contact.append(b)
+			contact.append(d)
+		var skin:=ConcavePolygonShape3D.new()
+		skin.backface_collision=true
+		skin.set_faces(contact)
+		var cs:=CollisionShape3D.new()
+		cs.shape=skin
+		body.add_child(cs)
 	var mi := MeshInstance3D.new()
 	mi.mesh = mesh
 	# шаг 82: тени и подробная модель — только вблизи (иначе на всю пропасть — тормоза)
@@ -569,7 +555,7 @@ func _tri(st: SurfaceTool, a: Vector3, b: Vector3, c: Vector3) -> void:
 ## Шаг 80: скала-зуб. Главный столб (на нём стоять и висеть) + вокруг 2–5 «зубьев»-контрфорсов разной высоты
 ## (острые, наклонные, с расщелинами между ними); у башен и острий иногда «рог» выше верха (твёрдый).
 ## Грани плоские (резкие), стыки блоков — трещины, козырьки и полочки (на них снег)
-func _crag(st: SurfaceTool, r: float, depth: float, ty: String, rng: RandomNumberGenerator, wo: Vector2, horns: Array, sf: Dictionary) -> void:
+func _crag(st: SurfaceTool, r: float, depth: float, ty: String, rng: RandomNumberGenerator, wo: Vector2, sf: Dictionary) -> void:
 	var lean := Vector2.from_angle(rng.randf() * TAU) * rng.randf_range(0.01, 0.035)
 	var el := rng.randf_range(1.0, 1.18)
 	if ty == "slab":
@@ -589,21 +575,19 @@ func _crag(st: SurfaceTool, r: float, depth: float, ty: String, rng: RandomNumbe
 		if ty == "mesa" or ty == "slab" or String(sf.get("type", "")) == "ledge":
 			btop = -rng.randf_range(2.2, 10.0)
 		var bdep := minf(depth, btop + 28.0 + rng.randf_range(0.0, 10.0))
-		var pts := _pillar(st, bc, btop, br, bdep, "fang", rng, wo + bc * 7.0, lean * rng.randf_range(0.5, 1.6) + Vector2.from_angle(a) * 0.015, rng.randf_range(1.0, 1.3), rng.randf() * TAU, false)
-		if horn:
-			horns.append(pts)
+		_pillar(st, bc, btop, br, bdep, "fang", rng, wo + bc * 7.0, lean * rng.randf_range(0.5, 1.6) + Vector2.from_angle(a) * 0.015, rng.randf_range(1.0, 1.3), rng.randf() * TAU, false)
 	if ty == "ledge":
 		var sd: Vector3 = sf.get("shelf", Vector3.RIGHT)
 		_pillar(st, Vector2(sd.x, sd.z) * (r + 0.35), -1.38, 0.82, 3.6, "corbel", rng, wo + Vector2(5, 5), Vector2.ZERO, 1.1, rng.randf() * TAU, true)
 
 
 ## Один столб: блоки с гранёным сечением (у каждого своё), стыки — трещина + козырёк/полочка; верх — плоский
-## (с зубчиками по краю) или остриё (смещено вбок). Возвращает точки верхних 3 м (для коллизии рога)
-func _pillar(st: SurfaceTool, cxz: Vector2, top: float, r: float, depth: float, ty: String, rng: RandomNumberGenerator, wo: Vector2, lean: Vector2, el: float, ea: float, flat_top: bool) -> PackedVector3Array:
+## (с зубчиками по краю) или остриё (смещено вбок).
+func _pillar(st: SurfaceTool, cxz: Vector2, top: float, r: float, depth: float, ty: String, rng: RandomNumberGenerator, wo: Vector2, lean: Vector2, el: float, ea: float, flat_top: bool) -> void:
 	var pr := RandomNumberGenerator.new()
 	pr.seed = rng.randi()
 	# шаг 82: меньше треугольников; вдали — простая модель (_lod 1)
-	var N := (10 if r < 0.9 else (14 if r < 1.6 else 17)) if _lod == 0 else (5 if r < 0.9 else 7)
+	var N := (11 if r < 0.9 else (18 if r < 1.6 else 23)) if _lod == 0 else (5 if r < 0.9 else 7)
 	var sharp := ty == "fang" or ty == "needle"
 	var cracks: Array = []
 	for k in pr.randi_range(1, 3):
@@ -617,11 +601,12 @@ func _pillar(st: SurfaceTool, cxz: Vector2, top: float, r: float, depth: float, 
 	var taper := 1.55 if flat_top else r * pr.randf_range(1.8, 3.2)
 	var band := 0
 	var twist := pr.randf() * TAU
+	var fault:=Vector2.from_angle(ea+1.23)
+	var dip:=pr.randf_range(.15,.38)
+	var crease:=pr.randf_range(.12,.27)
 	var prev := PackedVector3Array()
 	var cap_ring := PackedVector3Array()
-	var hp := PackedVector3Array()
 	var near := 14.0 if ty != "corbel" else 99.0
-	var hacc := PackedVector3Array()
 	st.set_smooth_group(-1)
 	while y > top - depth + 0.01:
 		var d0 := top - y
@@ -635,10 +620,10 @@ func _pillar(st: SurfaceTool, cxz: Vector2, top: float, r: float, depth: float, 
 		if ty == "corbel":
 			bh = depth
 		var y1 := maxf(y - bh, top - depth)
-		var poly := _poly(rng, el, ea + pr.randf_range(-0.2, 0.2))
+		var poly := _poly(pr, el, ea + pr.randf_range(-0.2, 0.2))
 		twist += pr.randf_range(-0.35, 0.35)
 		var jk := pr.randf()
-		var k_top := pr.randf_range(1.04, 1.09) if jk < 0.3 else (pr.randf_range(0.9, 0.95) if jk < 0.5 else pr.randf_range(0.98, 1.02))
+		var k_top:=lerpf(.94,1.055,jk)
 		var k_bot := pr.randf_range(0.94, 1.03)
 		var step := (1.25 if d0 < near else 7.0) if _lod == 0 else 99.0
 		if sharp and band == 0:
@@ -653,7 +638,7 @@ func _pillar(st: SurfaceTool, cxz: Vector2, top: float, r: float, depth: float, 
 			var bk := lerpf(k_top, k_bot, f)
 			# трещина у стыка блоков (узкая полоска потоньше)
 			if i == nr and y1 > top - depth + 0.5:
-				bk *= 0.9
+				bk *= .958
 			var ctr := cxz + lean * maxf(dd, 0.0)
 			var tt := clampf((y_tip - yy) / taper, 0.0, 1.0)
 			var pk := pow(tt, 0.7) * (1.0 + 0.6 * clampf(dd / maxf(depth, 1.0), 0.0, 1.0)) if sharp else _prof(ty, dd, depth)
@@ -670,7 +655,18 @@ func _pillar(st: SurfaceTool, cxz: Vector2, top: float, r: float, depth: float, 
 				for cr in cracks:
 					if dd > float(cr[3]):
 						rr *= 1.0 - float(cr[2]) * exp(-pow(angle_difference(th, float(cr[0])) / float(cr[1]), 2.0))
-				var yv := yy
+				# Протяжённые косые швы пересекают несколько слоёв.
+				var dir:=Vector2(cos(th),sin(th))
+				var exposed:=smoothstep(.0,.95,dd)
+				var shear:=dir.dot(fault)+.24*sin(dd*.87+ea)
+				var flute:=1.-smoothstep(.03,.34,absf(shear+.31*sin(th*3.+ea)))
+				var cleft:=smoothstep(.64,.98,cos(3.*th+ea+.28*sin(.81*dd)))
+				rr*=1.-crease*flute*(.45+.55*exposed)-.11*cleft
+				if flat_top and not sharp and dd<1.6:
+					rr=maxf(rr,r*(.83+.044*cos(3.*th+ea)))
+				var yv:=yy+exposed*(dip*minf(r,2.)*shear+.108*sin(th*3.+ea+dd*.41))
+				if band==0 and i==0 and not sharp:
+					yv+=.08*sin(th*3.+ea)-.083*flute
 				if band == 0 and i == 0 and tilt != Vector2.ZERO:
 					yv += (cos(th) * tilt.x + sin(th) * tilt.y) * rr
 				# сколы: каждая вершина чуть своя (грани — неровные, как у колотого камня)
@@ -680,26 +676,13 @@ func _pillar(st: SurfaceTool, cxz: Vector2, top: float, r: float, depth: float, 
 					rr = Vector2(ring[0].x - ctr.x, ring[0].z - ctr.y).length()
 				var v := Vector3(ctr.x + cos(th) * rr, yv, ctr.y + sin(th) * rr)
 				ring.append(v)
-				if yy > top - 3.0 and j % 2 == 0:
-					hp.append(v)
 			rings.append(ring)
-		# шаг 81: коллизия блока (оболочка верхнего и нижнего кольца) — для всего, что выше 16 м от верха
-		# шаг 84: одна оболочка на столб — верхние ~6 м (меньше форм — физика и камера легче)
-		if _lod == 0 and y_tip - y < 6.0:
-			var ra0: PackedVector3Array = rings[0]
-			var rb0: PackedVector3Array = rings[mini(nr, maxi(1, ceili((6.0 - (y_tip - y)) / maxf(step, 0.01))))]
-			for jh in range(0, N, 2):
-				var v0: Vector3 = ra0[jh]
-				if flat_top and band == 0 and not sharp:
-					v0.y = minf(v0.y, top + 0.05)
-				hacc.append(v0)
-				hacc.append(rb0[jh])
 		# зубчики по краю плоского верха
 		if band == 0 and not sharp and flat_top:
 			var r0: PackedVector3Array = rings[0]
 			for q in pr.randi_range(2, 4):
 				var jj := pr.randi_range(0, N - 1)
-				var up := pr.randf_range(0.12, 0.35)
+				var up := pr.randf_range(.055,.175)
 				r0[jj] = r0[jj] + Vector3.UP * up
 				if jj == 0:
 					r0[N] = r0[0]
@@ -720,16 +703,14 @@ func _pillar(st: SurfaceTool, cxz: Vector2, top: float, r: float, depth: float, 
 		prev = rings[nr]
 		y = y1
 		band += 1
-	if hacc.size() >= 4:
-		_hull_acc.append(hacc)
 	# шапка: плоская, чуть неровная (снег ляжет сам)
 	if not sharp and not cap_ring.is_empty():
-		var cc := Vector3(cxz.x, top + 0.04, cxz.y)
+		var cc := Vector3(cxz.x + .086*r*cos(ea), top + .084, cxz.y + .086*r*sin(ea))
 		var inner := PackedVector3Array()
 		for j4 in N + 1:
 			var v4: Vector3 = cap_ring[j4]
-			var w := Vector3(cxz.x, 0, cxz.y).lerp(Vector3(v4.x, 0, v4.z), 0.8)
-			w.y = top + 0.05 + 0.05 * _nz.get_noise_2d(wo.x + w.x * 3.0, wo.y + w.z * 3.0)
+			var w := Vector3(cxz.x, 0, cxz.y).lerp(Vector3(v4.x, 0, v4.z), .68+.083*sin(j4*TAU/N*3.+ea))
+			w.y = top + .046 + (v4.y-top)*.34 + .094 * _nz.get_noise_2d(wo.x + w.x * 3.0, wo.y + w.z * 3.0)
 			inner.append(w)
 		inner[N] = inner[0]
 		if _lod == 0:
@@ -738,7 +719,6 @@ func _pillar(st: SurfaceTool, cxz: Vector2, top: float, r: float, depth: float, 
 		for j5 in N:
 			_quad(st, inner[j5], inner[j5 + 1], cap_ring[j5], cap_ring[j5 + 1])
 			_tri(st, cc, inner[j5], inner[j5 + 1])
-	return hp
 
 
 ## Ледяная друза: главный шестигранный кристалл до самого дна, вокруг — кристаллы поменьше (наклонены наружу)
@@ -798,8 +778,8 @@ func _snow_lip(st: SurfaceTool, rim: PackedVector3Array, center: Vector3, r: flo
 			var j := (i + 1) % count
 			for k in 4:
 				var p := outer[i].lerp(outer[j], (k + 0.4) / 4.0)
-				var h := _nz.get_noise_2d(p.x * 9.0, p.z * 9.0) + 0.5
-				_icicle(st, p, clampf(0.65 + h * h * 3.2, 0.52, 4.1), 0.12 + h * 0.11)
+				var h:=_nz.get_noise_2d(p.x*9.,p.z*9.)+.5
+				if h>.37: _icicle(st,p,clampf(.085+h*h*1.14,.14,1.67),.035+h*.065)
 
 
 func _icicle(st: SurfaceTool, p: Vector3, length: float, width: float) -> void:
@@ -835,14 +815,11 @@ func _prism(st: SurfaceTool, base: Vector3, axis: Vector3, r0: float, r1: float,
 		var dir := uu * cos(th) + vv * sin(th)
 		lo.append(base + dir * r0 * float(jit[k2 % 6]))
 		hi.append(base + a * length + dir * r1 * float(jit[k2 % 6]))
-	var apex := base + a * (length + tip)
-	if r0 > 0.12 and (base + a * length).y > -6.0 and _hull_acc.size() < 7:
-		var hp2 := PackedVector3Array()
-		for k4 in 6:
-			hp2.append(lo[k4])
-			hp2.append(hi[k4])
-		hp2.append(apex)
-		_hull_acc.append(hp2)
+	var apex:=base+a*(length+tip)+uu*(r1*.19*sin(rot*6.))
+	for k in 6:
+		var edge:=(hi[k]-base-a*length)
+		hi[k]+=a*minf(.197,r1*.26)*sin(k*3.71+rot)+edge*.096*cos(k*1.72+rot)
+	hi[6]=hi[0]
 	st.set_smooth_group(-1)
 	# Неровные рёбра и сломанные грани поверх исходной шестигранной коллизии.
 	var mid := PackedVector3Array()
@@ -852,7 +829,15 @@ func _prism(st: SurfaceTool, base: Vector3, axis: Vector3, r0: float, r1: float,
 		var inset := hi[j] - (base + a * length)
 		shoulder.append(hi[j].lerp(lo[j], 0.13) + inset * (0.03 + noise * 0.12))
 		mid.append(hi[j].lerp(lo[j], 0.47) + inset * noise * 0.21)
-	var rings := [hi, shoulder, mid, lo] if length > 4.0 else [hi, lo]
+	var splinter:=PackedVector3Array()
+	var joint:=PackedVector3Array()
+	for j in 7:
+		var v:=hi[j].lerp(shoulder[j],.27)
+		var lateral:=v-base-a*(v-base).dot(a)
+		var rift:=.5+.5*sin((j%6)*3.29+rot*7.)
+		splinter.append(v+lateral*(.076-.16*rift)+a*(.21*rift))
+		joint.append(v-lateral*(.025+.16*rift)-a*.13)
+	var rings:=[hi,splinter,joint,shoulder,mid,lo] if length>16. else ([hi,shoulder,mid,lo] if length>4. else [hi,lo])
 	for k in rings.size() - 1:
 		var upper: PackedVector3Array = rings[k]
 		var bottom: PackedVector3Array = rings[k+1]
@@ -1074,7 +1059,8 @@ func local(d: Node3D, _hp: String, _holding: bool, delta: float) -> void:
 
 ## Шаг 81: держит ли кнопку этой руки (ЛКМ — левая, ПКМ — правая)
 func _holding(d: Node3D, h: int) -> bool:
-	if bool(d.get("is_bot")):
+	if not d.can_swing(h): return false
+	if d._ai_driven():
 		return true
 	return d._held("use_item" if h == 0 else "use_alt")
 
@@ -1096,7 +1082,8 @@ func _surf_rad(d: Node3D, si: int, a: float, y: float) -> float:
 
 
 func _pressed(d: Node3D, h: int) -> bool:
-	if bool(d.get("is_bot")):
+	if not d.can_swing(h): return false
+	if d._ai_driven():
 		return false
 	return d._just("use_item" if h == 0 else "use_alt")
 
@@ -1306,23 +1293,27 @@ func drive(d: Node3D, kind: int, t: float, data: Dictionary, delta: float) -> vo
 				contacts[i] = _pick_point(sf, a, float(ax[i]), i)
 	# шаг 81: держу кнопку — ледоруб держит; отпустил — выдернул (отпустил оба — падаю)
 	for hr in 2:
+		if int(data["sw"]) == hr and not _holding(d,hr):
+			data["sw"] = -1
+			contacts[hr] = Vector3.INF
 		if not is_nan(float(ax[hr])) and not _holding(d, hr):
 			ax[hr] = NAN
 			SFX.play(self, d.global_position + Vector3.UP * 1.9, "clank", -14.0, 1.7)
 	# удары: ЛКМ/ПКМ — перехват свободной рукой (выше другого ледоруба)
 	for h in 2:
-		if int(data["sw"]) < 0 and _pressed(d, h) and is_nan(float(ax[h])):
-			var other := 1 - h
+		var solo: bool = d.solo_step(h) and not is_nan(float(ax[h]))
+		if int(data["sw"]) < 0 and (solo or (_pressed(d,h) and is_nan(float(ax[h])))):
+			var other := h if solo else 1 - h
 			var oy := float(ax[other])
 			if is_nan(oy):
 				continue
-			var tgt := oy + STEP_UP
+			var tgt := oy + STEP_UP*(.72 if solo else 1.)
 			data["sw"] = h
 			data["swt"] = 0.0
 			data["tgt"] = tgt
 			contacts[h] = _pick_point(sf, a, minf(tgt, top - 0.05), h)
-			ax[h] = NAN
-			d.stamina = maxf(float(d.stamina) - SWING_COST, 0.0)
+			if not solo: ax[h] = NAN
+			d.stamina = maxf(float(d.stamina) - SWING_COST*(1.35 if solo else 1.), 0.0)
 			SFX.play(self, d.global_position + Vector3.UP * 1.8, "puff", -12.0, 1.6)
 	if int(data["sw"]) >= 0:
 		var h2 := int(data["sw"])
@@ -1344,6 +1335,7 @@ func drive(d: Node3D, kind: int, t: float, data: Dictionary, delta: float) -> vo
 					_start_mantle(d, int(data["s"]), a)
 					return
 			if bool(sf["icy"]) and _rng.randf() < ICY_SLIP:
+				ax[h2] = NAN
 				_ice_fx(hp, true)
 				if d == Network.local_player:
 					mtn.say("Соскользнул по льду — ещё раз!")
@@ -1395,6 +1387,8 @@ func drive(d: Node3D, kind: int, t: float, data: Dictionary, delta: float) -> vo
 		return
 	# где тело: висит под ледорубами, на 0.45 м от скалы; сначала — рывок (повис после удара)
 	var hy := (float(planted.max()) - 2.05) if one else ((float(ax[0]) + float(ax[1])) * 0.5 - 1.92)
+	if d.arms_count() == 1 and int(data["sw"]) >= 0:
+		hy += .13*sin(PI*clampf(float(data["swt"])/HIT_AT,0.,1.))
 	var want := _surf_pt(sf, a, hy) + n * 0.45
 	# шаг 81: вишу у настоящей скалы (выступы, зубья), а не у «цилиндра» — не залезаю в камень
 	if String(sf["kind"]) == "cyl":
@@ -1460,7 +1454,12 @@ func _start_mantle(d: Node3D, si: int, a: float) -> void:
 	var dest: Vector3
 	if String(sf["kind"]) == "cyl":
 		var c: Vector3 = sf["c"]
-		dest = Vector3(c.x, top + 0.05, c.z) + n * maxf(float(sf["r"]) - 0.55, 0.0)
+		dest=Vector3(c.x,top+.13,c.z)+n*maxf(float(sf["r"])*.77-.54,0.)
+		var ray:=PhysicsRayQueryParameters3D.create(dest+Vector3.UP*.48,dest-Vector3.UP*.66)
+		ray.exclude=[d.get_rid()]
+		var contact:=get_world_3d().direct_space_state.intersect_ray(ray)
+		if contact and contact.collider.get_meta("surf_i",-1)==si:
+			dest.y=contact.position.y+.035
 	else:
 		dest = _surf_pt(sf, a, top + 0.05) - n * 0.9
 	var rad := _surf_rad(d, si, a, top - 0.7) if String(sf["kind"]) == "cyl" else 0.0
@@ -1716,7 +1715,6 @@ func _build_cable(b: Node3D) -> void:
 		handle.rotation.x = -0.5
 		_cab_lever.append(handle)
 		mtn.add_hold("SP_CAB_A" if st == 0 else "SP_CAB_B", lv + side * 0.6, 1.3)
-		mtn.sign_at(lv + side * 0.9 + Vector3.UP * 0.4, ("ГРУЗОВАЯ ЛЮЛЬКА\nОтпусти посылку у люльки,\nE у рычага — едет на ту сторону" if st == 0 else "ГРУЗОВАЯ ЛЮЛЬКА\nЗабери посылку из люльки.\nE у рычага — позвать / отправить"), Color(1.0, 0.85, 0.5))
 	# люлька: каретка с роликами, тяга, открытый ящик
 	_cab_node = Node3D.new()
 	add_child(_cab_node)
@@ -1823,7 +1821,7 @@ func _cab_server(delta: float) -> void:
 			cab_load = true
 			(parcel as RigidBody3D).freeze = true
 			_cab_sync(true)
-	if cab_load and parcel != null and is_instance_valid(parcel) and parcel.is_held:
+	if cab_load and parcel != null and is_instance_valid(parcel) and (parcel.is_held or parcel.returning):
 		cab_load = false                     # забрали из люльки
 		_cab_sync(true)
 	# рычаги
@@ -1850,7 +1848,6 @@ func _cab_server(delta: float) -> void:
 			cab_dir = 0
 			_cab_sync(true)
 			if cab_load:
-				mtn.set_parcel_last(cab_basket() + Vector3.UP * 0.6 + (Vector3.ZERO))
 				if mtn._online():
 					_cab_arrived.rpc(cab_g > 1.0)
 				else:

@@ -108,7 +108,6 @@ var layer: Node3D                  ## snow_layer.gd — слой снега по
 var _pspeed := {}                  ## peer_id → сглаженная скорость вниз по долине
 var _ps_prev := {}
 var _chase_sync := 0.0
-var _warn_t := 0.0
 var _robot_t := 0.0
 var _burst_prev := {}              ## peer_id → прошлый «всплеск» шума (ловлю резкие звуки)
 var _discharged: Array[float] = [] ## z мест, где склон уже сорвался (там больше не срывается)
@@ -116,15 +115,11 @@ var _grace := {}                   ## peer_id → сколько ещё не с�
 var _was_busy := {}
 var niches: Array = []             ## укрытия: [Transform3D у входа (+Z — наружу)]
 var capsules: Array = []           ## капсулы-убежища: [Transform3D (+Z — к люку), петля люка, RID опоры, материал мигалки]
-var _shelter_lbl: Label
-var _shelter_msg := ""
-var _shelter_t := 0.0
 var _prewarmed := false
 
 var _hud: CanvasLayer
 var _hud_box: Control
 var _bar: ProgressBar
-var _warn: Label
 var _white: ColorRect
 const RELEASE := preload("res://assets/avalanche/slab_release.res")
 const SURGE := preload("res://assets/avalanche/snow_surge.res")
@@ -724,7 +719,7 @@ func _start_chase(seed: int, from_s := 215.0) -> void:
 ## Срыв: глухой удар («вумф»), толчок, надпись — сразу предупреждает о лавине
 func _alarm(chase := false) -> void:
 	if _player and is_instance_valid(_player) and _in_valley(_player.global_position):
-		_warn_t = 3.8 if chase else 2.2
+		get_tree().call_group("level", "warn_hazard", "avalanche")
 		_player.add_shake((0.14 if chase else 0.1) if bool(_player.get("fp_view")) else (0.24 if chase else 0.18))
 
 
@@ -853,38 +848,6 @@ func _build_hud() -> void:
 	_bar.show_percentage = false
 	_bar.custom_minimum_size = Vector2(260, 14)
 	box.add_child(_bar)
-	var hint := Label.new()
-	hint.text = "Один рывок, прыжок или удар — и снег сорвётся! Только шагом"
-	hint.add_theme_font_size_override("font_size", 12)
-	hint.modulate = Color(1, 1, 1, 0.75)
-	box.add_child(hint)
-	_warn = Label.new()
-	_warn.text = "ЛАВИНА!"
-	_warn.add_theme_font_size_override("font_size", 56)
-	_warn.add_theme_color_override("font_color", Color(1, 0.3, 0.25))
-	_warn.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.9))
-	_warn.add_theme_constant_override("outline_size", 14)
-	_warn.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_warn.set_anchors_preset(Control.PRESET_CENTER_TOP)
-	_warn.offset_left = -420.0
-	_warn.offset_right = 420.0
-	_warn.offset_top = 96.0
-	_warn.offset_bottom = 230.0
-	_warn.visible = false
-	_hud.add_child(_warn)
-	_shelter_lbl = Label.new()
-	_shelter_lbl.add_theme_font_size_override("font_size", 26)
-	_shelter_lbl.add_theme_color_override("font_color", Color(1.0, 0.8, 0.35))
-	_shelter_lbl.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.9))
-	_shelter_lbl.add_theme_constant_override("outline_size", 8)
-	_shelter_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_shelter_lbl.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
-	_shelter_lbl.offset_left = -400.0
-	_shelter_lbl.offset_right = 400.0
-	_shelter_lbl.offset_top = -190.0
-	_shelter_lbl.offset_bottom = -150.0
-	_shelter_lbl.visible = false
-	_hud.add_child(_shelter_lbl)
 
 
 func _build_audio() -> void:
@@ -1010,10 +973,6 @@ func _update_hud(delta: float) -> void:
 			shk = maxf(shk, 0.09)
 		if shk > 0.0:
 			me.add_shake(shk * 0.6 if bool(me.get("fp_view")) else shk)
-	_warn_t -= delta
-	_warn.visible = _warn_t > 0.0 and not buried
-	_warn.modulate.a = clampf(_warn_t / 0.4, 0.0, 1.0)
-	_warn.text = "ЛАВИНА! БЕГИ В УКРЫТИЕ!" if (_chase_flow != null and is_instance_valid(_chase_flow) and not _chase_flow.stopped) else "ЛАВИНА!"
 	# Сквозь снег и стенки капсулы проходят главным образом низкие частоты.
 	var air := maxf(cloud, 1.0 if (inside_flow or swept) else 0.0)
 	var muffled := buried or enclosed
@@ -1027,13 +986,6 @@ func _update_hud(delta: float) -> void:
 	_set_loop(_snd_surge, low * (0.23 if muffled else 0.46) + 0.045 * impact, delta)
 	_set_loop(_snd_roar, roar * (0.038 if muffled else 0.315), delta)
 	_set_loop(_snd_wind, maxf(air, 0.28 * roar) * (0.018 if muffled else 0.24), delta)
-	if buried:
-		var sh: bool = me.snow.shallow
-		_shelter_say(("Завалило по грудь! ЛКМ / ПКМ по очереди — откапывайся  %d%%" % roundi(me.snow.dig_progress * 100.0)) if sh \
-			else "Завалило с головой — самому не выбраться. Жди, друг откопает (E)")
-	_shelter_t -= delta
-	_shelter_lbl.visible = _shelter_t > 0.0
-	_shelter_lbl.text = _shelter_msg
 
 
 func _set_loop(ap: AudioStreamPlayer, k: float, delta: float) -> void:
@@ -1137,10 +1089,6 @@ func _decor() -> void:
 		var sz3 := rng.randf_range(2.5, 4.8)
 		_rock(Vector3(x3, _gy(x3, z3) - 0.6, z3), sz3, rng, use_rmat, true)
 	# таблички
-	_sign(W.path_point(12.0), "ЛАВИНООПАСНО!\nОдин рывок, прыжок или удар —\nи склон сорвётся. Только шагом!\nКапсулы у тропы (E) —\nукрытие на одного")
-	_sign(W.path_point(W.TRIGGER_S - 12.0), "ДАЛЬШЕ СНЕГ СОЙДЁТ САМ —\nи будет сходить снова!\nБегом не спастись:\nпрячься в капсулу (E).\nВ конце — разлом и мост:\nодин крутит лебёдку (E), другой бежит")
-	_sign(W.path_point(W.SAFE_S + 12.0), "ЗА РАЗЛОМОМ ЛАВИНА\nНЕ ДОСТАЁТ")
-	_sign(W.path_point(W.RIFT_S - W.RIFT_HW - 9.0), "РАЗЛОМ! Мост опускает лебёдка:\nодин держит E и крутит —\nостальные бегут по мосту.\nОтпустил — мост поднимается.\nНа том берегу — вторая лебёдка")
 	bridge = Node3D.new()
 	bridge.set_script(BRIDGE)
 	bridge.name = "Drawbridge"
@@ -1849,40 +1797,6 @@ func _flush_rocks(mat: Material) -> void:
 	_rock_cols.clear()
 
 
-func _sign(at: Vector3, text: String) -> void:
-	var q := at + Vector3(5.5, 0.0, 0.0)
-	q.y = _gy(q.x, q.z)
-	var wood := StandardMaterial3D.new()
-	wood.albedo_color = Color(0.36, 0.24, 0.14)
-	for sx in [-0.8, 0.8]:
-		var post := MeshInstance3D.new()
-		var cm := CylinderMesh.new()
-		cm.top_radius = 0.06
-		cm.bottom_radius = 0.07
-		cm.height = 2.4
-		cm.material = wood
-		post.mesh = cm
-		post.position = q + Vector3(sx, 1.2, 0)
-		add_child(post)
-	var board := MeshInstance3D.new()
-	var bx := BoxMesh.new()
-	bx.size = Vector3(2.2, 1.2, 0.08)
-	var bmat := StandardMaterial3D.new()
-	bmat.albedo_color = Color(0.95, 0.75, 0.1)
-	bx.material = bmat
-	board.mesh = bx
-	board.position = q + Vector3(0, 2.0, 0)
-	add_child(board)
-	var lb := Label3D.new()
-	lb.text = text
-	lb.font_size = 28
-	lb.outline_size = 8
-	lb.modulate = Color(1, 1, 1)
-	lb.billboard = BaseMaterial3D.BILLBOARD_FIXED_Y
-	lb.position = q + Vector3(0, 2.0, 0.1)
-	add_child(lb)
-
-
 func _checkpoint(s: float, title: String, sub: String) -> void:
 	var cp := Area3D.new()
 	cp.set_script(CHECKPOINT)
@@ -1930,8 +1844,7 @@ func _shelter_owner(i: int, d: Node3D) -> bool:
 
 
 func _shelter_say(msg: String) -> void:
-	_shelter_msg = msg
-	_shelter_t = 0.25
+	pass
 
 
 func _niche(s: float, sd: float, rng: RandomNumberGenerator, mat: Material, flag_mat: Material) -> void:
@@ -2001,15 +1914,6 @@ func _niche(s: float, sd: float, rng: RandomNumberGenerator, mat: Material, flag
 	flag.mesh = fm
 	flag.position = Vector3(1.5, 5.05, -0.3)
 	root.add_child(flag)
-	var lb := Label3D.new()
-	lb.text = "УКРЫТИЕ\nна одного"
-	lb.font_size = 40
-	lb.outline_size = 10
-	lb.modulate = Color(1.0, 0.62, 0.2)
-	lb.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-	lb.position = Vector3(0.0, 4.6, 0.4)
-	lb.visibility_range_end = 110.0
-	root.add_child(lb)
 	# внутри и у входа снег не насыпается (иначе завалит того, кто спрятался)
 	if layer:
 		var c := xf * Vector3(0.0, 0.0, -0.7)
@@ -2585,15 +2489,6 @@ func _capsule(s: float, lat: float) -> void:
 	bl.distance_fade_length = 10.0
 	bl.position = Vector3(0.9, 4.3, -0.4)
 	root.add_child(bl)
-	var lb := Label3D.new()
-	lb.text = "КАПСУЛА\nна одного"
-	lb.font_size = 33
-	lb.outline_size = 10
-	lb.modulate = Color(1.0, 0.88, 0.6)
-	lb.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-	lb.position = Vector3(0.0, 3.05, 0.3)
-	lb.visibility_range_end = 300.0
-	root.add_child(lb)
 	# опора: сплошная «пилюля»
 	var body := StaticBody3D.new()
 	var cs := CollisionShape3D.new()

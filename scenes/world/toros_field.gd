@@ -1,35 +1,16 @@
 extends Node3D
-## Ледяной лабиринт на озере (вся ширина, ~200 м в длину) и площадка с Ледяным валом.
-##
-##  * стены из огромных глыб 6–8 м — выше дрона, не перепрыгнуть и не перелезть;
-##    мостов и горок через стены нет — только искать путь;
-##  * коридоры узкие (клетка 10 м), путь петляет: лабиринт «идеальный» (из любой
-##    клетки в любую — один путь) плюс редкие обходные кольца; много тупиков;
-##  * между стенами — плотный снег (держит хорошо, лёд под ним толстый);
-##  * скользкие участки: гладкий голый лёд в части клеток — на поворотах заносит;
-##  * ледяные арки над коридорами, под ними — сосульки: срываются, когда дрон рядом
-##    (особенно если шумит — бег, прыжки);
-##  * порывы ветра: между ними штиль; порыв налетает снежной пеленой поперёк
-##    коридоров и сносит дрона (у расщелин — прямо в воду);
-##  * находки в тупиках: обломки корабля, ящики, жаровни (отогреться);
-##  * лабиринт поделён на «районы» ~45×40 м: в каждом свой лёд и своя форма стен
-##    (валуны, зубцы, плиты, завалы, монолиты — из 3D-моделей скал);
-##  * на севере — площадка перед Ледяным валом: квест «Живые зеркала» (coop_gate.gd).
-## Всё строится по зерну — у всех игроков одинаково.
-
-const BUILDER := preload("res://scenes/world/hummock_builder.gd")
+## Ледяной лабиринт. Координаты сетки общие для геометрии, снега и ловушек.
+const KIT := preload("res://scenes/world/maze_kit.gd")
+const TRAP := preload("res://scenes/world/maze_trap.gd")
 const GATE := preload("res://scenes/world/coop_gate.gd")
 const ICICLE := preload("res://scenes/world/icicle.gd")
-const DEBRIS := preload("res://scenes/world/debris.gd")
-const HEATER := preload("res://scenes/world/heat_source.gd")
-const SNOW := preload("res://scenes/world/snow_patch.gd")
 const BLIZZARD := preload("res://scenes/world/blizzard.gd")
 const ICE_SHADER := preload("res://shaders/pressure_ice.gdshader")
 const CHECKPOINT := preload("res://scenes/world/checkpoint.gd")
 
-@export var half_width := 225.0
-@export var z_south := 762.0 + IceRiver.SOUTH_SHIFT      ## Южный край лабиринта (вход)
-@export var z_north := 562.0 + IceRiver.SOUTH_SHIFT      ## Северный край лабиринта (выход на площадку)
+@export var half_width := IceRiver.MAZE_HALF
+@export var z_south := 767.0 + IceRiver.SOUTH_SHIFT      ## Южный край лабиринта (вход)
+@export var z_north := 557.0 + IceRiver.SOUTH_SHIFT      ## Северный край лабиринта (выход на площадку)
 @export var wall_z := 525.0 + IceRiver.SOUTH_SHIFT       ## Ледяной вал с воротами
 @export var cell := 10.0
 @export var seed_value := 7311
@@ -40,7 +21,7 @@ const CHECKPOINT := preload("res://scenes/world/checkpoint.gd")
 
 const SHIELD_H := 1.1        ## Высота луча над льдом = высота щитов на дронах
 
-var _b
+var _b := KIT.new()
 var _rng := RandomNumberGenerator.new()
 var _gy := 0.0
 var _cols := 0
@@ -58,14 +39,13 @@ var _crev_cells := {}
 
 func _ready() -> void:
 	_rng.seed = seed_value
-	_b = BUILDER.new(seed_value + 1)
 	_gy = IceRiver.river_y(z_south) + 0.02
-	_b.ground_y = _gy
 	_maze()
 	_crevasses()
 	_snow_floor()
 	_slick_patches()
 	_arches()
+	_traps()
 	_finds()
 	_plaza()
 	_entrance_checkpoint()
@@ -125,7 +105,7 @@ func _floor_box(body: StaticBody3D, mat: Material, center: Vector3, size: Vector
 ## Остаётся узкий карниз; порыв ветра сбоку может сдуть дрона в воду.
 func _crevasses() -> void:
 	var river := get_tree().get_first_node_in_group("ice_lake")
-	var face := (2.2 * 1.55 + 0.35) * 0.5     # где кончается стена (как в hummock_builder.wall)
+	var face := 1.55
 	var made := 0
 	for r in range(2, _rows - 3):
 		for c in _cols:
@@ -178,23 +158,10 @@ func _crevasse_visual(r: Vector4) -> void:
 		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		add_child(mi)
 	# предупреждающие вешки по краю
-	var flag := StandardMaterial3D.new()
-	flag.albedo_color = Color(0.1, 0.5, 1.0)
-	flag.emission_enabled = true
-	flag.emission = Color(0.1, 0.5, 1.0)
-	flag.emission_energy_multiplier = 1.2
 	for k in 3:
-		var z := lerpf(r.z + 1.5, r.w - 1.5, k / 2.0)
+		var z := lerpf(r.z + 1.2, r.w - 1.2, k / 2.0)
 		for ex in [r.x, r.y]:
-			var post := MeshInstance3D.new()
-			var cm := CylinderMesh.new()
-			cm.top_radius = 0.05
-			cm.bottom_radius = 0.06
-			cm.height = 1.2
-			cm.material = flag
-			post.mesh = cm
-			post.position = Vector3(ex, _gy + 0.6, z)
-			add_child(post)
+			_b.place("Post", Vector3(ex, _gy, z), 0.0, Vector3.ONE, false)
 
 
 # ---------------------------------------------------------------------------
@@ -234,7 +201,7 @@ func _maze() -> void:
 			continue
 		var d: Vector2i = opts[_rng.randi() % opts.size()]
 		var ld: Vector2i = last_dir.get(cur, Vector2i.ZERO)
-		if opts.has(ld) and _rng.randf() < 0.35:
+		if opts.has(ld) and _rng.randf() < 0.21:
 			d = ld
 		var nxt := cur + d
 		if nxt.x != cur.x:
@@ -247,12 +214,17 @@ func _maze() -> void:
 	# редкие обходные кольца
 	for r in range(1, _rows):
 		for c in _cols:
-			if _h[r][c] and _rng.randf() < 0.04:
+			if _h[r][c] and _rng.randf() < 0.053:
 				_h[r][c] = false
 	for r in _rows:
 		for c in range(1, _cols):
-			if _v[r][c] and _rng.randf() < 0.04:
+			if _v[r][c] and _rng.randf() < 0.053:
 				_v[r][c] = false
+	# Шесть залов 2×2 с несколькими выходами и разными подходами.
+	for at in [Vector2i(12, 4), Vector2i(26, 3), Vector2i(38, 6), Vector2i(18, 12), Vector2i(32, 15), Vector2i(24, 17)]:
+		for i in 2:
+			_h[at.y + 1][at.x + i] = false
+			_v[at.y + i][at.x + 1] = false
 	# входы с юга и выходы на площадку
 	for c in [_cols / 6, _cols / 2, _cols * 5 / 6]:
 		_h[0][c] = false
@@ -280,8 +252,7 @@ func _maze() -> void:
 	for k in pin:
 		if int(pin[k]) >= 3:
 			var p := Vector2(_x0 + k.x * cell, z_south - k.y * cell)
-			_style_at(p)
-			_b.pinnacle(p, _rng.randf_range(7.5, 9.5))
+			_b.place("Spire", Vector3(p.x, _gy, p.y), _rng.randf() * TAU, Vector3.ONE * _rng.randf_range(0.82, 1.0))
 	# тупики (клетки с одним выходом)
 	for r in _rows:
 		for c in _cols:
@@ -290,23 +261,11 @@ func _maze() -> void:
 				_dead_ends.append(Vector2i(c, r))
 
 
-## Вид льда и форма стены для точки: по району + иногда случайно
-func _style_at(p: Vector2) -> void:
-	var key := Vector2i(floori((p.x + 1000.0) / 45.0), floori(p.y / 40.0))
-	var hv := absi(hash(key * 7 + Vector2i(seed_value, 0)))
-	_b.palette = hv % BUILDER.PALETTES.size()
-	_b.form = (hv / 11) % BUILDER.FORMS
-	if _rng.randf() < 0.2:
-		_b.palette = _rng.randi() % BUILDER.PALETTES.size()
-	if _rng.randf() < 0.15:
-		_b.form = _rng.randi() % BUILDER.FORMS
-
-
-func _wall(a: Vector2, b: Vector2) -> void:
-	_style_at((a + b) * 0.5)
-	var lo: float = [6.0, 6.5, 5.8, 6.0, 6.4][_b.form]
-	var hi: float = [7.4, 8.4, 7.0, 7.6, 8.0][_b.form]
-	_b.wall(a, b, _rng.randf_range(lo, hi), 2.2)
+func _wall(a: Vector2, b: Vector2, height := 1.0) -> void:
+	var p := (a + b) * 0.5
+	var yaw := 0.0 if is_equal_approx(a.y, b.y) else PI * 0.5
+	var size := Vector3((a.distance_to(b) + 0.28) / 10.0, height, 0.92)
+	_b.place("Wall%d" % (_rng.randi() % 6), Vector3(p.x, _gy, p.y), yaw + PI * (_rng.randi() % 2), size)
 
 
 # ---------------------------------------------------------------------------
@@ -336,10 +295,10 @@ func _slick_patches() -> void:
 			# скользкая полоса тянется в соседнюю клетку, если там проход
 			var size := Vector3(cell - 1.5, 0.1, cell - 1.5)
 			var center := Vector3(p.x, _gy + 0.04, p.y)
-			if c + 1 < _cols and not _v[r][c + 1] and _rng.randf() < 0.5:
+			if c + 1 < _cols and not _crev_cells.has(Vector2i(c + 1, r)) and not _v[r][c + 1] and _rng.randf() < 0.5:
 				size.x += cell
 				center.x += cell * 0.5
-			elif not _h[r + 1][c] and _rng.randf() < 0.5:
+			elif not _crev_cells.has(Vector2i(c, r + 1)) and not _h[r + 1][c] and _rng.randf() < 0.5:
 				size.z += cell
 				center.z -= cell * 0.5
 			var col := CollisionShape3D.new()
@@ -375,48 +334,56 @@ func _arches() -> void:
 			var p := _cell_center(c, r)
 			var y := _gy + 6.2
 			var yaw := 0.0 if ns else PI * 0.5      # арка лежит поперёк коридора
-			_style_at(p)
-			_b.rock(_b._pick(_b.SET_FLAT), Vector3(p.x, y, p.y), Vector3(cell + 3.0, 1.6, 2.6), yaw,
-				Vector2(_rng.randf_range(-0.05, 0.05), _rng.randf_range(-0.05, 0.05)))
+			_b.place("Arch", Vector3(p.x, y, p.y), yaw)
 			var across := Vector3(1, 0, 0) if ns else Vector3(0, 0, 1)
 			for k in 3:
 				var ic := Node3D.new()
 				ic.set_script(ICICLE)
 				ic.set("floor_y", _gy)
+				ic.set("custom_mesh", KIT.mesh("Fang"))
 				ic.set("length", _rng.randf_range(1.2, 2.0))
 				ic.position = Vector3(p.x, y + 0.05, p.y) + across * (-2.4 + k * 2.4 + _rng.randf_range(-0.5, 0.5))
 				add_child(ic)
 
 
-## Находки в тупиках: обломки, ящики, жаровни.
+## Две разновидности нажимной ловушки. Ставим у поворотов и на развилках.
+func _traps() -> void:
+	var index := 0
+	for r in range(2, _rows - 1):
+		var candidates: Array[int] = []
+		for c in range(1, _cols - 1):
+			if (_h[r][c] and _h[r + 1][c]) or (_v[r][c] and _v[r][c + 1]):
+				continue
+			candidates.append(c)
+		for i in mini(3, candidates.size()):
+			var c: int = candidates.pop_at(_rng.randi() % candidates.size())
+			var p := _cell_center(c, r)
+			var trap := Node3D.new()
+			trap.set_script(TRAP)
+			trap.name = "Pressure%d" % index
+			trap.set("spikes", index % 2 == 0)
+			trap.position = Vector3(p.x, _gy + 0.096, p.y)
+			trap.rotation.y = PI * 0.5 if _h[r + 1][c] else 0.0
+			add_child(trap)
+			index += 1
+
+
 func _finds() -> void:
 	for de in _dead_ends:
 		if de.y == 0:
 			continue
 		var p := _cell_center(de.x, de.y)
-		var pos := Vector3(p.x, _gy, p.y)
+		var pos := Vector3(p.x, _gy + 0.06, p.y)
 		var roll := _rng.randf()
 		if roll < 0.35:
-			var d := StaticBody3D.new()
-			d.set_script(DEBRIS)
-			d.set("kind", _rng.randi_range(1, 3))
-			d.set("seed_value", de.x * 100 + de.y)
-			d.position = pos
-			d.rotation.y = _rng.randf() * TAU
-			add_child(d)
-		elif roll < 0.5:
-			var h := Node3D.new()
-			h.set_script(HEATER)
-			h.position = pos
-			add_child(h)
-		elif roll < 0.75:
-			var s := StaticBody3D.new()
-			s.set_script(SNOW)
-			s.set("blobs", _rng.randi_range(3, 5))
-			s.set("size", _rng.randf_range(1.6, 2.4))
-			s.set("seed_value", de.x * 31 + de.y)
-			s.position = pos
-			add_child(s)
+			_b.place("Cache", pos, _rng.randf() * TAU)
+		elif roll < 0.57:
+			var heater := Node3D.new()
+			heater.set_script(preload("res://scenes/world/heat_source.gd"))
+			heater.position = pos
+			add_child(heater)
+		elif roll < 0.77:
+			_b.place("Spire", pos, _rng.randf() * TAU, Vector3.ONE * 0.38)
 
 
 ## Контрольная точка у входа в лабиринт: вошёл в лабиринт (с любого входа) —
@@ -463,45 +430,25 @@ func _blizzard() -> void:
 func _plaza() -> void:
 	var gate_w := 9.0
 	var wall_h := 9.0
-	_b.palette = 0
-	_b.form = 4
-	var x := -half_width
-	while x < half_width - 0.1:
-		var x1 := minf(x + 15.0, half_width)
-		if x < gate_w * 0.5 and x1 > -gate_w * 0.5:
-			if x < -gate_w * 0.5:
-				_b.wall(Vector2(x, wall_z), Vector2(-gate_w * 0.5, wall_z), wall_h, 3.0)
-			if x1 > gate_w * 0.5:
-				_b.wall(Vector2(gate_w * 0.5, wall_z), Vector2(x1, wall_z), wall_h, 3.0)
-		else:
-			_b.wall(Vector2(x, wall_z), Vector2(x1, wall_z), wall_h * _rng.randf_range(0.95, 1.12), 3.0)
-		x = x1
-	_b.palette = 1
-	_b.form = 1
-	_b.pinnacle(Vector2(-gate_w * 0.5 - 1.6, wall_z), 11.0)
-	_b.pinnacle(Vector2(gate_w * 0.5 + 1.6, wall_z), 11.0)
-
 	var w := wall_z
-	# Маяк в нише у западного края: бьёт лучом на восток вдоль площадки (на высоте щитов)
-	var beacon := Vector3(-48.0, _gy + SHIELD_H, w + 30.0)
-	_b.palette = 3
-	_b.form = 0
-	for k in 6:
-		var a := PI * 0.5 + PI * k / 5.0          # полукольцо глыб с запада, открыто на восток
-		_b.rock(_b._pick(_b.SET_ROUND), Vector3(beacon.x + cos(a) * 3.2, _gy - 0.2, beacon.z - sin(a) * 3.2),
-			Vector3(3.2, 3.4, 2.8), a)
-	# Длинный ледяной барьер между лучом и воротами — напрямую в печать не попасть
-	_b.palette = 1
-	_b.form = 2
-	_b.wall(Vector2(-34.0, w + 18.0), Vector2(-2.0, w + 18.0), 3.4, 2.2)
-	_b.wall(Vector2(-2.0, w + 18.0), Vector2(30.0, w + 18.0), 3.4, 2.2)
-	barrier = Vector4(-34.0, 30.0, w + 18.0, 0.0)
-	# Глыба на востоке — дальше луч маяка не идёт
-	_b.palette = 3
-	_b.form = 4
-	_b.rock("space_rock_large_2", Vector3(50.0, _gy - 0.3, w + 30.0), Vector3(6.0, 5.0, 5.0), 0.6)
-	_b._box(Vector3(50.0, _gy + 2.2, w + 30.0), Basis.IDENTITY, Vector3(4.6, 4.4, 4.2))
-	beam_stop = Vector2(50.0, w + 30.0)
+	for side in [-1.0, 1.0]:
+		var start := gate_w * 0.5
+		# Вал уходит в горы, чтобы его нельзя было обойти по берегу.
+		while start < half_width + 16.0:
+			_wall(Vector2(side * start, w), Vector2(side * (start + cell), w), 1.32)
+			start += cell
+		_b.place("Spire", Vector3(side * 7.3, _gy, w), 0.0, Vector3.ONE * 1.22)
+		for i in 3:
+			_wall(Vector2(side * half_width, w + i * 11), Vector2(side * half_width, w + (i + 1) * 11))
+
+	var beacon := Vector3(-48.0, _gy + SHIELD_H, w + 27.0)
+	for i in 7:
+		_wall(Vector2(-35.0 + i * 10, w + 15.0), Vector2(-25.0 + i * 10, w + 15.0), 0.5)
+	barrier = Vector4(-35.0, 35.0, w + 15.0, 0.0)
+	_b.place("Spire", Vector3(50.0, _gy, w + 27.0), PI * 0.25)
+	beam_stop = Vector2(50.0, w + 27.0)
+	for x in [-53.0, -55.0]:
+		_b.place("Spire", Vector3(x, _gy, w + 26.0), x, Vector3.ONE * 0.74)
 
 	var gate := Node3D.new()
 	gate.set_script(GATE)
@@ -513,6 +460,6 @@ func _plaza() -> void:
 	gate.set("beacon_pos", beacon)
 	gate.set("beacon_dir", Vector3(1, 0, 0))
 	gate.set("zone", Rect2(-half_width, wall_z + 1.5, half_width * 2.0, z_north - wall_z - 1.0))
-	gate.set("bot_spot_a", Vector3(40.0, _gy, w + 30.0))
-	gate.set("bot_spot_b", Vector3(46.0, _gy, w + 22.0))
+	gate.set("bot_spot_a", Vector3(40.0, _gy, w + 27.0))
+	gate.set("bot_spot_b", Vector3(44.0, _gy, w + 9.0))
 	add_child(gate)

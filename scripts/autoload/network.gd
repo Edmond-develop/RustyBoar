@@ -19,6 +19,8 @@ const COLORS := [
 ]
 const MENU_SCENE := "res://scenes/ui/main_menu.tscn"
 
+const FLIGHT := "res://scenes/flight/flight.tscn"
+var arriving := false
 var level_scene := "res://scenes/levels/borea.tscn"
 var players := {}            ## peer_id -> {"name": String, "color": int}
 var local_name := "Курьер"
@@ -71,10 +73,10 @@ func join(ip: String, port: int = DEFAULT_PORT) -> Error:
 
 
 ## Игра без сети (один игрок).
-func play_offline() -> void:
+func play_offline(with_flight := true) -> void:
 	multiplayer.multiplayer_peer = OfflineMultiplayerPeer.new()
 	players = {1: {"name": local_name, "color": 0}}
-	start_game()
+	start_game(with_flight)
 
 
 ## Если уровень запущен напрямую (F6) — создаём одиночную «сессию».
@@ -84,6 +86,7 @@ func ensure_players() -> void:
 
 
 func leave_to_menu(message: String = "") -> void:
+	arriving = false
 	last_message = message
 	multiplayer.multiplayer_peer.close()
 	multiplayer.multiplayer_peer = OfflineMultiplayerPeer.new()
@@ -116,11 +119,16 @@ func get_player_name(peer_id: int) -> String:
 #  Запуск уровня (только хост)
 # ---------------------------------------------------------------------------
 
-func start_game() -> void:
+func start_game(with_flight := true) -> void:
 	if not multiplayer.is_server():
 		return
 	game_running = true
-	_load_level.rpc()
+	_load_level.rpc(with_flight, false)
+
+
+func land_on_borea() -> void:
+	if multiplayer.is_server() and in_game and get_tree().current_scene.scene_file_path == FLIGHT:
+		_load_level.rpc(false, true)
 
 
 func restart_level() -> void:
@@ -128,12 +136,18 @@ func restart_level() -> void:
 
 
 @rpc("authority", "call_local", "reliable")
-func _load_level() -> void:
+func _load_level(flight: bool, landing: bool) -> void:
+	# During the heavy world build neither side can poll ENet on the main thread.
+	if multiplayer.multiplayer_peer is ENetMultiplayerPeer:
+		for id in multiplayer.get_peers():
+			var link := (multiplayer.multiplayer_peer as ENetMultiplayerPeer).get_peer(id)
+			if link: link.set_timeout(32, 60000, 150000)
+	arriving = landing
 	in_game = false
 	_ready_peers.clear()
 	local_player = null
 	get_tree().paused = false
-	get_tree().change_scene_to_file(level_scene)
+	get_tree().change_scene_to_file(FLIGHT if flight else level_scene)
 
 
 ## Уровень сообщает, что загрузился у этого игрока.
@@ -151,6 +165,7 @@ func _peer_ready(peer_id: int) -> void:
 
 
 func _check_all_ready() -> void:
+	if in_game: return
 	for id in players:
 		if not _ready_peers.has(id):
 			return
@@ -159,6 +174,10 @@ func _check_all_ready() -> void:
 
 @rpc("authority", "call_local", "reliable")
 func _all_ready() -> void:
+	if multiplayer.multiplayer_peer is ENetMultiplayerPeer:
+		for id in multiplayer.get_peers():
+			var link := (multiplayer.multiplayer_peer as ENetMultiplayerPeer).get_peer(id)
+			if link: link.set_timeout(32, 5000, 30000)
 	in_game = true
 	game_time = 0.0
 	game_started.emit()

@@ -9,26 +9,7 @@ extends Node3D
 @export var first_wave_at := 8.0
 
 var _local_t := 0.0
-var _label: Label
-
-
-func _ready() -> void:
-	var hud := CanvasLayer.new()
-	add_child(hud)
-	_label = Label.new()
-	_label.text = "ГУЛ... ГЛЫБЫ!"
-	_label.add_theme_font_size_override("font_size", 46)
-	_label.add_theme_color_override("font_color", Color(1, 0.5, 0.3))
-	_label.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.9))
-	_label.add_theme_constant_override("outline_size", 12)
-	_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_label.set_anchors_preset(Control.PRESET_CENTER_TOP)
-	_label.offset_left = -300.0
-	_label.offset_right = 300.0
-	_label.offset_top = 120.0
-	_label.offset_bottom = 180.0
-	_label.visible = false
-	hud.add_child(_label)
+var _warning := false
 
 
 func _physics_process(delta: float) -> void:
@@ -42,6 +23,8 @@ func _physics_process(delta: float) -> void:
 	if me:
 		var z: float = me.global_position.z
 		inside = z < z_max and z > z_min
-	_label.visible = inside and warning and fmod(cycle, 0.3) < 0.2
+	if inside and warning and not _warning:
+		get_tree().call_group("level", "warn_hazard", "boulder")
+	_warning = inside and warning
 	if inside and warning:
 		me.add_shake(0.05)

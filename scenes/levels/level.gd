@@ -36,7 +36,6 @@ const BANNER_FADE_OUT := 0.5
 const BANNER_REPEAT := 8.0
 var _banner_t := -1.0            ## сколько уже висит надпись (−1 — нет надписи)
 var _banner_hold := 2.0
-var _banner_key := ""
 var _banner_at := -100.0
 var _snow: GPUParticles3D
 
@@ -47,6 +46,10 @@ func _ready() -> void:
 		banner_label.modulate.a = 0.0
 		banner_sub.modulate.a = 0.0
 
+	var maze_start := "--maze" in OS.get_cmdline_user_args() and multiplayer.multiplayer_peer is OfflineMultiplayerPeer
+	if maze_start:
+		var start: Array = TEST_TOOLS.LOCATIONS[TEST_TOOLS.MAZE_ENTRY]
+		spawn_point = Vector3(start[1], 0.4, start[2])
 	_spawn_players()
 	player = Network.local_player
 	if player:
@@ -56,6 +59,8 @@ func _ready() -> void:
 	tools.set_script(TEST_TOOLS)
 	tools.name = "TestTools"
 	tools.set("level", self)
+	if maze_start:
+		tools.set("_loc", TEST_TOOLS.MAZE_ENTRY)
 	add_child(tools)
 
 	if ambient_snow:
@@ -79,7 +84,13 @@ func _ready() -> void:
 			gfx.name = "Graphics"
 			add_child(gfx))
 
+	if Network.arriving and not maze_start:
+		var landing := preload("res://scenes/flight/landing.gd").new()
+		landing.name = "Landing"
+		add_child(landing)
 	Network.report_level_ready()
+	if maze_start and player:
+		print("Borea maze start ", player.global_position)
 
 
 func _spawn_players() -> void:
@@ -140,17 +151,15 @@ func _level_state(new_elapsed: float) -> void:
 func _update_hud() -> void:
 	if player == null or objective_label == null:
 		return
-	# На спуске оставляем скорость, расстояние до глыбы и подсказки самой трассы.
 	var rider = Network.local_player
 	var riding: bool = is_instance_valid(rider) and rider.snow.climb in [51, 52]
 	if controls_label:
-		controls_label.visible = not riding
-	objective_label.visible = not riding
+		controls_label.visible = false
+	objective_label.visible = false
 	if info_label:
 		info_label.visible = not riding
 	if riding:
 		return
-	objective_label.text = objective
 	var p: Vector3 = player.global_position
 	if info_label:
 		# шаг 72–73: цель — вершина Пика (высота и сколько осталось)
@@ -162,22 +171,26 @@ func _update_hud() -> void:
 			info_label.text = "Время экспедиции %s     До Пика: %d м     Поломок: %d" % [_format_time(elapsed), roundi(dist), deaths]
 
 
-## Надпись по центру экрана (только у этого игрока): появляется, держится 2–3 с и гаснет.
-## Новая надпись сразу заменяет старую; та же самая подряд (в пределах BANNER_REPEAT с) не повторяется.
-## Время считает сам уровень в _process — надпись не «залипает», даже если их пришло много подряд.
-func show_banner(title: String, subtitle: String) -> void:
-	if banner_label == null:
+# Общий для всей экспедиции лимит на клиенте, включая повторные входы и возрождения.
+var _shown := {"avalanche": 0, "boulder": 0}
+
+func warn_hazard(kind: String) -> void:
+	if not _shown.has(kind) or _shown[kind] >= 2 or _banner_t >= 0.0:
 		return
-	var key := title + "|" + subtitle
 	var now := Time.get_ticks_msec() / 1000.0
-	if key == _banner_key and now - _banner_at < BANNER_REPEAT:
+	if now - _banner_at < BANNER_REPEAT:
 		return
-	_banner_key = key
+	_shown[kind] += 1
 	_banner_at = now
-	banner_label.text = title
-	banner_sub.text = subtitle
-	_banner_hold = clampf(1.6 + 0.025 * subtitle.length(), 2.0, 3.2)
+	banner_label.text = "Лавина!" if kind == "avalanche" else "Глыбы!"
+	banner_sub.text = ""
+	_banner_hold = 1.65
 	_banner_t = 0.0
+
+
+func show_banner(_title: String, _subtitle: String) -> void:
+	# Совместимость с сетевыми событиями и старыми модулями локаций.
+	pass
 
 
 func _update_banner(delta: float) -> void:

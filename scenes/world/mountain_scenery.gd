@@ -101,8 +101,8 @@ func build() -> void:
 				arr.remove_at(i)
 	# шаг 74: кусками — что за камерой, не рисуется; дальние глыбы — простая модель
 	var MTN := preload("res://scenes/world/mountain.gd")
-	MTN.multi_chunks(self, meshes[0], crags, 340.0, 120.0, mtn.rock_mat())
-	MTN.multi_chunks(self, meshes[1], crags, 1400.0, 240.0, mtn.rock_mat(), false, 340.0)
+	_outcrops(crags)
+	MTN.multi_chunks(self, meshes[1], crags, 1400.0, 120.0, mtn.rock_mat(), false, 340.0)
 	MTN.multi_chunks(self, meshes[3], scree, 160.0, 80.0, mtn.rock_mat())
 	_clouds_sea()
 	# шаг 147: облачный слой над тропой (скрывает канатку и её скалы, туман внутри)
@@ -280,3 +280,149 @@ func _backdrop() -> void:
 func _in_gl(o: Vector3) -> bool:
 	var q := M.gl_local(o.x, o.z)
 	return not is_nan(q.x) and q.x > -6.0 and q.x < M.GL_LEN + 6.0 and q.y > -M.GL_IN - 6.0 and q.y < M.GL_OUT + 6.0
+
+
+# Обломки слоистой породы врезаны в склон. Середина дороги и рабочие
+# участки с тросами остаются свободны. Мелкие фрагменты видны лишь вблизи.
+func _outcrops(crags:Array[Transform3D]):
+	const MTN:=preload("res://scenes/world/mountain.gd")
+	var kit:=preload("res://assets/expedition/alpine.glb").instantiate()
+	var forms:={}
+	for node in kit.find_children("*","MeshInstance3D",true,false):
+		forms[node.name]=node.mesh
+	kit.free()
+	var rng:=RandomNumberGenerator.new()
+	rng.seed=18021
+	var ribs:Array[Transform3D]=[]
+	var chips:Array[Transform3D]=[]
+	for i in crags.size():
+		var tr:=crags[i]
+		var size:=tr.basis.get_scale()
+		# Вытянутые сдвоенные выходы вместо отдельных округлых валунов.
+		tr.basis=tr.basis*Basis.from_scale(Vector3(1.,1.24,.94))
+		crags[i]=tr
+		if i%3==0:
+			var at:=tr.origin+tr.basis*Vector3(.58,-.34,-.16)
+			ribs.append(_xf(at,size*Vector3(.62,.95,.76),atan2(tr.basis.z.x,tr.basis.z.z)+.18))
+	# Скальные рёбра над тропой, за пределами зон прыжка, трещин и подсадки.
+	var u:=.017
+	while u<.98:
+		var len_u:=M.len_per_u(u)
+		if not M.in_glacier(u,18.) and M.spire_d(u)>14. and M.chasm_d(u)>18. and not mtn._near_step(u,10.) and not mtn._near_camp(u,18.):
+			var out:=M.outward(u)
+			var at:=M.point(u)-out*(M.half_in(u)+rng.randf_range(3.,6.))
+			var ground:float=mtn._gy(at.x,at.z)
+			if ground>at.y+2.:
+				var tall:=minf((ground-at.y)*.87,rng.randf_range(5.,15.))
+				at.y=ground
+				ribs.append(_xf(at,Vector3(rng.randf_range(3.1,7.8),tall,3.8),atan2(out.x,out.z)))
+		u+=rng.randf_range(6.,14.)/len_u
+	# Контрфорсы по краям ущелья, вне трассы ледорубов и грузовой люльки.
+	for section in 2:
+		var length:=M.SP_LEN if section==0 else M.GL_LEN
+		var u0:=M.SP_U0 if section==0 else M.GL_U0
+		var dist:=7.
+		while dist<length-7.:
+			var up:=u0+dist/M.len_per_u(u0)
+			var radial:=M.outward(up)
+			var wall:=M.sp_edges(dist) if section==0 else Vector2(-M.GL_IN,M.GL_OUT)
+			for flank:float in [-1.,1.]:
+				if section==1 and flank>0.: continue
+				var side:=radial*flank
+				var inset:=rng.randf_range(3.,5.)
+				var foot:=M.point(up)+radial*(wall.x if flank<0. else wall.y)
+				var shelf:=foot+side*inset
+				shelf.y=mtn._gy(shelf.x,shelf.z)
+				var height:=rng.randf_range(6.,15.)
+				var depth:=inset+.32 if section==0 else inset-.15
+				var angle:=atan2(-side.x,-side.z)+rng.randf_range(-.19,.19)
+				ribs.append(_xf(shelf,Vector3(rng.randf_range(3.,6.),height,depth),angle))
+			dist+=rng.randf_range(5.5,10.)
+	# Наклонные отроги у высокого борта спирали. Отступ по вертикали
+	# от верхней и нижней дороги исключает пересечения с игроком.
+	for j in 128:
+		var up:=.415+j*.0044
+		var low:=up-.4
+		var wall_radius:=M.radius(up)+M.half_out(up)
+		var base_radius:=M.radius(low)-M.half_in(low)
+		var radius:=lerpf(wall_radius,base_radius,rng.randf_range(.27,.65))
+		var radial:=M.outward(up)
+		var at:=Vector3(M.CX,0.,M.CZ)+radial*radius
+		at.y=mtn._gy(at.x,at.z)
+		var clearance:=minf(M.height(up)-at.y,at.y-M.height(low))
+		if clearance<19. or not is_nan(M.sp_carve(at.x,at.z,7.)) or _in_gl(at): continue
+		var height:=minf(clearance*.83,rng.randf_range(19.,48.))
+		var basis:=Basis(Vector3.UP,atan2(radial.x,radial.z))*Basis(Vector3.RIGHT,-.21)
+		var wide:=rng.randf_range(6.,14.)
+		ribs.append(Transform3D(basis.scaled_local(Vector3(wide,height,wide*.74)),at))
+	var relief:Array[Transform3D]=[]
+	# Скальные гребни между витками. Их высота ограничена свободным
+	# перепадом между двумя дорогами, подошвы наклонены к центру массива.
+	for j in 169:
+		var low:=.004+.588*(j+rng.randf())/169.
+		var up:=low+.4
+		if M.spire_d(low)<14. or M.spire_d(up)<14. or M.chasm_d(up)<14.: continue
+		var bottom:=M.height(low)
+		var top:=M.height(up)
+		var out:=M.outward(low)
+		var inside:=M.radius(up)+M.half_out(up)
+		var outside:=M.radius(low)-M.half_in(low)
+		if M.in_glacier(low,9.): outside=M.radius(low)-M.GL_IN
+		if M.in_glacier(up,9.): inside=M.radius(up)+M.GL_OUT
+		var gap:=outside-inside
+		if gap<11.: continue
+		var range_y:=top-bottom
+		var width:=minf(gap*.42,rng.randf_range(7.,16.))
+		var tall:=range_y*rng.randf_range(.235,.33)
+		# У разных склонов середина перепада лежит на разном радиусе.
+		var y:=bottom+range_y*rng.randf_range(.44,.55)
+		var at:=_anchor(out,inside,outside,y)
+		if not at.is_finite(): continue
+		var yaw:=atan2(out.x,out.z)
+		var basis:=Basis(Vector3.UP,yaw)*Basis(Vector3.RIGHT,-minf(.24,gap*.29/tall))
+		var xsize:=rng.randf_range(6.,14.)
+		relief.append(Transform3D(basis.scaled_local(Vector3(xsize,tall,width)),at))
+	# Разорванная линия скал у внешнего края ледника, ниже зоны прохода.
+	for j in 42:
+		var dist:=M.GL_LEN*(.03+.94*(j+rng.randf())/42.)
+		var u1:=M.GL_U0+dist/M.len_per_u(M.GL_U0)
+		var out:=M.outward(u1)
+		var at:=M.point(u1)+out*(M.GL_OUT+rng.randf_range(4.,8.))
+		var hi:=M.gl_h(dist,M.GL_OUT)
+		var low:=M.height(u1-.4)
+		var free:=hi-low
+		if free<16.: continue
+		at=_anchor(out,M.radius(u1)+M.GL_OUT,M.radius(u1-.4)-M.half_in(u1-.4),low+.52*free)
+		if not at.is_finite(): continue
+		var basis:=Basis(Vector3.UP,atan2(out.x,out.z))*Basis(Vector3.RIGHT,-.33)
+		relief.append(Transform3D(basis.scaled_local(Vector3(7.,free*.37,5.2)),at))
+	MTN.multi_chunks(self,forms[&"Buttress"],relief,830.,90.,mtn.rock_mat())
+	var s:=11.
+	while s<M.road_len()-14.:
+		var path:=M.road_at(s)
+		var side:=M.road_dir(s).cross(Vector3.UP).normalized()*(1. if rng.randf()<.5 else -1.)
+		var at:=path+side*(M.ROAD_HALF+rng.randf_range(1.7,3.1))
+		at.y=mtn._gy(at.x,at.z)
+		var yaw:=atan2(side.x,side.z)
+		ribs.append(_xf(at,Vector3(2.3,rng.randf_range(.8,2.7),1.6),yaw))
+		for j in 9:
+			var v:=path+side*rng.randf_range(M.ROAD_HALF-.53,M.ROAD_HALF+1.6)+M.road_dir(s)*rng.randf_range(-1.6,1.6)
+			v.y=mtn._gy(v.x,v.z)
+			var h:=rng.randf_range(.07,.33)
+			chips.append(_xf(v,Vector3(h*1.55,h*.62,h),yaw+rng.randf_range(-.5,.5)))
+		s+=rng.randf_range(3.,7.)
+	MTN.multi_chunks(self,forms[&"Buttress"],crags,340.,120.,mtn.rock_mat())
+	MTN.multi_chunks(self,forms[&"Spur"],ribs,560.,130.,mtn.rock_mat())
+	MTN.multi_chunks(self,forms[&"Shale"],chips,86.,55.,mtn.rock_mat())
+
+
+func _anchor(out:Vector3,inner:float,outer:float,y:float)->Vector3:
+	var at:=Vector3(M.CX,y,M.CZ)
+	var a:=at+out*inner
+	var b:=at+out*outer
+	if mtn._gy(a.x,a.z)<y or mtn._gy(b.x,b.z)>y: return Vector3.INF
+	for step in 7:
+		var mid:=a.lerp(b,.5)
+		if mtn._gy(mid.x,mid.z)>y: a=mid
+		else: b=mid
+	return a-out*.7

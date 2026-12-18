@@ -47,10 +47,10 @@ var _vis_k := 0.0                  ## насколько «утонул» в с�
 
 var _mound: Node3D
 var _mound_mat: ShaderMaterial
-var _label: Label3D
 var _dig_fx: GPUParticles3D
 var step_fx: GPUParticles3D
 var _swept_fx: CPUParticles3D
+var immersion:=0.0
 var powder := 0.0                 ## сопротивление снега под следующим шагом, 0…1
 var shallow := false               ## шаг 137: завалило неглубоко (у края лавины) — можно откопаться самому
 var _dig_hand := -1
@@ -305,18 +305,10 @@ func _ready() -> void:
 		cmi.scale = cl[1]
 		cmi.rotation.y = float(cl[2])
 		_mound.add_child(cmi)
-	_label = Label3D.new()
-	_label.font_size = 30
-	_label.outline_size = 9
-	_label.modulate = Color(1.0, 0.75, 0.6)
-	_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-	_label.no_depth_test = true
-	_label.position = Vector3(0, 2.0, 0)
-	_mound.add_child(_label)
 	_dig_fx = FX.particles(Color(0.95, 0.97, 1.0, 0.9), 26, 0.7, 0.07, 2.0, 4.5, Vector3(0, -9, 0), 50.0, true)
 	_dig_fx.position = Vector3(0, 0.5, 0)
 	add_child(_dig_fx)
-	step_fx = FX.particles(Color(0.95, 0.97, 1.0, 0.85), 9, 0.26, 0.045, 0.6, 1.7, Vector3(0, -7, 0), 62.0, true)
+	step_fx = FX.particles(Color(0.95, 0.97, 1.0, 0.85), 19, .37, .021, .44, 1.84, Vector3(0, -9.8, 0), 62.0, true)
 	step_fx.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	step_fx.visibility_range_end = 42.0
 	add_child(step_fx)
@@ -346,7 +338,16 @@ func _online() -> bool:
 	return Network.in_game and Network.is_online()
 
 
+## Drag grows faster at running speeds. Packing the trail restores traction.
+func trudging_factor(sprint:bool,carrying:bool,grade:float)->float:
+	var resistance:=powder*(.58+(.145 if sprint else 0.)+(.048 if carrying else 0.))
+	var grade_loss:=clampf(grade,-.27,.52)*powder*.22
+	return clampf(1.-resistance-grade_loss,.22 if sprint else .31,1.)
+
+
 func reset() -> void:
+	immersion=0.
+	powder=0.
 	climb = 0
 	_cl_data = {}
 	set_mpose(0)
@@ -971,30 +972,6 @@ func bot_throw_vel(power: float) -> Vector3:
 
 
 ## Подсказка внизу экрана (пусто — обычная)
-func hud_text() -> String:
-	if swept:
-		return "ЛАВИНА! Тебя несёт на спине… Куда вынесет — там и завалит"
-	if buried:
-		var t := "ЗАВАЛИЛО СНЕГОМ! Сам не выбраться — друг откопает (держать E рядом)"
-		if dig_progress > 0.02:
-			t += "\nТебя откапывают… %d%%" % roundi(dig_progress * 100.0)
-		return t
-	if _dig_target != null:
-		return "Откапываю друга… держи E  (%d%%)" % roundi(_dig_t / DIG_TIME * 100.0)
-	if held_bot != null:
-		return "Снежный робот брыкается в руках!  Q (держать) — швырнуть (разобьётся)     E — поставить"
-	if p.held_parcel == null and p.held_friend == null and p.held_limb == null and p.arms_count() > 0:
-		if buried_buddy() != null:
-			return "Держи E — откопать друга из-под снега"
-		if robot_near() != null:
-			return "E — схватить снежного робота"
-	return ""
-
-
-# ---------------------------------------------------------------------------
-#  Вид (у всех копий): плотный снежный сугроб, когда завален
-# ---------------------------------------------------------------------------
-
 func _surface(at: Vector3) -> float:
 	var lay = get_tree().get_first_node_in_group("snow_layer")
 	if lay:
@@ -1074,11 +1051,5 @@ func _process(delta: float) -> void:
 	var in_fp: bool = p == Network.local_player and p.fp_view
 	_mound.global_position = Vector3(p.global_position.x, _surface(p.global_position) - (0.34 if in_fp else 0.12), p.global_position.z)
 	_mound.scale = Vector3.ONE * (1.0 - dig_progress * 0.55)
-	var me = Network.local_player
-	if me == p:
-		_label.text = ""
-	else:
-		_label.text = "ЗАВАЛЕН!\nдержи E — откопать" + ("  %d%%" % roundi(dig_progress * 100.0) if dig_progress > 0.02 else "")
-	_label.visible = me != p and me != null and is_instance_valid(me) and me.global_position.distance_to(p.global_position) < 30.0
 	if not p.is_local:
 		dig_progress = maxf(dig_progress - delta * 0.05, 0.0)

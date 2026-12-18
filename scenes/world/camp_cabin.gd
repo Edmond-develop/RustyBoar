@@ -5,10 +5,7 @@ extends Node3D
 ##    E — присесть (camp_seat.gd), стол с лавками, двухъярусные нары, сундук, полки, поленница.
 ##    Стены изнутри — брёвна с волокнами и кольцами на торцах (cabin_decor.gd), гобелен, картины,
 ##    рога над камином, связки сушёных трав, лыжи, занавески. Внутри метели не видно — тихо и тепло.
-##  * Котелок у камина (camp_pot.gd): E — сварить похлёбку, потом каждый берёт миску.
-## Строит геометрию через помощники snow_waste.gd (box/cyl/beam/solid_box…).
-
-const POT := preload("res://scenes/world/camp_pot.gd")
+const WINTER := preload("res://scenes/world/winter_kit.gd")
 const SEAT := preload("res://scenes/world/camp_seat.gd")
 const D := preload("res://scenes/world/cabin_decor.gd")
 const CHECKPOINT := preload("res://scenes/world/checkpoint.gd")
@@ -20,10 +17,9 @@ const DOOR_W := 1.9               ## ширина дверного проёма
 const DOOR_H := 2.4
 var WIN_Z := [-1.8, 1.8]          ## окна на боковых стенах (вдоль u)
 var YARD_R := 13.0                ## радиус двора (частокол)
-var roof_kit: Mesh
-var sign_text := "ИЗБА «БОРЕЯ-4»\nкамин, похлёбка, тепло"
+var sign_text := "ИЗБА «БОРЕЯ-4»\nприют исследователей"
 var cp_title := "Лагерь «Борея-4»"
-var cp_sub := "Контрольная точка. За частоколом не дует; в избе — камин и похлёбка"
+var cp_sub := "Контрольная точка. За частоколом не дует; в избе — камин"
 const HEARTH_HEAL := 1.5          ## починка корпуса у камина, ед./с
 
 var waste: Node3D                 ## snow_waste.gd
@@ -32,7 +28,6 @@ var floor_c := Vector3.ZERO       ## середина пола избы
 var u := Vector3.FORWARD          ## к двери (по ветру)
 var r := Vector3.RIGHT            ## вбок
 var fire_pos := Vector3.ZERO
-var pot: Node3D
 var seats: Array[Node3D] = []
 
 const HEARTH_MODEL := preload("res://scenes/world/heat_source.gd")
@@ -122,7 +117,9 @@ func _cabin(gmin: float) -> void:
 	waste.box(Vector3(HALF_W * 2.0 + 0.3, fh, HALF_D * 2.0 + 0.3), L(0, -fh * 0.5 - 0.02, 0), b, "cab_stone")
 	# коллизия фундамента — ровно под стенами (без выступа-порожка у двери)
 	waste.solid_box(L(0, -fh * 0.5 - 0.01, 0), Vector3(HALF_W * 2.0 + 0.3, fh, HALF_D * 2.0), b, sb)
-	waste.box(Vector3(HALF_W * 2.0 - 0.3, 0.06, HALF_D * 2.0 - 0.3), L(0, 0.03, 0), b, "cab_floor")
+	var key := "Refuge" if HALF_W<5. else ("Lodge" if HALF_W>7. else "Homestead")
+	var shell := WINTER.put(self,key,floor_c,b)
+	shell.lod_bias = .88
 	# крыльцо: ступеньки (для вида) и пологий пандус под ними (по нему и ходят)
 	var e := L(0, 0, HALF_D + 3.0)
 	var drop: float = floor_c.y - waste.ground(e.x, e.z)
@@ -146,13 +143,6 @@ func _cabin(gmin: float) -> void:
 	waste.solid_box(L(rc.x, rc.y, rc.z), Vector3(DOOR_W + 0.6, 0.2, ramp_len), b * Basis(Vector3.RIGHT, ang), sb)
 	# стены из брёвен (и снаружи, и изнутри — одни и те же брёвна), коллизия — плиты
 	var th := 0.32
-	var side_holes: Array = []
-	for z in WIN_Z:
-		side_holes.append(Vector2(z, 1.4))
-	_log_wall(L(0, 0, -HALF_D), r, HALF_W * 2.0, -u, [])
-	_log_wall(L(-HALF_W, 0, 0), u, HALF_D * 2.0, -r, side_holes)
-	_log_wall(L(HALF_W, 0, 0), u, HALF_D * 2.0, r, side_holes)
-	_log_wall(L(0, 0, HALF_D), r, HALF_W * 2.0, u, [Vector2(0.0, DOOR_W)], true)
 	waste.solid_box(L(0, WALL_H * 0.5, -HALF_D), Vector3(HALF_W * 2.0, WALL_H, th), b, sb)
 	waste.solid_box(L(-HALF_W, WALL_H * 0.5, 0), Vector3(th, WALL_H, HALF_D * 2.0), b, sb)
 	waste.solid_box(L(HALF_W, WALL_H * 0.5, 0), Vector3(th, WALL_H, HALF_D * 2.0), b, sb)
@@ -161,54 +151,21 @@ func _cabin(gmin: float) -> void:
 	for s in [-1.0, 1.0]:
 		waste.solid_box(L(s * (dh + seg * 0.5), WALL_H * 0.5, HALF_D), Vector3(seg, WALL_H, th), b, sb)
 	waste.solid_box(L(0, (DOOR_H + WALL_H) * 0.5, HALF_D), Vector3(DOOR_W, WALL_H - DOOR_H, th), b, sb)
-	# дверная коробка и распахнутая внутрь дверь
-	for s in [-1.0, 1.0]:
-		waste.box(Vector3(0.12, DOOR_H, 0.46), L(s * (dh + 0.04), DOOR_H * 0.5, HALF_D), b, "wood_dark")
-	waste.box(Vector3(DOOR_W + 0.3, 0.16, 0.46), L(0, DOOR_H + 0.05, HALF_D), b, "wood_dark")
-	waste.box(Vector3(DOOR_W + 0.2, 0.06, 0.5), L(0, 0.04, HALF_D), b, "wood_dark")
-	var dl_len := DOOR_W - 0.1
-	var dz := HALF_D - 0.3
-	waste.box(Vector3(dl_len, DOOR_H - 0.1, 0.07), L(dh + dl_len * 0.5 + 0.08, (DOOR_H - 0.1) * 0.5, dz), b, "wood")
-	for k in 4:
-		waste.box(Vector3(0.03, DOOR_H - 0.2, 0.08), L(dh + 0.08 + dl_len * (k + 0.5) / 4.0, (DOOR_H - 0.1) * 0.5, dz), b, "wood_dark")
-	for y in [0.45, DOOR_H - 0.5]:
-		waste.box(Vector3(dl_len * 0.7, 0.07, 0.09), L(dh + 0.08 + dl_len * 0.35, y, dz), b, "iron")
-	waste.sph(0.05, L(dh + dl_len - 0.05, 1.1, dz - 0.07), b, "iron", 6)
-	# окна на боковых стенах: снаружи — тёплый свет, ставни и белые наличники; внутри — синий вечер и занавески
-	for s in [-1.0, 1.0]:
-		for z in WIN_Z:
-			_window(s, z)
-	# крыша (вальмовая) со снегом и потолок с балками
-	if roof_kit:
-		var shell := MeshInstance3D.new()
-		shell.mesh = roof_kit
-		shell.transform = Transform3D(b, floor_c)
-		shell.lod_bias = 0.72
-		add_child(shell)
-	else:
-		var rs := Vector3((HALF_W + 0.7) * 1.4142, 1.0, (HALF_D + 0.7) * 1.4142)
-		var roof := CylinderMesh.new()
-		roof.top_radius = 0.0
-		roof.bottom_radius = 1.0
-		roof.height = 1.0
-		roof.radial_segments = 4
-		roof.rings = 1
-		waste.put(roof, Transform3D(Basis(r * rs.x, Vector3.UP * 2.4, u * rs.z) * Basis(Vector3.UP, PI * 0.25), L(0, WALL_H + 1.2, 0)), "wood_dark")
-		waste.put(roof, Transform3D(Basis(r * rs.x * 0.92, Vector3.UP * 2.2, u * rs.z * 0.92) * Basis(Vector3.UP, PI * 0.25), L(0, WALL_H + 1.38, 0)), "snowblock")
-	waste.box(Vector3(HALF_W * 2.0, 0.08, HALF_D * 2.0), L(0, WALL_H, 0), b, "cab_floor")
-	waste.solid_box(L(0, WALL_H + 0.1, 0), Vector3(HALF_W * 2.0 + 0.4, 0.2, HALF_D * 2.0 + 0.4), b, sb)
-	for z in [-3.0, -1.0, 1.0, 3.0]:
-		waste.beam(L(-HALF_W, WALL_H - 0.12, z), L(HALF_W, WALL_H - 0.12, z), 0.12, "cab_logs", 8)
-	# труба и дым
-	var fz := -HALF_D + 0.5
-	waste.box(Vector3(1.0, 2.9, 0.9), L(0, WALL_H + 1.6, fz), b, "cab_stone")
-	waste.box(Vector3(1.15, 0.12, 1.05), L(0, WALL_H + 3.05, fz), b, "cab_stone")
+	# Snow on the roof follows each pitch. The door cutout remains 1.9 × 2.4 m.
+	var slope := .57 if HALF_W<5. else (.39 if HALF_W>7. else .46)
+	var ridge := WALL_H+HALF_W*slope+.45
+	var span := HALF_W+.61
+	for side in [-1.,1.]:
+		var pitch := b*Basis(Vector3.BACK,-side*atan(slope))
+		waste.solid_box(L(side*span*.5,ridge-.5*span*slope+.09,0),Vector3(span*sqrt(1.+slope*slope),.39,HALF_D*2.+1.46),pitch,sb)
+	waste.solid_box(L(0,WALL_H+.05,0),Vector3(HALF_W*2.,.18,HALF_D*2.),b,sb)
+	var fz := -HALF_D+.5
+	waste.solid_box(L(0,ridge+.64,fz),Vector3(.88,1.04,.87),b,sb)
 	var smoke := FX.particles(Color(0.55, 0.55, 0.58, 0.45), 40, 4.0, 0.9, 0.6, 1.2, Vector3(0.6, 0.6, 0.0), 12.0, false)
-	smoke.position = L(0, WALL_H + 3.2, fz)
+	smoke.position = L(0,ridge+1.14,fz)
 	smoke.emitting = true
 	add_child(smoke)
 	# фонарь над дверью
-	waste.box(Vector3(0.25, 0.3, 0.25), L(0, 2.75, HALF_D + 0.35), b, "lamp")
 	var dl := OmniLight3D.new()
 	dl.light_color = Color(1.0, 0.75, 0.4)
 	dl.light_energy = 1.6
@@ -217,95 +174,14 @@ func _cabin(gmin: float) -> void:
 	add_child(dl)
 	var sign := Label3D.new()
 	sign.text = sign_text
-	sign.font_size = 30
-	sign.outline_size = 9
-	sign.modulate = Color(1.0, 0.85, 0.55)
-	sign.billboard = BaseMaterial3D.BILLBOARD_FIXED_Y
-	sign.position = L(0, 3.5, HALF_D + 0.5)
-	if roof_kit:
-		sign.billboard = BaseMaterial3D.BILLBOARD_DISABLED
-		sign.transform = Transform3D(b, L(0, 3.46, 3.683))
-		sign.font_size = 56
-		sign.pixel_size = 0.004
-		sign.outline_size = 2
-		sign.visibility_range_end = 48.0
+	sign.font_size = 52
+	sign.pixel_size = .0038
+	sign.modulate = Color("ffedc5")
+	sign.outline_size = 0
+	sign.transform = Transform3D(b,L(0,3.54,HALF_D+.414))
+	sign.visibility_range_end = 48.
 	add_child(sign)
 
-
-## Окно в боковой стене s (−1 — левая, +1 — правая) в точке z вдоль u
-func _window(s: float, z: float) -> void:
-	var b := B()
-	var wx := s * HALF_W
-	var cy := 1.6
-	# стекло: снаружи тёплое, изнутри — холодный вечер за окном
-	waste.box(Vector3(0.03, 0.84, 1.36), L(wx + s * 0.05, cy, z), b, "window")
-	waste.box(Vector3(0.03, 0.84, 1.36), L(wx - s * 0.05, cy, z), b, "window_in")
-	# переплёт
-	waste.box(Vector3(0.14, 0.05, 1.36), L(wx, cy, z), b, "wood_dark")
-	waste.box(Vector3(0.14, 0.84, 0.05), L(wx, cy, z), b, "wood_dark")
-	# снаружи: белый наличник с «кокошником» и синие ставни
-	var o := wx + s * 0.22
-	waste.box(Vector3(0.06, 0.1, 1.7), L(o, cy + 0.5, z), b, "cream")
-	waste.box(Vector3(0.06, 0.1, 1.7), L(o, cy - 0.5, z), b, "cream")
-	for q in [-1.0, 1.0]:
-		waste.box(Vector3(0.06, 1.1, 0.1), L(o, cy, z + q * 0.8), b, "cream")
-	var kb := b * Basis(Vector3.RIGHT, PI * 0.25)
-	waste.box(Vector3(0.05, 0.42, 0.42), L(o, cy + 0.62, z), kb, "cream")
-	waste.box(Vector3(0.08, 0.14, 0.14), L(o + s * 0.02, cy + 0.62, z), kb, "shutter")
-	waste.box(Vector3(0.2, 0.06, 1.8), L(wx + s * 0.25, cy - 0.58, z), b, "wood_dark")
-	for q in [-1.0, 1.0]:
-		var hinge: float = z + q * 0.85
-		waste.box(Vector3(0.05, 0.86, 0.66), L(o + s * 0.03, cy, hinge + q * 0.33), b, "shutter")
-		waste.box(Vector3(0.06, 0.06, 0.5), L(o + s * 0.06, cy + 0.25, hinge + q * 0.33), b, "cream")
-		waste.box(Vector3(0.06, 0.06, 0.5), L(o + s * 0.06, cy - 0.25, hinge + q * 0.33), b, "cream")
-	# изнутри: подоконник, карниз и занавески
-	var i := wx - s * 0.24
-	waste.box(Vector3(0.24, 0.05, 1.6), L(i, cy - 0.47, z), b, "wood")
-	waste.beam(L(i - s * 0.04, cy + 0.6, z - 1.0), L(i - s * 0.04, cy + 0.6, z + 1.0), 0.018, "iron", 5)
-	for q in [-1.0, 1.0]:
-		for k in 3:
-			waste.box(Vector3(0.04, 1.15, 0.13), L(i - s * (0.04 + 0.025 * (k % 2)), cy + 0.02, z + q * (0.62 + k * 0.11)), b, "curtain")
-	waste.box(Vector3(0.05, 0.2, 1.9), L(i - s * 0.07, cy + 0.5, z), b, "curtain")
-
-
-## Стена из горизонтальных брёвен; holes — проёмы (x вдоль стены, ширина), door — с дверным проёмом
-func _log_wall(mid: Vector3, along: Vector3, length: float, out: Vector3, holes: Array, door := false) -> void:
-	var n := 10
-	for k in n:
-		var y := 0.16 + k * (WALL_H - 0.1) / n
-		var segs: Array = [[-length * 0.5 - 0.25, length * 0.5 + 0.25]]
-		for h in holes:
-			var hx: float = h.x
-			var hw: float = h.y * 0.5
-			var in_hole := false
-			if door:
-				in_hole = y < DOOR_H - 0.1
-			else:
-				in_hole = y > 1.1 and y < 2.05
-			if not in_hole:
-				continue
-			var ns: Array = []
-			for sgm in segs:
-				if hx - hw > sgm[0]:
-					ns.append([sgm[0], minf(sgm[1], hx - hw)])
-				if hx + hw < sgm[1]:
-					ns.append([maxf(sgm[0], hx + hw), sgm[1]])
-			segs = ns
-		for sgm in segs:
-			var a: Vector3 = mid + along * float(sgm[0]) + Vector3.UP * y + out * 0.02
-			var e: Vector3 = mid + along * float(sgm[1]) + Vector3.UP * y + out * 0.02
-			waste.beam(a, e, 0.17, "cab_logs", 10)
-		# пакля между брёвнами — светлая полоска
-		if k > 0:
-			for sgm in segs:
-				var a2: Vector3 = mid + along * float(sgm[0]) + Vector3.UP * (y - 0.145)
-				var e2: Vector3 = mid + along * float(sgm[1]) + Vector3.UP * (y - 0.145)
-				waste.beam(a2, e2, 0.105, "herb_y", 6)
-
-
-# ---------------------------------------------------------------------------
-#  Внутри: камин, место у огня, стол, нары, сундук, полки, поленница, лампы
-# ---------------------------------------------------------------------------
 
 func _interior() -> void:
 	var b := B()
@@ -338,12 +214,6 @@ func _interior() -> void:
 		waste.cyl(0.035, 0.035, 0.22, L(s * 1.3, 2.08, fz + 0.35), b, "candle", 8)
 		waste.sph(0.025, L(s * 1.3, 2.22, fz + 0.35), b, "lamp", 6)
 		waste.cyl(0.07, 0.07, 0.18, L(s * 0.75, 2.06, fz + 0.35), b, "jar_r" if s < 0 else "jar_y", 8)
-	# котелок на очаге
-	pot = Node3D.new()
-	pot.set_script(POT)
-	pot.name = "CampPot"
-	pot.position = L(-0.88, 0.1, fz + 0.74)
-	add_child(pot)
 	# ковёр перед камином и подушки полукругом — сесть у огня
 	var rz := -1.8
 	waste.box(Vector3(4.6, 0.02, 3.0), L(0, 0.07, rz), b, "rug_red")

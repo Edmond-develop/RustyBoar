@@ -229,14 +229,20 @@ static func sp_edges(s: float) -> Vector2:
 
 
 ## Высота дна пропасти в точке (NAN — точка не в пропасти)
-static func sp_carve(x: float, z: float, pad := 0.0) -> float:
+static func sp_carve(x: float, z: float, pad := 0.0, rock_y:=NAN) -> float:
 	var q := sp_local(x, z)
 	if is_nan(q.x) or q.x < -pad or q.x > SP_LEN + pad:
 		return NAN
 	var e := sp_edges(q.x)
-	if q.y < e.x - pad or q.y > e.y + pad:
-		return NAN
-	return lerpf(height(SP_U0), height(sp_u1()), clampf(q.x / SP_LEN, 0.0, 1.0)) - SP_DEPTH + sin(q.x * 0.4) * sin(q.y * 0.33) * 2.0
+	var outside:=maxf(e.x-q.y,q.y-e.y)
+	var floor_h:=lerpf(height(SP_U0),height(sp_u1()),clampf(q.x/SP_LEN,0.,1.))-SP_DEPTH
+	floor_h+=sin(q.x*.4)*sin(q.y*.33)*2.
+	if outside<=pad: return floor_h
+	if is_nan(rock_y): return NAN
+	var span:=7.4+1.53*sin(q.x*.37)+1.08*cos(q.x*.09)
+	if outside>span: return NAN
+	var v:=smoothstep(0.,span,outside)
+	return lerpf(floor_h,rock_y,v)+sin(PI*v)*(4.1*sin(q.x*.37+outside)+2.4*sin(q.x*1.2))
 
 
 ## Шаг 86: ледник со скрытыми трещинами (вместо парового котла). Поле вдоль тропы, шире её:
@@ -287,12 +293,16 @@ static func gl_line(s: float) -> float:
 static func gl_h(s: float, lat: float) -> float:
 	var k := smoothstep(0.0, 10.0, s) * smoothstep(GL_LEN, GL_LEN - 10.0, s)
 	var wav := 0.28 * sin(s * 0.19 + lat * 0.11) + 0.18 * sin(s * 0.07 - lat * 0.23) + 0.35 * (1.0 - clampf(lat * lat / 200.0, 0.0, 1.0))
-	var base := gl_line(s) + wav * k
+	var wind:=sin(.64*s+.21*lat+.7*sin(.31*lat))*.054+.036*sin(.83*lat-.47*s)
+	var drift:=smoothstep(6.,19.,absf(lat))*(.55+.45*sin(.35*lat+.19*s))
+	var base:=gl_line(s)+(wav+wind+drift)*k
 	var u := GL_U0 + s / len_per_u(GL_U0)
 	var end_s := smoothstep(0.0, 38.0, s) * smoothstep(GL_LEN, GL_LEN - 38.0, s)
 	var trail_edge := half_out(clampf(u, 0.0, 1.0)) + 2.0
 	var out_drop := pow(maxf(lat - 9.0, 0.0) / maxf(GL_OUT - 9.0, 0.1), 1.35) * 30.0
-	var h_target := base - out_drop
+	var shear:=smoothstep(8.5,GL_OUT,lat)*k
+	var breaks:=sin(.16*s+.39*lat)+.36*cos(.48*s-.72*lat)+.26*sin(s*1.22)
+	var h_target:=base-out_drop+shear*(4.1*breaks+1.4*wind)
 	if lat > trail_edge:
 		var pt := point(u) + outward(u) * lat
 		var g_under := _ground_raw(pt.x, pt.z, 0.0, 0.0)
@@ -383,7 +393,7 @@ static func _gl_ctr(c: Array, lat: float, t: float) -> float:
 			ctr += wa * (0.6 * sin(ph) + 0.3 * sin(ph * 2.1 + 2.0) + 0.12 * sin(ph * 4.3 + 0.5))
 		_:
 			ctr += wa * sin(ph)
-	return ctr
+	return ctr+.062*sin(lat*3.18+ph)+.037*sin(lat*6.2+ph*.43)
 
 
 ## Как gl_span, но и за концом трещины — точка (её край), чтобы полосы снега стыковались
@@ -411,7 +421,7 @@ static func gl_span(c: Array, lat: float) -> Vector2:
 	var ph2 := float(c[13])
 	# вздутия и перехваты (плавные), мелкая рвань края
 	var mod := 1.0 + float(c[11]) * sin(TAU * t * float(c[12]) * 0.5 + ph2) + 0.16 * sin(lat * 0.7 + ph2 * 2.0) + 0.08 * sin(lat * 1.9 + ph2)
-	var rag := 1.0 + 0.06 * sin(lat * 2.3 + ph2) * sin(lat * 0.9)
+	var rag:=1.+.083*sin(lat*2.3+ph2)*sin(lat*.9)+.049*sin(lat*4.8+ph2*1.4)
 	var hw := maxf(float(c[3]) * 0.5 * prof * mod * rag, 0.0)
 	# края не параллельны: одна сторона «гуляет» отдельно
 	var asym := 0.12 * float(c[3]) * sin(lat * 0.45 + ph2 * 3.0) * prof
@@ -442,8 +452,17 @@ static func gl_crack_at(s: float, lat: float, pad := 0.0) -> int:
 ## Рельеф под ледником: внутри — чуть ниже поверхности (у трещин глубоко), снаружи — плавный снежно-каменистый откос без обрыва у торцов
 static func gl_carve(x: float, z: float, base_h := NAN) -> float:
 	var q := gl_local(x, z)
-	if is_nan(q.x) or q.x < 0.0 or q.x > GL_LEN or q.y < -GL_IN + 0.4:
-		return NAN
+	if is_nan(q.x) or q.x < 0.0 or q.x > GL_LEN: return NAN
+	# Сопряжение ледника со скалой. Раньше по всей длине трассы
+	# обрывалось до сотни метров на одном ребре сетки.
+	if q.y < -GL_IN+.4:
+		if is_nan(base_h): return NAN
+		var distance:=-GL_IN+.4-q.y
+		var width_in:=5.8+1.24*sin(q.x*.16)+.68*sin(q.x*.64)
+		if distance>width_in: return NAN
+		var f:=smoothstep(0.,width_in,distance)
+		var talus:=gl_h(q.x,-GL_IN)-.52
+		return lerpf(talus,base_h,f)+sin(PI*f)*(1.8*sin(q.x*.76)+.82*cos(q.x*1.41))
 	var u_near := clampf(GL_U0 + q.x / len_per_u(GL_U0), 0.0, 1.0)
 	var trail_edge := half_out(u_near) + 2.0
 	var trail_in := -half_in(u_near) - 2.0
@@ -531,7 +550,12 @@ static func _ground_raw(x: float, z: float, n1: float, n2: float) -> float:
 	# скалы предвершины: горизонтальные пласты и перекрученные выступы (без радиальных полос)
 	var shelf_w := sin(r * 0.24 + n1 * 4.5 + a * 2.0) * 3.2
 	var cross_w := cos((dx + dz) * 0.045 + n1 * 3.0) * 3.4
-	var rock := n1 * 9.5 + n2 * 3.0 + shelf_w + cross_w
+	# Водоразделы опускаются от вершины под разными углами. Деформация
+	# затухает на обоих краях полки, сохраняя траекторию подъёма.
+	var spur:=a*13.+1.8*sin(5.*a+.6)+r*.039+n1*1.7
+	var rib:=1.-absf(sin(spur))
+	var chute:=absf(sin(2.27*spur+.066*(dx-dz)+n2))
+	var rock:=n1*12.+n2*4.3+shelf_w+cross_w+14.*(rib*rib-.17)+6.*(chute-.51)
 	if uo < 0.0:
 		var u0 := a / (TAU * TURNS)
 		var d := r - radius(u0) - half_out(u0)
@@ -553,7 +577,7 @@ static func _ground_raw(x: float, z: float, n1: float, n2: float) -> float:
 		if span <= 0.5:
 			return H_SP
 		var t2 := clampf((d_o - half_in(uo)) / span, 0.0, 1.0)
-		return lerpf(height(uo), H_SP, cliff(t2)) + rock * sin(PI * t2) * 0.7
+		return _weathered(height(uo),H_SP,t2,rock*.85,spur)
 	var d_o2 := radius(uo) - r
 	var d_i := r - radius(ui)
 	if d_o2 <= half_in(uo):
@@ -562,7 +586,17 @@ static func _ground_raw(x: float, z: float, n1: float, n2: float) -> float:
 		return _shelf(ui, n2)
 	var span2 := (radius(uo) - half_in(uo)) - (radius(ui) + half_out(ui))
 	var t3 := clampf((d_o2 - half_in(uo)) / maxf(span2, 0.5), 0.0, 1.0)
-	return lerpf(height(uo), height(ui), cliff(t3)) + rock * sin(PI * t3)
+	return _weathered(height(uo),height(ui),t3,rock,spur)
+
+
+static func _weathered(low:float,high:float,t:float,rock:float,phase:float)->float:
+	var f:=clampf(t,0.,1.)
+	var blend:=sin(PI*f)
+	var fault:=.107*sin(phase)+.054*sin(phase*1.7+f*7.)
+	var v:=clampf(f+blend*fault,0.,1.)
+	var h:=lerpf(low,high,lerpf(cliff(v),smoothstep(0.,1.,v),.42))
+	var bed:=h*.26+.3*rock+.8*sin(phase)
+	return h+blend*(rock+2.25*sin(bed)+1.2*sin(bed*2.15+.7))
 
 
 ## Полка (с трещиной поперёк)
@@ -898,10 +932,14 @@ static func road_shape(x: float, z: float, h: float, n2: float) -> float:
 	var ry := rn.y
 	# у Плеча и у подножия — их площадки
 	if d <= ROAD_HALF:
-		return ry + n2 * 0.06
+		var edge:=smoothstep(ROAD_HALF-2.8,ROAD_HALF,d)
+		return ry+n2*.06+edge*(.13+.105*sin(.75*x+.45*z)+.14*n2)
 	var dd := d - ROAD_HALF
-	var hf := ry - dd * K_FILL - dd * dd * 0.004 - 0.25
-	var hc := ry + 0.4 + dd * K_CUT
+	var shoulder:=.13+.105*sin(.75*x+.45*z)+.14*n2
+	var knoll:=(sin(.26*x+.11*z)+.54*cos(.41*z-.16*x)+n2)*smoothstep(.2,8.,dd)
+	var slope:=dd*smoothstep(-1.3,1.9,dd)
+	var hf:=ry+shoulder-slope*K_FILL-dd*dd*.004+knoll*1.52
+	var hc:=ry+shoulder+slope*K_CUT+knoll*2.8
 	if h < hf:
 		return hf
 	if h > hc:

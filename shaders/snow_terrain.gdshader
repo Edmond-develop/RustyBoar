@@ -29,7 +29,9 @@ uniform sampler2D hill_rock_tex : source_color, filter_linear_mipmap_anisotropic
 uniform sampler2D hill_rock_nrm : filter_linear_mipmap_anisotropic, repeat_enable;
 uniform float hill_rock_on = 0.0;
 
+uniform float detail_range = 1.;
 uniform float ground_scale = 0.3;     // плиток на метр: 0.3 — плитка ~3.3 м
+uniform vec2 meadow_spawn;
 uniform float rock_scale = 0.18;
 uniform float normal_strength = 1.1;
 
@@ -119,9 +121,11 @@ vec3 tri_nrm(sampler2D t, vec3 p, vec3 w) {
 	return r;
 }
 
+#include "res://shaders/drift.gdshaderinc"
+
 void vertex() {
 	world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
-	world_normal = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
+	world_normal = surface_normal(mat3(MODEL_MATRIX), NORMAL);
 }
 
 void fragment() {
@@ -129,7 +133,7 @@ void fragment() {
 	if (!FRONT_FACING) {
 		N = -N;
 	}
-	float cam_dist = length(CAMERA_POSITION_WORLD - world_pos);
+	float cam_dist = length(CAMERA_POSITION_WORLD - world_pos) / detail_range;
 	float n_lod = 1.0 - smoothstep(45.0, 210.0, cam_dist);
 	float cliff_nlod = 1.0 - smoothstep(80.0, 360.0, cam_dist);
 	vec2 gp = world_pos.xz * ground_scale;
@@ -177,11 +181,9 @@ void fragment() {
 		// На стене Снежной горы с hill_rock_on пропускаем лишние cliff_tex/rock_tex/big_rock чтения
 		float hill_only = (hill_rock_on > 0.5) ? step(0.96, wall_band) : 0.0;
 		if (cliff_k < 0.98 && hill_only < 0.5) {
-			vec3 rp = world_pos * rock_scale;
-			rock_col = tri_tex(rock_tex, rp, w) * mix(rock_tint, alien_rock_tint, meadow);
-			if (n_lod > 0.01 && cliff_k < 0.85) {
-				rock_pert = tri_nrm(rock_nrm, rp, w) * n_lod;
-			}
+			float folds = vnoise(world_pos.xz*.023 + world_pos.y*vec2(.036,-.018));
+			rock_col = exposed_stone(rock_tex,rock_nrm,world_pos,N,rock_scale,n_lod,folds,rock_pert);
+			rock_col *= mix(rock_tint, alien_rock_tint, meadow)*mix(.74,1.22,folds);
 		}
 
 		// стены ущелий каньона — синий слоистый лёд с трещинами
@@ -289,21 +291,9 @@ void fragment() {
 	vec2 soil_n = vec2(0.0);
 	float may_scorch = step(crash_nose.y - 45.0, world_pos.z);
 	if (rock < 0.995) {
-		vec3 snow = tex2(snow_tex, gp * 0.8, n_lod) * snow_tint;
-		vec2 snow_n = n_lod > 0.01 ? nrm2(snow_nrm, gp * 0.8, n_lod) * n_lod : vec2(0.0);
-		if (snow2_on > 0.5) {
-			float north_snow = smoothstep(10.0, -60.0, world_pos.z) * 0.35;
-			float hk = max(max(smoothstep(35.0, 100.0, world_pos.y), in_val * 0.72), north_snow);
-			float w2 = hk * (0.48 + 0.46 * vnoise(world_pos.xz * 0.025 + 13.0));
-			if (w2 > 0.001) {
-				vec3 s2 = tex2(snow2_tex, gp * 0.46, n_lod) * snow_tint * 1.06;
-				float drift = smoothstep(0.22, 0.78, big * 0.62 + n * 0.38);
-				snow = mix(snow, s2 * mix(vec3(0.86, 0.93, 1.0), vec3(1.05, 1.03, 1.0), drift), w2);
-				if (n_lod > 0.01) {
-					snow_n = mix(snow_n, nrm2(snow2_nrm, gp * 0.46, n_lod) * 1.2 * n_lod, w2);
-				}
-			}
-		}
+		vec3 snow;
+		vec2 snow_n;
+		snowfield(world_pos,n_lod,in_val,snow,snow_n);
 		if (meadow > 0.001 || may_scorch > 0.5) {
 			soil = tex2(soil_tex, gp * 1.3, n_lod) * soil_tint;
 			soil_n = n_lod > 0.01 ? nrm2(soil_nrm, gp * 1.3, n_lod) * n_lod : vec2(0.0);
@@ -311,21 +301,39 @@ void fragment() {
 		ground = snow;
 		ground_n = snow_n;
 		if (meadow > 0.001) {
-			vec3 moss = tex2(moss_tex, gp, n_lod) * moss_tint;
-			vec2 moss_n = n_lod > 0.01 ? nrm2(moss_nrm, gp, n_lod) * 0.7 * n_lod : vec2(0.0);
-			float patch = vnoise(world_pos.xz * 0.09 + 7.0);
-			float bare = smoothstep(0.6, 0.78, vnoise(world_pos.xz * 0.06 + 3.0) * 0.7 + n * 0.3);
-			float lichen = smoothstep(0.74, 0.86, patch);
-			vec3 violet = dot(moss, vec3(0.3, 0.5, 0.2)) * violet_color * 3.2;
-			vec3 meadow_col = mix(moss, violet, lichen * 0.5);
-			meadow_col = mix(meadow_col, soil, bare);
-			vec2 meadow_n = mix(moss_n, soil_n, bare);
+			// Crushed stone and exposed earth bleed into low patches of moss.
+			vec2 world = world_pos.xz;
+			vec3 climate = textureLod(wind_field,world*.0041,2.4).rgb-.5;
+			vec2 uv = world*.225+climate.gb*.62;
+			vec2 cross_uv = vec2(.6*uv.x+.8*uv.y,.6*uv.y-.8*uv.x)*2.21;
+			vec3 moss = texture(moss_tex,uv).rgb;
+			vec3 fine = texture(moss_tex,cross_uv).rgb;
+			moss = mix(moss,fine,smoothstep(-.32,.37,climate.r)) * moss_tint;
+			vec2 moss_n = texture(moss_nrm,uv).rg*2.-1.;
+			vec2 fine_n = texture(moss_nrm,cross_uv).rg*2.-1.;
+			moss_n = mix(moss_n,vec2(.6*fine_n.x-.8*fine_n.y,.8*fine_n.x+.6*fine_n.y),smoothstep(-.32,.37,climate.r));
+			vec3 gravel = texture(moraine,world*.44+climate.bg*.21).rgb-.5;
+			float gap = vnoise(world*.21+climate.rg);
+			float clearing = 1.-smoothstep(1.2,5.1,length(world-meadow_spawn)+gap*1.3);
+			float path = 1.-smoothstep(.85,3.8,abs(world.x-meadow_spawn.x+1.-sin(world.y*.121)*2.)+gap*1.12);
+			float bare = smoothstep(.32,.68,.27+.27*gap+.56*climate.g+.47*climate.r+gravel.r*.22+max(clearing,path)*.39);
+			float lichen = smoothstep(.04,.31,climate.b+.31*(gap-.5));
+			float lum = dot(moss,vec3(.29,.55,.16));
+			vec3 foliage = mix(moss,lum*vec3(.78,1.04,.63),.39+lichen*.27);
+			foliage = mix(foliage,lum*violet_color*2.7,smoothstep(.33,.51,climate.r)*.45);
+			vec3 dirt = mix(soil*vec3(.81,.8,.86),vec3(.225,.179,.127),.24);
+			float stones = smoothstep(-.02,.16,gravel.r);
+			vec3 meadow_col = mix(foliage,dirt,bare);
+			meadow_col = mix(meadow_col,vec3(.176,.138,.093)*(.58+gravel.r),stones*(.06+.53*bare)*smoothstep(.21,.78,gap+climate.b*.47));
+			meadow_col *= clamp(1.05+gravel.r*.61+climate.g*.37,.71,1.31);
+			vec2 meadow_n = mix(moss_n*.43,soil_n*.57,bare) + gravel.gb*(.38+.96*bare)*n_lod;
 			snow_left = clamp((1.0 - meadow) * 1.6 - (moss.g * 2.0 - 0.3) * 0.4, 0.0, 1.0);
 			snow_left = smoothstep(0.35, 0.65, snow_left);
 			ground = mix(meadow_col, snow, snow_left);
 			ground_n = mix(meadow_n, snow_n, snow_left);
 		}
 	}
+	if(rock>.002) rock_col*=clamp(1.+bedrock(world_pos,N,cliff_nlod,rock_pert)*1.46,.4,1.3);
 	vec3 col = mix(ground, rock_col, rock);
 	vec3 pert = mix(vec3(ground_n.x, 0.0, ground_n.y), rock_pert * 1.25, rock);
 
@@ -354,6 +362,7 @@ void fragment() {
 
 	// --- Нормаль: наклон из текстур поверх формы рельефа (затухает вдали, не выворачивая нормаль вниз) ---
 	float snowy = (1.0 - meadow) * (1.0 - rock) + snow_left * meadow;
+	wind_crust(world_pos, snowy, n_lod, col, pert);
 	vec3 nw = normalize(N + pert * normal_strength * mix(0.85, 1.52, snowy));
 	NORMAL = normalize((VIEW_MATRIX * vec4(nw, 0.0)).xyz);
 

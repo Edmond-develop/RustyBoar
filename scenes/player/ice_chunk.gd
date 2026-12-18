@@ -15,7 +15,7 @@ static func build(seed: int, mat: Material, inner: bool = false) -> ArrayMesh:
 		var up := rng.randf_range(0.35, 0.95)
 		var dir := Vector3(cos(a) * (1.0 - up), up, sin(a) * (1.0 - up)).normalized()
 		var base := Vector3(dir.x * 0.78, 0.25 + dir.y * 0.78, dir.z * 0.72)
-		_shard(st, rng, base, dir, rng.randf_range(0.22, 0.45), rng.randf_range(0.06, 0.11), inner)
+		_shard(st, rng, base, dir, rng.randf_range(.19,.35), rng.randf_range(0.06, 0.11), inner)
 	# сосульки по нижнему краю «пуза»
 	for k in rng.randi_range(6, 9):
 		var a2 := rng.randf() * TAU
@@ -45,36 +45,38 @@ static func _body(st: SurfaceTool, rng: RandomNumberGenerator, inner: bool = fal
 	tris = [[0, 11, 5], [0, 5, 1], [0, 1, 7], [0, 7, 10], [0, 10, 11], [1, 5, 9], [5, 11, 4], [11, 10, 2],
 		[10, 7, 6], [7, 1, 8], [3, 9, 4], [3, 4, 2], [3, 2, 6], [3, 6, 8], [3, 8, 9], [4, 9, 5], [2, 4, 11],
 		[6, 2, 10], [8, 6, 7], [9, 8, 1]]
-	# одно деление — 80 граней: ещё «гранёно», но уже не шар-многогранник
-	var mids := {}
-	var nt: Array = []
-	for tr in tris:
-		var m: Array = []
-		for e in 3:
-			var a: int = tr[e]
-			var b: int = tr[(e + 1) % 3]
-			var key := Vector2i(mini(a, b), maxi(a, b))
-			if not mids.has(key):
-				verts.append(((verts[a] + verts[b]) * 0.5).normalized())
-				mids[key] = verts.size() - 1
-			m.append(mids[key])
-		nt.append([tr[0], m[0], m[2]])
-		nt.append([tr[1], m[1], m[0]])
-		nt.append([tr[2], m[2], m[1]])
-		nt.append([m[0], m[1], m[2]])
-	tris = nt
+	# 320 граней сохраняют сколы и дают более плавный контур у плеч.
+	for level in 2:
+		var mids := {}
+		var nt: Array = []
+		for tr in tris:
+			var m: Array = []
+			for e in 3:
+				var a: int = tr[e]
+				var b: int = tr[(e + 1) % 3]
+				var key := Vector2i(mini(a, b), maxi(a, b))
+				if not mids.has(key):
+					verts.append(((verts[a] + verts[b]) * 0.5).normalized())
+					mids[key] = verts.size() - 1
+				m.append(mids[key])
+			nt.append([tr[0], m[0], m[2]])
+			nt.append([tr[1], m[1], m[0]])
+			nt.append([tr[2], m[2], m[1]])
+			nt.append([m[0], m[1], m[2]])
+		tris = nt
 	# неровности и пропорции
 	var noise := FastNoiseLite.new()
 	noise.seed = rng.randi()
 	noise.frequency = 1.3
 	for i in verts.size():
 		var v := verts[i]
-		var bump := 1.0 + noise.get_noise_3dv(v * 1.0) * 0.16
-		verts[i] = Vector3(v.x * 0.92, v.y * 1.12, v.z * 0.86) * bump
+		var bump := 1.0 + noise.get_noise_3dv(v * 1.0) * 0.078
+		var radius := 1. / pow(pow(absf(v.x),3.)+pow(absf(v.y),3.)+pow(absf(v.z),3.),1./3.)
+		verts[i] = Vector3(v.x * .91, v.y * 1.16, v.z * .85) * radius * bump
 	# сколы: срезаем плоскостями
 	for k in 7:
 		var cn := Vector3(rng.randf_range(-1, 1), rng.randf_range(-0.6, 1), rng.randf_range(-1, 1)).normalized()
-		var d := rng.randf_range(0.72, 0.86)
+		var d := rng.randf_range(.85,1.01)
 		for i in verts.size():
 			var h := verts[i].dot(cn)
 			if h > d:

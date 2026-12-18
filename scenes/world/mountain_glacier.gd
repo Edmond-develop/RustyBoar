@@ -1,6 +1,6 @@
 extends Node3D
 ## Шаг 86: «Ледник со скрытыми трещинами» (вместо парового котла).
-##   * Поле ~200 м вдоль тропы, шире её; 22 трещины поперёк: открытые (перепрыгнуть), широкие (обойти),
+##   * Поле 400 м вдоль тропы, шире её; 26 трещин поперёк: открытые (перепрыгнуть), широкие (обойти),
 ##     со снежными мостами (крепкий держит, слабый рушится), скрытые под снегом (не видно совсем).
 ##   * У входа — стойка: E — обвязаться одной верёвкой с напарником (другом или ботом), взять ледоруб.
 ##     Без связки провал в трещину — смерть. Шаг 88: щупа нет — идёте наугад; верёвка держит крепко.
@@ -14,8 +14,9 @@ const M := preload("res://scenes/world/mountain_layout.gd")
 const SFX := preload("res://scripts/sfx.gd")
 const FX := preload("res://scripts/fx.gd")
 const ROPE_L := 9.0                ## длина верёвки между двумя
+const FRACTURE:=preload("res://scenes/world/bridge_fracture.gd")
 const PIECE := 3.0                 ## мост рушится кусками по столько метров
-const CRACK_T := 0.38              ## скрытый мост: от треска до обвала
+const CRACK_T := 0.305              ## скрытый мост: от треска до обвала
 const WEAK_T := 0.6                ## слабый видимый мост
 const WALL_D := 20.0               ## глубина стенок трещины (сходятся клином)
 const WIN1 := 0.7                  ## шаг 89: столько тащит до края — ЛКМ, пока не поздно
@@ -38,6 +39,7 @@ var teams: Array = []              ## шаг 95: связки (до 4, по по
 var rescue := {}                   ## спасение (у всех), см. _req_fall
 var _st_t := {}                    ## pid → сколько идёт его состояние в спасении (свой счёт)
 var _st_last := {}
+var _landing:={}
 var _press := {}                   ## мост → сколько на нём стоят (хост)
 var _rope_vis := {}                ## pid младшего → [MeshInstance3D…]
 var _cp_set := {}
@@ -110,7 +112,7 @@ func build() -> void:
 	_build_stations(b)
 	_build_markers(b)
 
-	_puff = FX.particles(Color(0.95, 0.97, 1.0, 0.8), 40, 1.2, 0.25, 1.5, 3.5, Vector3(0, -3.0, 0), 50.0, true)
+	_puff = FX.particles(Color(0.95, 0.97, 1.0, 0.8), 68, .84, .074, 1.1, 4.1, Vector3(0, -8.3, 0), 76.0, true)
 	add_child(_puff)
 	_n_cache.clear()
 	_t_cache.clear()
@@ -309,7 +311,13 @@ func _vis_off(ci: int, d: float, hw: float, lat: float) -> float:
 	var cor := float(_cor[ci]) if ci < _cor.size() else 0.15
 	var lip := minf(cor * hw, 0.35) * pow(sin(PI * clampf(d / 0.95, 0.0, 1.0)), 0.7)
 	var jit := (0.16 * sin(lat * 1.7 + d * 0.9 + ci) + 0.1 * sin(lat * 4.3 - d * 2.1 + ci * 2.0)) * clampf(d / 2.0, 0.0, 1.0)
-	return maxf(_wall_off(d, hw) + lip + jit, 0.0)
+	var fault:=lat+.32*d+ci*2.7+.17*sin(lat*4.2+d*.7)
+	var flute:=pow(absf(sin(fault*2.8)),6.)
+	var chips:=.093*sin(8.9*lat+ci)*smoothstep(.0,.21,d)
+	var k:=smoothstep(.04,.64,d)*(1.-smoothstep(5.,14.,d))
+	var fracture:=k*(.145*flute-.093*absf(sin(fault*5.7+d*1.6)))+chips
+	var rim:=lip*(.76+.32*sin(2.1*lat+ci)+.16*cos(4.9*lat))
+	return clampf(_wall_off(d,hw)+rim+jit+fracture,0.,hw*.98)
 
 
 func _finish_wall(st: SurfaceTool) -> void:
@@ -356,13 +364,8 @@ func _build_walls() -> void:
 			for side in [0, 1]:
 				var col: Array = []
 				for d: float in levels:
-					# край скруглён: снежный козырёк плавно нависает над пустотой и уходит в лёд
-					var lip := minf(cor * hw, 0.35) * pow(sin(PI * clampf(d / 0.95, 0.0, 1.0)), 0.7)
-					var off := _wall_off(d, hw) + lip
-					# стенки неровные: ступени, вздутия, выщербины (у каждой трещины свои)
-					var jit := (0.16 * sin(lat * 1.7 + d * 0.9 + ci) + 0.1 * sin(lat * 4.3 - d * 2.1 + ci * 2.0)) * clampf(d / 2.0, 0.0, 1.0)
-					var s := (sp.x + off + jit) if side == 0 else (sp.y - off - jit)
-					s = clampf(s, sp.x, sp.y) if d > 0.0 else s
+					var off:=_vis_off(ci,d,hw,lat)
+					var s:float=sp.x+off if side==0 else sp.y-off
 					var oc := _wall_off(d, hw) * 0.5
 					var scl := (sp.x + oc) if side == 0 else (sp.y - oc)
 					var p: Vector3
@@ -401,6 +404,9 @@ func _build_walls() -> void:
 				var es := (sp.x + 0.05 + minf(cor * hw, 0.35)) if sd == 0 else (sp.y - 0.05 - minf(cor * hw, 0.35))
 				var top := W(es, lat + rng.randf_range(-0.2, 0.2), -0.4)
 				_icicle(deco, top, rng.randf_range(0.3, 1.3), rng.randf_range(0.04, 0.09), dfaces)
+			if hw>.52 and c[6]!="hidden" and not prev.is_empty():
+				for side in 2:
+					_rime(deco,prev[side][0][0],cur[side][0][0],lat,ci,side,_tang(mid),dfaces)
 			prev = cur
 			lat += 0.25
 		# застрявшие глыбы льда в глубине
@@ -496,20 +502,52 @@ func _block(st: SurfaceTool, c: Vector3, sz: Vector3, along: Vector3, tilt: floa
 	var ax := along.normalized()
 	var up := Vector3.UP.rotated(ax.cross(Vector3.UP).normalized(), tilt * 0.3)
 	var bz := ax.cross(up).normalized()
-	var hx := ax * sz.x * 0.5
-	var hy := up * sz.y * 0.5
-	var hz := bz * sz.z * 0.5
-	var col := Color(0.6, 0.78, 0.95)
-	for f in [[hx, hy, hz], [-hx, hy, -hz], [hy, hz, hx], [-hy, hz, -hx], [hz, hx, hy], [-hz, hx, -hy]]:
-		var n: Vector3 = f[0]
-		var a: Vector3 = f[1]
-		var b: Vector3 = f[2]
-		var q0 := c + n - a - b
-		var q1 := c + n + a - b
-		var q2 := c + n + a + b
-		var q3 := c + n - a + b
-		_tri_c(st, q0, q1, q2, col, col, col, n, faces)
-		_tri_c(st, q0, q2, q3, col, col, col, n, faces)
+	var top:=PackedVector3Array()
+	var lower:=PackedVector3Array()
+	var phase:=c.x+c.z
+	for i in 8:
+		var theta:=TAU*i/8.
+		var dx:=cos(theta)
+		var dy:=sin(theta)
+		var v:=(ax*signf(dx)*pow(absf(dx),.55)*sz.x+bz*signf(dy)*pow(absf(dy),.55)*sz.z)*.53
+		top.append(c+v*(.94+.08*sin(phase+i*1.7))+up*sz.y*(.38+.16*cos(i*2.46)))
+		lower.append(c+v*(.84+.13*sin(i*3.1+phase))-up*sz.y*.52)
+	var light:=Color(.67,.89,1.)
+	var shadow:=Color(.16,.33,.52)
+	for i in 8:
+		var j:=(i+1)%8
+		var face:=(top[i].lerp(top[j],.5)-c).normalized()
+		_tri_c(st,c+up*sz.y*.55,top[i],top[j],light,light,light,up,faces)
+		_tri_c(st,top[i],top[j],lower[j],light,light,shadow,face,faces)
+		_tri_c(st,top[i],lower[j],lower[i],light,shadow,shadow,face,faces)
+		_tri_c(st,c-up*sz.y*.62,lower[i],lower[j],shadow,shadow,shadow,-up,faces)
+
+
+# У открытых разломов корка нависает фрагментами, снизу виден срез льда.
+func _rime(st:SurfaceTool,a:Vector3,b:Vector3,l:float,ci:int,side:int,axis:Vector3,faces:PackedVector3Array):
+	var n:=axis*(1. if side==0 else -1.)
+	var p:=ci*3.7+side*2.3
+	var white:=Color(.98,1.,1.,0.)
+	var blue:=Color(.44,.67,.85,.92)
+	var prev:Vector3
+	var toe:Vector3
+	for i in 2:
+		var v:=a if i==0 else b
+		var x:=l-.25 if i==0 else l
+		var span:=.06+.075*sin(x*2.9+p)+.031*cos(x*6.1+p)
+		var lip:=v+n*(.109+span)+Vector3.UP*(.031+.32*span)
+		var cut:=lip-n*.023-Vector3.UP*(.135+.06*cos(5.2*x+p)+span)
+		if i==1:
+			var a0:=a-n*.23-Vector3.UP*.034
+			var b0:=b-n*.23-Vector3.UP*.034
+			_tri_c(st,a0,b0,lip,white,white,white,Vector3.UP,faces)
+			_tri_c(st,a0,lip,prev,white,white,white,Vector3.UP,faces)
+			_tri_c(st,prev,lip,cut,white,white,blue,n,faces)
+			_tri_c(st,prev,cut,toe,white,blue,blue,n,faces)
+			_tri_c(st,toe,cut,b0,blue,blue,blue,Vector3.DOWN,faces)
+			_tri_c(st,toe,b0,a0,blue,blue,blue,Vector3.DOWN,faces)
+		prev=lip
+		toe=cut
 
 
 # ---------------------------------------------------------------------------
@@ -547,12 +585,11 @@ func _add_piece(ci: int, la: float, lb: float, kind: String) -> void:
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 	var faces := PackedVector3Array()
-	var hulls: Array = []
 	var hump := 0.0 if kind == "hidden" else (0.16 if kind == "strong" else -0.08)   # шаг 96: скрытый — вровень со снегом, без ложбинки
-	var thick := 0.45 if kind != "weak" else 0.28
+	var thick := 0.39 if kind != "weak" else 0.24
 	var e := 0.12 if kind == "hidden" else 0.25
-	var n := 2 if kind == "hidden" else 4                 # шаг 95: скрытых мостов много — плитки крупнее
-	var R := maxi(1, ceili((lb - la) / 0.5))
+	var n:=4
+	var R := maxi(2, ceili((lb - la) / 0.5))
 	var rows: Array = []
 	var nrows: Array = []
 	for r in R + 1:
@@ -593,11 +630,13 @@ func _add_piece(ci: int, la: float, lb: float, kind: String) -> void:
 				_tri(st, a0, b1, b0, Vector3.UP, faces)
 				_tri(st, a0 + dn, a1 + dn, b1 + dn, Vector3.DOWN, faces)
 				_tri(st, a0 + dn, b1 + dn, b0 + dn, Vector3.DOWN, faces)
-			var hp := PackedVector3Array()
-			for v0: Vector3 in [a0, a1, b0, b1]:
-				hp.append(v0)
-				hp.append(v0 + dn)
-			hulls.append(hp)
+			# Торцы замыкают объём только по краю, без внутренних швов.
+			for edge in [[a0,a1] if r2==0 else [],[b0,b1] if r2==R-1 else [],
+					[a0,b0] if j2==0 else [],[a1,b1] if j2==n-1 else []]:
+				if edge.is_empty(): continue
+				var pa:Vector3=edge[0]
+				var pb:Vector3=edge[1]
+				faces.append_array(PackedVector3Array([pa,pb,pb+dn,pa,pb+dn,pa+dn]))
 	# Срезы наста с ломаными ледяными зубцами. Под целым настом их не рисуем.
 	var rims := SurfaceTool.new()
 	rims.begin(Mesh.PRIMITIVE_TRIANGLES)
@@ -638,16 +677,17 @@ func _add_piece(ci: int, la: float, lb: float, kind: String) -> void:
 	node.add_child(rim)
 	var body := StaticBody3D.new()
 	node.add_child(body)
-	for hp2: PackedVector3Array in hulls:
-		var cv := ConvexPolygonShape3D.new()
-		cv.points = hp2
-		var cs := CollisionShape3D.new()
-		cs.shape = cv
-		body.add_child(cs)
+	var skin:=ConcavePolygonShape3D.new()
+	skin.backface_collision=true
+	skin.set_faces(faces)
+	var contact:=CollisionShape3D.new()
+	contact.shape=skin
+	body.add_child(contact)
 	if not _pieces_of.has(ci):
 		_pieces_of[ci] = []
 	(_pieces_of[ci] as Array).append(pieces.size())
-	pieces.append({"ci": ci, "la": la, "lb": lb, "kind": kind, "ok": true, "node": node, "body": body, "rim": rim})
+	body.set_meta("bridge_index",pieces.size())
+	pieces.append({"rows":rows,"ci": ci, "la": la, "lb": lb, "kind": kind, "ok": true, "node": node, "body": body, "rim": rim})
 
 
 ## Кривая граница куска моста на «вбок» l (t — доля поперёк трещины); у концов трещины — прямая
@@ -658,7 +698,8 @@ func _bnd(ci: int, l: float, t: float) -> float:
 	var h := sin(float(ci) * 12.9898 + l * 78.233) * 43758.5453
 	h -= floor(h)
 	var sg := 1.0 if int(floor(h * 7.0)) % 2 == 0 else -1.0
-	return (lerpf(0.3, 0.75, h) * sg * pow(sin(PI * t), 0.8) + 0.12 * sin(t * 6.0 + h * 20.0)) * sin(PI * t)
+	var arch:=maxf(0.,sin(PI*t))
+	return (lerpf(.18,.51,h)*sg*pow(arch,.8)+.123*sin(t*9.+h*20.)+.065*sin(t*17.+h*13.))*arch
 
 
 func _piece_at(s: float, lat: float) -> int:
@@ -1029,17 +1070,8 @@ func local(d: Node3D, _hp: String, _holding: bool, delta: float) -> void:
 	# На взлёте и при пролёте над кромкой персонаж ещё не наступил на мост.
 	var grounded: bool = d.is_grounded()
 	var opening := M.gl_crack_at(q.x, q.y, 0.0)
-	if grounded and opening >= 0 and p.y > g - 0.4 and p.y < g + 0.7:
-		# под всей ступнёй (капсула шире точки): соседний кусок тоже рушится — не стою на его краю
-		for off in [Vector2.ZERO, Vector2(0.38, 0.0), Vector2(-0.38, 0.0), Vector2(0.0, 0.38), Vector2(0.0, -0.38)]:
-			var pi := _piece_at(q.x + off.x, q.y + off.y)
-			if pi >= 0 and String(pieces[pi]["kind"]) != "strong":
-				_collapse(pi)
-				if multiplayer.is_server():
-					_rpc_all("_collapse", [pi])
-				else:
-					_req_collapse.rpc_id(1, pi)
-				_drop[pid] = [int(pieces[pi]["ci"]), 0.0]
+	# Только хост накапливает нагрузку. Прыжок до излома успевает
+	# снять вес. При открытии дыры подхват происходит по реальной позиции.
 	# Над открытой щелью позволяем пройти всю дугу прыжка. При недолёте
 	# подхватываем падение только ниже кромки, когда ноги уже пошли вниз.
 	var below_lip: bool = p.y < g - 0.12 and d.velocity.y <= 0.0
@@ -1054,7 +1086,7 @@ func local(d: Node3D, _hp: String, _holding: bool, delta: float) -> void:
 	if p.y < g - 4.0 and (ci >= 0 or M.gl_crack_at(q.x, q.y, 2.5) >= 0):
 		_drop_end(d)
 		if d.has_method("kill"):
-			d.kill("Провалился в трещину!\nБез связки (или не удержали) ледник не прощает.\nОбвяжись у стойки (E) и пристегнись к напарнику (ЛКМ)")
+			d.kill("Провалился в трещину")
 		return
 	if ci >= 0 and p.y < g - 0.9 and p.y > g - 3.95 and not d.snow.busy() and not _no_catch.has(pid):
 		_fall(d, ci, q)
@@ -1074,7 +1106,14 @@ func _drop_pull(d: Node3D, q: Vector2, delta: float) -> void:
 	if float(e[1]) > 2.0 or d.snow.busy() or (not d.is_grounded() and d.velocity.y > 0.0):
 		_drop_end(d)
 		return
-	var sp := M.gl_span(cr[int(e[0])], q.y)
+	# Если под краем капсулы уцелел соседний кусок, соскользнуть в
+	# свободную часть щели. Соседний мост и стоящий на нём игрок целы.
+	var lat:=q.y
+	if float(e[1])<.42 and d.is_grounded():
+		var left:=_piece_at(q.x,q.y-.48)>=0
+		var right:=_piece_at(q.x,q.y+.48)>=0
+		if left!=right: lat+=(1. if left else -1.)*minf(delta*3.4,.15)
+	var sp:=M.gl_span(cr[int(e[0])],lat)
 	if is_nan(sp.x):
 		_drop_end(d)
 		return
@@ -1084,14 +1123,15 @@ func _drop_pull(d: Node3D, q: Vector2, delta: float) -> void:
 		_exc[pid] = true
 		_set_exc(d, true)
 	var mid := (sp.x + sp.y) * 0.5
-	var m := maxf(hw - 0.42, 0.0)
-	var ts := clampf(q.x, mid - m, mid + m)
-	var to := W(ts, q.y) - d.global_position
+	var m:=maxf(hw-.54,0.)
+	var ts:=clampf(q.x,mid-m,mid+m)
+	var to:=W(ts,lat)-d.global_position
 	to.y = 0.0
-	d.global_position += to                # бег не вынесет на тот край: держу над дырой, пока не провалился
-	d.velocity.x = 0.0
-	d.velocity.z = 0.0
-	d.velocity.y = minf(d.velocity.y, -3.0)
+	d.global_position+=to.limit_length(6.8*delta)
+	var inertia:=exp(-delta*24.)
+	d.velocity.x*=inertia
+	d.velocity.z*=inertia
+	d.velocity.y=minf(d.velocity.y,-1.7-minf(float(e[1])*9.8,2.1))
 
 
 func _drop_end(d: Node3D) -> void:
@@ -1113,12 +1153,6 @@ func _set_exc(d: Node3D, on: bool) -> void:
 				(d as PhysicsBody3D).add_collision_exception_with(n)
 			else:
 				(d as PhysicsBody3D).remove_collision_exception_with(n)
-
-
-@rpc("any_peer", "call_remote", "reliable")
-func _req_collapse(pi: int) -> void:
-	if multiplayer.is_server() and pi >= 0 and pi < pieces.size():
-		_rpc_all("_collapse", [pi])
 
 
 func _at_end(pid: int) -> bool:
@@ -1212,42 +1246,59 @@ func _pressed(d: Node3D, h: int) -> bool:
 #  Хост: мосты, посылка, погибшие — из связки; спасение
 # ---------------------------------------------------------------------------
 
-func server(delta: float) -> void:
-	var on_now := {}
-	for d in get_tree().get_nodes_in_group("player"):
-		var dn := d as Node3D
-		if bool(dn.get("is_dead")):
+func _strength(pi:int)->float:
+	var pc:Dictionary=pieces[pi]
+	if pc.kind=="strong": return INF
+	var line:=float(pc.ci)*13.87+float(pc.la)*4.11
+	return (CRACK_T if pc.kind=="hidden" else WEAK_T)*(.95+.22*sin(line))
+
+
+func _load_bridges(delta:float,players:Array):
+	var load_by_piece:={}
+	var contacts:={}
+	for d in players:
+		var key:int=d.get_instance_id()
+		var landing:float=_landing.get(key,0.)
+		_landing.erase(key)
+		if d.is_dead or d.snow.busy(): continue
+		var p:Vector3=d.global_position
+		var q:=M.gl_local(p.x,p.z)
+		if not q.is_finite() or q.x<0. or q.x>M.GL_LEN: continue
+		if not d.is_grounded():
+			if d.velocity.y< -2.: _landing[key]=-d.velocity.y
 			continue
-		var p := dn.global_position
-		var q := M.gl_local(p.x, p.z)
-		if is_nan(q.x) or q.x < 0.0 or q.x > M.GL_LEN:
-			continue
-		if not d.is_grounded() or d.snow.busy() or M.gl_crack_at(q.x, q.y, 0.0) < 0:
-			continue
-		var pi := _piece_at(q.x, q.y)
-		if pi < 0 or String(pieces[pi]["kind"]) == "strong":
-			continue
-		if absf(p.y - M.gl_h(q.x, q.y)) > 0.7:
-			continue
-		on_now[pi] = true
+		if M.gl_crack_at(q.x,q.y)<0 or absf(p.y-M.gl_h(q.x,q.y))>.69: continue
+		var pi:=_piece_at(q.x,q.y)
+		if pi<0 or pieces[pi].kind=="strong": continue
+		var weight:=1.
+		if d.is_carrying(): weight+=.58
+		if d.is_sprinting: weight+=.42
+		# Импульс при приземлении не зависит от частоты физического тика.
+		weight+=.13*smoothstep(2.,9.,landing)/maxf(delta,.0001)
+		load_by_piece[pi]=float(load_by_piece.get(pi,0.))+weight
+		contacts[pi]=p
+	# Общая нагрузка на одну секцию за такт. После начала излома
+	# (62%) трещина доходит до края, даже если успели отпрыгнуть.
+	for pi in load_by_piece:
 		if not _press.has(pi):
-			_press[pi] = 0.0
-			_rpc_all("_crack_fx", [pi])
-		_press[pi] = float(_press[pi]) + delta
-		var lim := 0.12 if String(pieces[pi]["kind"]) == "hidden" else WEAK_T     # шаг 96: скрытый рушится у самого игрока сразу; это — запас
-		if float(_press[pi]) > lim:
+			_press[pi]=0.
+			_rpc_all("_crack_fx",[pi,contacts[pi],maxf(.11,_strength(pi)/float(load_by_piece[pi]))])
+	for pi in _press.keys():
+		var limit:=_strength(pi)
+		var stress:=float(_press[pi])
+		var rate:=float(load_by_piece.get(pi,.88 if stress>=.62*limit else -.54))
+		stress+=delta*rate
+		if stress>=limit:
 			_press.erase(pi)
-			_rpc_all("_collapse", [pi])
-	for k in _press.keys():
-		if not on_now.has(k):
-			_press[k] = float(_press[k]) - delta * 2.0
-			if float(_press[k]) <= 0.0:
-				_press.erase(k)
-	var last: Vector3 = mtn.get("_parcel_last")
-	if last != Vector3.INF:
-		var ql := M.gl_local(last.x, last.z)
-		if not is_nan(ql.x) and ql.x > -1.0 and ql.x < M.GL_LEN + 1.0 and M.gl_crack_at(ql.x, ql.y, 1.0) >= 0:
-			mtn.set_parcel_last(_start + Vector3.UP * 0.3)
+			_rpc_all("_collapse",[pi])
+		elif stress<=0.:
+			_press.erase(pi)
+		else:
+			_press[pi]=stress
+
+
+func server(delta: float) -> void:
+	_load_bridges(delta,get_tree().get_nodes_in_group("player"))
 	# погиб (или вышел) — из связки; после возрождения — снова к стойке
 	for tm in teams:
 		for pid in tm:
@@ -1271,46 +1322,55 @@ func _rpc_all(fn: String, args: Array) -> void:
 
 
 @rpc("authority", "call_local", "reliable")
-func _crack_fx(pi: int) -> void:
-	var pc: Dictionary = pieces[pi]
-	var c: Array = cr[int(pc["ci"])]
-	var lat := (float(pc["la"]) + float(pc["lb"])) * 0.5
-	var sp := M.gl_span(c, lat)
-	var at := W((sp.x + sp.y) * 0.5 if not is_nan(sp.x) else float(c[0]), lat)
-	SFX.play(self, at, "crunch", -6.0, 1.2)               # снег под ногой хрустнул
-	var me = Network.local_player
-	if me and me.global_position.distance_to(at) < 4.0:
-		me.add_shake(0.12)
+func _crack_fx(pi:int,contact:=Vector3.INF,duration:=CRACK_T)->void:
+	var pc:Dictionary=pieces[pi]
+	if not pc.ok or pc.kind=="strong": return
+	var at:Vector3=pc.node.get_child(0).get_aabb().get_center()
+	if contact.is_finite(): at=contact
+	var camera:=get_viewport().get_camera_3d()
+	if camera and camera.global_position.distance_squared_to(at)>70.*70.: return
+	if is_instance_valid(pc.get("stress")): pc.stress.queue_free()
+	var effect:=FRACTURE.new()
+	add_child(effect)
+	effect.setup(pc,pi,at,duration)
+	pc.stress=effect
+	var sound:="ice_crack1" if pi%2 else "ice_crack2"
+	SFX.nearby(self,effect.origin,sound,-7.,26.,1.05 if pc.kind=="hidden" else .89)
+	var me=Network.local_player
+	if me:
+		me.add_shake(.083*(1.-smoothstep(.65,4.,me.global_position.distance_to(at))))
 
 
 @rpc("authority", "call_local", "reliable")
-func _collapse(pi: int) -> void:
-	var pc: Dictionary = pieces[pi]
-	if not bool(pc["ok"]):
+func _collapse(pi:int)->void:
+	var pc:Dictionary=pieces[pi]
+	if not pc.ok or pc.kind=="strong": return
+	pc.ok=false
+	_press.erase(pi)
+	for j in range(maxi(0,pi-1),mini(pieces.size(),pi+2)):
+		if pieces[j].ci==pc.ci:
+			pieces[j].rim.visible=true
+	pc.node.hide()
+	pc.body.process_mode=Node.PROCESS_MODE_DISABLED
+	for ch in pc.body.get_children():
+		if ch is CollisionShape3D: ch.disabled=true
+	var at:Vector3=pc.node.get_child(0).get_aabb().get_center()
+	var cam:=get_viewport().get_camera_3d()
+	if cam and cam.global_position.distance_squared_to(at)>70.*70.:
+		if is_instance_valid(pc.get("stress")): pc.stress.queue_free()
 		return
-	pc["ok"] = false
-	for j in range(maxi(0, pi - 1), mini(pieces.size(), pi + 2)):
-		if pieces[j]["ci"] == pc["ci"]:
-			(pieces[j]["rim"] as MeshInstance3D).visible = true
-	var node: Node3D = pc["node"]
-	var body: StaticBody3D = pc["body"]
-	body.process_mode = Node.PROCESS_MODE_DISABLED
-	for ch in body.get_children():
-		if ch is CollisionShape3D:
-			(ch as CollisionShape3D).disabled = true
-	var mi: MeshInstance3D = node.get_child(0)
-	var at := mi.get_aabb().get_center()
-	SFX.play(self, at, "crunch", 0.0, 0.8)                # мост провалился: глухой хруст снега
-	SFX.play(self, at, "puff", -4.0, 0.7)
-	_puff.global_position = at
+	if not is_instance_valid(pc.get("stress")):
+		var effect:=FRACTURE.new()
+		add_child(effect)
+		effect.setup(pc,pi,Vector3.INF,CRACK_T)
+		pc.stress=effect
+	pc.stress.split()
+	at=pc.stress.origin
+	SFX.nearby(self,at,"ice_break",-3.,38.,.89)
+	_puff.global_position=at
 	_puff.restart()
-	# обломки летят вниз, кувыркаясь
-	var tw := create_tween()
-	tw.set_parallel(true)
-	# шаг 90: обломки уходят вниз быстрее падающего — от 1-го лица не оказываюсь внутри снежной плиты
-	tw.tween_property(node, "position:y", node.position.y - 25.0, 0.8).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
-	tw.tween_property(node, "rotation:z", 0.5, 0.8)
-	tw.chain().tween_callback(func() -> void: node.visible = false)
+	var me=Network.local_player
+	if me: me.add_shake(.29*(1.-smoothstep(.52,6.,me.global_position.distance_to(at))))
 
 
 func _hang_pos(r: Dictionary, depth: float, mode: String) -> Vector3:
@@ -1754,7 +1814,7 @@ func _apply_rescue(r: Dictionary, loud: bool) -> void:
 					if is_instance_valid(dl) and not bool(dl.get("is_dead")) and dl.has_method("kill"):
 						if dl.snow.busy():
 							dl.snow.end_scripted()
-						dl.kill("Сорвались в трещину всей связкой!\nКогда тянет — сразу ЛКМ: ледоруб в снег"))
+						dl.kill("Вся связка сорвалась в трещину"))
 
 
 @rpc("any_peer", "call_remote", "reliable")
@@ -1811,12 +1871,15 @@ func _arrest_try(h: Dictionary) -> bool:
 		return true
 	var left := float(h["rem"]) - float(h["tr"])
 	var ch := lerpf(0.45, 0.8, clampf(left / 3.0, 0.0, 1.0))
-	if randf() < ch:
+	# Раннее действие награждается надёжным зацепом. У самого обрыва
+	# остаётся риск промаха, но повторный точный удар всегда держит.
+	var fast:=float(h["t"])<float(h["win"])*.43
+	if fast or float(h.get("miss_t",-1.))>=0. or randf()<ch:
 		return true
 	h["miss_t"] = float(h["t"])
 	var hd: Node3D = mtn.drone_by_id(int(h.get("pid", -1)))
 	if hd != null:
-		SFX.play(self, hd.global_position, "ding", -6.0, 1.4)
+		SFX.nearby(self,hd.global_position,"ice_chip",-7.,14.,1.25)
 	return false
 
 
@@ -1987,9 +2050,13 @@ func _rescue_server(delta: float) -> void:
 		var f2: Dictionary = F[fp4]
 		if String(f2["st"]) != "hang":
 			continue
-		var dep := float(f2["depth"]) + deepen
-		if String(f2["mode"]) == "haul":
-			dep -= haul_rate * delta
+		var dep:=float(f2["depth"])+deepen
+		if String(f2["mode"])=="haul":
+			# Захват верёвки, тяга, перехват. Скорость сглажена, инерция на отпускании короткая.
+			var last:=float(f2.get("lift_speed",0.))
+			var lift:=lerpf(last,haul_rate if na>0 else 0.,1.-exp(-delta*11.))
+			f2.lift_speed=lift if na>0 else 0.
+			dep-=float(f2.lift_speed)*delta
 		else:
 			var fdr: Node3D = mtn.drone_by_id(int(fp4))
 			if fdr and bool(fdr.get("is_bot")) and na > 0 and fposmod(float(f2["t"]), 0.55) < delta and float(f2["t"]) > 0.5:
@@ -2217,7 +2284,7 @@ func _death_drop(d: Node3D, data: Dictionary, delta: float) -> void:
 	d.snow.set_mpose(22, 2.0 + clampf(lt / 0.7, 0.0, 0.6), d.global_position + Vector3.UP * 3.0, -(d.visual as Node3D).global_basis.z)
 	if lt > 1.5 and d.has_method("kill") and not bool(d.get("is_dead")):
 		d.snow.end_scripted()
-		d.kill("Сорвались в трещину всей связкой!\nКогда тянет — сразу ЛКМ: ледоруб в снег")
+		d.kill("Вся связка сорвалась в трещину")
 
 
 func _drive_faller(d: Node3D, t: float, data: Dictionary, delta: float) -> void:

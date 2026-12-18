@@ -48,8 +48,8 @@ func release(part: Node, vel: Vector3) -> void:
 
 
 ## Прикрутили — детали больше нет (она снова на хозяине)
-func consume(part: Node) -> void:
-	_call("_rpc_consume", [String(part.part_id)])
+func consume(part: Node, recipient: int, slot: String) -> void:
+	_call("_rpc_consume", [String(part.part_id), recipient, slot])
 
 
 func find(id: String) -> Node:
@@ -81,6 +81,8 @@ func _rpc_spawn(id: String, owner_id: int, kind: String, vel: Vector3, holder_id
 	part.part_id = id
 	part.owner_id = owner_id
 	part.kind = kind
+	if kind.begins_with("arm_"):
+		part.enamel = o.suit.sleeve(kind).get_shader_parameter("base_color")
 	part.global_transform = (o.suit.socket_xform(kind) as Transform3D).orthonormalized()
 	part.setup(made[0], made[1])
 	part.linear_velocity = vel
@@ -158,10 +160,13 @@ func _rpc_release(id: String, xform: Transform3D, vel: Vector3) -> void:
 
 
 @rpc("any_peer", "call_local", "reliable")
-func _rpc_consume(id: String) -> void:
+func _rpc_consume(id: String, recipient: int, slot: String) -> void:
 	var part := find(id)
 	if part == null:
 		return
 	if part.holder != null and is_instance_valid(part.holder) and part.holder.held_limb == part:
 		part.holder.held_limb = null
+	var target = Network.find_player(recipient)
+	if target and part.kind.begins_with("arm_") and slot in ["arm_l", "arm_r"]:
+		target.suit.sleeve(slot).set_shader_parameter("base_color", part.enamel)
 	part.queue_free()

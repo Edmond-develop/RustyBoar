@@ -1,6 +1,6 @@
 extends "res://scenes/world/camp_cabin.gd"
 ## Шаг 73: Базовый лагерь «Пик» у подножия — большой бревенчатый дом экспедиции (18×13 м) во дворе за частоколом.
-## Всё, что в избе «Борея-4» (камин, ковёр, подушки у огня, котелок, нары, стол, картины), плюс по-альпинистски:
+## Всё, что в избе «Борея-4» (камин, ковёр, подушки у огня, нары, стол, картины), плюс по-альпинистски:
 ##  * стена снаряжения: ледорубы, бухты верёвок, каски, кошки, карабины;
 ##  * стол с макетом горы (предвершина со спиралью тропы, главная вершина, канатка) и картой маршрута;
 ##  * длинный общий стол с лавками, кружки, керосиновые лампы; чугунная печка у левой стены;
@@ -13,7 +13,7 @@ func setup() -> void:
 	HALF_D = 6.5
 	WIN_Z = [-3.6, 0.0, 3.6]
 	YARD_R = 24.0
-	sign_text = "БАЗОВЫЙ ЛАГЕРЬ «ПИК»\nкамин, похлёбка, снаряжение"
+	sign_text = "БАЗОВЫЙ ЛАГЕРЬ «ПИК»\nкамин, снаряжение"
 	cp_title = "Базовый лагерь «Пик»"
 	cp_sub = "Контрольная точка. Погрейтесь у камина — дальше только вверх"
 
@@ -160,14 +160,6 @@ func _model_table() -> void:
 	ll.omni_range = 6.0
 	ll.position = L(tx, WALL_H - 1.0, tz)
 	add_child(ll)
-	var lb := Label3D.new()
-	lb.text = "Маршрут на ПИК\nтропа → канатка → стена"
-	lb.font_size = 18
-	lb.outline_size = 5
-	lb.modulate = Color(0.25, 0.2, 0.15)
-	lb.position = L(tx, 1.45, tz - 0.8)
-	lb.billboard = BaseMaterial3D.BILLBOARD_FIXED_Y
-	add_child(lb)
 
 
 ## Длинный общий стол экспедиции (слева)
@@ -207,12 +199,8 @@ func _iron_stove() -> void:
 	var b := B()
 	var sx := -HALF_W + 0.9
 	var sz := -4.4
-	waste.box(Vector3(0.8, 0.7, 0.6), L(sx, 0.55, sz), b, "iron")
-	for q in [-1.0, 1.0]:
-		for w in [-1.0, 1.0]:
-			waste.box(Vector3(0.06, 0.2, 0.06), L(sx + q * 0.32, 0.1, sz + w * 0.22), b, "iron")
-	waste.box(Vector3(0.4, 0.28, 0.03), L(sx + 0.41, 0.55, sz), b * Basis(Vector3.UP, PI * 0.5), "stove_glow")
-	waste.beam(L(sx, 0.9, sz), L(sx, WALL_H + 2.0, sz), 0.09, "iron", 8)
+	WINTER.put(self,"Stove",L(sx,0,sz),b*Basis(Vector3.UP, PI*.5))
+	waste.box(Vector3(.38,.26,.025),L(sx+.32,.51,sz),b*Basis(Vector3.UP,PI*.5),"stove_glow")
 	waste.box(Vector3(1.2, 0.05, 1.2), L(sx + 0.1, 0.03, sz), b, "cab_stone")
 	waste.solid_box(L(sx, 0.5, sz), Vector3(0.85, 1.0, 0.65), b, waste._solids)
 	var sl := OmniLight3D.new()
@@ -276,35 +264,13 @@ func _yard() -> void:
 				var side := dirv.cross(Vector3.UP).normalized()
 				waste.box(Vector3(0.02, 0.32, 0.3), p + Vector3.DOWN * 0.17, Basis(side, Vector3.UP, dirv).orthonormalized(), keys[k % 5])
 			prev = p
-	# указатель
-	var sp := center + gate * (YARD_R - 3.0) + r * 4.0
-	sp.y = waste.ground(sp.x, sp.z)
-	waste.beam(sp - Vector3.UP * 0.3, sp + Vector3.UP * 2.6, 0.07, "wood_dark", 6)
-	var lb := Label3D.new()
-	lb.text = "ПИК — 650 м\n← тропа на предвершину\nканатка — с плато"
-	lb.font_size = 32
-	lb.outline_size = 9
-	lb.modulate = Color(1.0, 0.85, 0.5)
-	lb.billboard = BaseMaterial3D.BILLBOARD_FIXED_Y
-	lb.position = sp + Vector3.UP * 3.2
-	add_child(lb)
 	# нарты и ящики
 	var sl := center - r * 7.0 - gate * 7.0
 	sl.y = waste.ground(sl.x, sl.z)
-	waste.box(Vector3(1.0, 0.08, 2.4), sl + Vector3.UP * 0.35, Basis(r, Vector3.UP, gate), "wood")
-	for s in [-1.0, 1.0]:
-		waste.beam(sl + r * s * 0.45 + Vector3.UP * 0.1 - gate * 1.3, sl + r * s * 0.45 + Vector3.UP * 0.1 + gate * 1.1, 0.03, "iron", 4)
-		waste.beam(sl + r * s * 0.45 + Vector3.UP * 0.1 - gate * 1.3, sl + r * s * 0.45 + Vector3.UP * 0.45 - gate * 1.45, 0.03, "iron", 4)
-	for k in 3:
-		waste.box(Vector3(0.6, 0.45, 0.6), sl + Vector3.UP * (0.62 + (k / 2) * 0.45) + gate * (-0.7 + (k % 2) * 0.75), Basis(r, Vector3.UP, gate), "crate")
+	preload("res://scenes/world/field_kit.gd").put(waste, "Sledge", sl, Basis(Vector3.UP, atan2(gate.x, gate.z)))
 
 
 func _tent2(p: Vector3, yaw: float, key: String) -> void:
 	var b := Basis(Vector3.UP, yaw)
-	var tm := PrismMesh.new()
-	tm.size = Vector3(2.6, 1.6, 3.0)
-	waste.put(tm, Transform3D(b, p + Vector3.UP * 0.8), key)
-	waste.box(Vector3(0.9, 1.0, 0.05), p + b * Vector3(0, 0.5, 1.52), b, "dark")
-	for s in [-1.0, 1.0]:
-		waste.beam(p + b * Vector3(0, 1.6, s * 1.5), p + b * Vector3(s * 0.2, 1.9, s * 2.1), 0.015, "wood_dark", 3)
+	preload("res://scenes/world/field_kit.gd").put(waste, "Shelter" if key == "canvas_o" else "Bivouac", p, b)
 	waste.solid_box(p + Vector3.UP * 0.6, Vector3(2.2, 1.2, 3.0), b)

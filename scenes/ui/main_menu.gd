@@ -88,7 +88,7 @@ func _build_ui() -> void:
 	_lobby_info.autowrap_mode = TextServer.AUTOWRAP_WORD
 	_lobby_info.modulate = Color(1, 1, 1, 0.7)
 	_lobby_box.add_child(_lobby_info)
-	_start_button = _button("Начать доставку", _on_start)
+	_start_button = _button("Начать игру", _on_start)
 	_lobby_box.add_child(_start_button)
 	_lobby_box.add_child(_button("Выйти из лобби", func(): Network.leave_to_menu()))
 

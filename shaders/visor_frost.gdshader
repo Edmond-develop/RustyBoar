@@ -123,10 +123,10 @@ void fragment() {
 		float plate_edge = 1.0 - smoothstep(0.0, 0.085, vc.x);
 		float fine_crack = (1.0 - smoothstep(0.0, 0.055, vc_fine.x)) * 0.55;
 		float shards = abs(sin(ang * 7.0 + 0.6)) * 0.14 + abs(cos(ang * 13.0 - 1.1)) * 0.07;
-		float frame = smoothstep(0.36, 0.94, edge + shards);
-		float inner_veil = smoothstep(0.18, 0.72, edge) * 0.16;
-		float ring_flash = freeze_flash * (0.28 + 0.42 * smoothstep(0.0, 0.55, edge + plate_edge * 0.4));
-		float fa = clamp(frozen * (frame * (0.42 + 0.24 * vc.y + 0.34 * plate_edge + fine_crack) + inner_veil) + ring_flash, 0.0, 0.88);
+		float frame = smoothstep(0.62, 1.04, edge + shards*.74);
+		float inner_veil = smoothstep(0.37, 0.84, edge) * 0.075;
+		float ring_flash = freeze_flash * (0.045 + 0.32 * smoothstep(0.0, 0.55, edge + plate_edge * 0.4));
+		float fa = clamp(frozen * (frame * (0.42 + 0.24 * vc.y + 0.34 * plate_edge + fine_crack) + inner_veil) + ring_flash, 0.0, 0.72);
 		vec3 ice_deep = mix(vec3(0.18, 0.54, 0.80), vec3(0.40, 0.76, 0.96), vc.y);
 		vec3 fcol = mix(ice_deep, vec3(0.90, 0.98, 1.0), clamp(plate_edge * 0.78 + fine_crack * 0.5 + jolt * 0.55 + freeze_flash * 0.65, 0.0, 1.0));
 		col = mix(col, vec4(fcol, fa), fa);

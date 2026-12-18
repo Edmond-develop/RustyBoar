@@ -163,8 +163,6 @@ func build() -> void:
 		add_child(mark)
 	_build_winch()
 	_build_foot()
-	mtn.sign_at(Vector3(M.BX + 3.0, M.FOOT_Y, M.FOOT_ZN + 4.0), "СТЕНА — 152 м до вершины\nДержи ЛКМ или ПКМ. Вбей второй, отпусти первый.\nA/D — вбок, Пробел — отпустить.\nЛЁД держит плохо — ледоруб едет, перебивай быстро.\nЛедоруб поехал — отпусти и снова зажми его кнопку!\nВ порыв удерживай обе кнопки мыши.\nСосульки над головой: ударишь — рухнут вниз.\nR — сбить лёд на тех, кто ниже :)\nДруг над тобой — E: схватить за ногу.", Color(0.95, 0.8, 0.3))
-	mtn.sign_at(Vector3(M.SLOT_X1 + 1.0, M.FOOT_Y, M.FOOT_ZN + 3.0), "ЛЕБЁДКА\nПосылку — в корзину (в кулуаре).\nНаверху крутят ворот (E),\nвнизу держат оттяжку (E у столбика)", Color(0.6, 0.9, 1.0))
 	GATE.make(self, Vector3(M.BX, M.FOOT_Y, M.FOOT_ZN + 4.0))
 	GATE.make(self, Vector3(M.BX, M.PEAK, M.BZ + 6.0))
 	_hoist_im = ImmediateMesh.new()
@@ -195,7 +193,9 @@ func _bump(k: int, xx: float, yy: float) -> float:
 	big += (0.48 + 0.25 * sin(fold * 1.61) + layers) * sin(PI * v)
 	big *= smoothstep(0.0, 0.3, v)
 	var rib := absf(nz.get_noise_2d(xx * 0.9 + 80.0, yy * 0.07)) * 0.35
-	var b := big + rib + nz.get_noise_2d(xx * 1.4, yy * 1.4) * 0.22
+	var chisel:=1.-smoothstep(.0,.21,absf(sin(bed*.49+.22*sin(fold*2.))))
+	var b:=big+rib+nz.get_noise_2d(xx*1.4,yy*1.4)*.22
+	b+=sin(PI*v)*(.146*absf(sin(fold*2.3))-.139*chisel)
 	# края — круто заворачивают назад, в склон; сама кромка гуляет по высоте (силуэт не прямоугольный)
 	var edge := M.FACE_SIDE + 0.32 * sin(yy * 0.43 + xx * 0.3) + 0.9 * nz.get_noise_2d(yy * 0.09, 300.0 + float(k) * 7.0) + 0.6 * nz.get_noise_2d(yy * 0.25, 410.0)
 	b -= smoothstep(edge - 1.8, edge, ax) * 1.6 + smoothstep(edge, edge + 1.2, ax) * 2.5
@@ -257,9 +257,15 @@ func _in_slab(k: int, xx: float, yy: float) -> bool:
 ## на льду — меньше, вторая попытка — хуже. true — зацепился (снова на стене)
 # Один и тот же хват при входе снизу и при повторном зацепе в падении.
 func _grips(d: Node3D, y: float) -> Array:
-	if d.is_bot:
-		return [y + 2.0, y + 1.75]
-	return [y + 1.96 if d._held("use_item") else NAN, y + 1.96 if d._held("use_alt") else NAN]
+	var grips := [NAN,NAN]
+	for i in 2:
+		if d.can_swing(i) and (d._ai_driven() or d._held("use_item" if i == 0 else "use_alt")):
+			grips[i] = y + (1.96 if not d._ai_driven() else 2.0-i*.25)
+	return grips
+
+
+func _axe_press(d: Node3D) -> bool:
+	return (d.can_swing(0) and d._just("use_item")) or (d.can_swing(1) and d._just("use_alt"))
 
 
 func _try_arrest(d: Node3D) -> bool:
@@ -271,7 +277,7 @@ func _try_arrest(d: Node3D) -> bool:
 		d.remove_meta("arrest")
 		return false
 	var bot := bool(d.get("is_bot"))
-	var press: bool = d._just("use_item") or d._just("use_alt") or (bot and el > 0.35 and int(A["tries"]) == 0)
+	var press: bool = _axe_press(d) or (bot and d.arms_count() > 0 and el > 0.35 and int(A["tries"]) == 0)
 	if not press or int(A["tries"]) >= 2:
 		return false
 	A["tries"] = int(A["tries"]) + 1
@@ -638,7 +644,7 @@ func _hazards(d: Node3D, data: Dictionary, press: Array, delta: float, bot: bool
 			planted += 1
 	# порыв ветра
 	var gin := _gust_in
-	var hold := planted == 2
+	var hold: bool = planted == 2 or (planted == 1 and d.arms_count() == 1 and d.legs_count() > 0 and int(data["sw"]) < 0 and (bot or d._held("quiet")))
 	data["hold"] = hold
 	var wind := 0.0
 	if int(g.x) == 1:
@@ -844,8 +850,8 @@ func _build_pitch(k: int, rng: RandomNumberGenerator) -> void:
 	sn.frequency = 0.6
 	var ss := SurfaceTool.new()
 	ss.begin(Mesh.PRIMITIVE_TRIANGLES)
-	var sx := 30
-	var sz := 6
+	var sx := 44
+	var sz := 10
 	var sg: Array = []
 	for j in sz + 1:
 		var row2: Array = []
@@ -853,14 +859,15 @@ func _build_pitch(k: int, rng: RandomNumberGenerator) -> void:
 		for i in sx + 1:
 			var xx := lerpf(-hw, hw, float(i) / sx)
 			var zf := z + _bump(k, xx, y1 + 0.05)
-			var zz := lerpf(zf, z - ld - 0.15, t)
+			var zz := lerpf(zf,z-ld-.15,t)+sin(PI*t)*.26*sn.get_noise_2d(xx,float(k))
 			var hy := y1 + 0.05
 			if j > 0:
 				hy = y1 + 0.06 + (sn.get_noise_2d(xx, zz) * 0.5 + 0.5) * 0.12
 				if not last:
 					hy += smoothstep(0.55, 1.0, t) * (0.25 + 0.2 * sn.get_noise_2d(xx * 0.5, 9.0))   # осыпь у стены
 				# края полки уходят вниз в склон
-				hy -= smoothstep(hw - 1.2, hw, absf(xx)) * 0.35
+				hy-=smoothstep(hw-1.42,hw,absf(xx))*(.36+.19*sin(xx*2.71+k))
+				hy+=sin(PI*t)*(.071*sin(xx*1.51+zz*.87)+.082*sn.get_noise_2d(xx*3.,zz*2.))
 			row2.append(Vector3(M.BX + xx, hy, zz))
 		sg.append(row2)
 	for j in sz:
@@ -883,13 +890,26 @@ func _build_pitch(k: int, rng: RandomNumberGenerator) -> void:
 	# снег: сугробы в углу у следующей стены и пятна по полке
 	for n2 in (4 if not last else 2):
 		var dr := MeshInstance3D.new()
-		var dm := SphereMesh.new()
-		dm.radius = 1.0
-		dm.height = 2.0
-		dm.radial_segments = 10
-		dm.rings = 5
-		dr.mesh = dm
-		dr.material_override = _snow_mat
+		var dune:=SurfaceTool.new()
+		dune.begin(Mesh.PRIMITIVE_TRIANGLES)
+		var ring:=PackedVector3Array()
+		for q in 7:
+			var next:=PackedVector3Array()
+			for i in 17:
+				var a:=TAU*(i%16)/16.
+				var rad:=(q/6.)*(1.+.14*sin(a*3.+k)+.09*cos(a*5.+n2))
+				var h:=1.-smoothstep(.04,1.08,rad)-.22*rad
+				next.append(Vector3(cos(a)*rad+.19*h,h,sin(a)*rad))
+			if q>0:
+				for i in 16:
+					for pt in [ring[i],next[i],next[i+1]]: dune.add_vertex(pt)
+					if q>1:
+						for pt in [ring[i],next[i+1],ring[i+1]]: dune.add_vertex(pt)
+			ring=next
+		dune.generate_normals()
+		dune.index()
+		dr.mesh=dune.commit()
+		dr.material_override=_shelf_m()
 		dr.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		add_child(dr)
 		var xs := rng.randf_range(-hw + 1.0, hw - 1.0)
@@ -924,30 +944,16 @@ func _build_pitch(k: int, rng: RandomNumberGenerator) -> void:
 		_build_icicles(k, rng)
 
 
-## Шаг 122: стена — обледенелая скала (TextureCan Ground 0031), видно издалека, что это «та самая» стена
-var _wall_mat: StandardMaterial3D
+var _wall_mat: ShaderMaterial
 func _wall_m() -> Material:
-	if _wall_mat:
-		return _wall_mat
-	# шаг 123: тёмная скала (Poly Haven Rock Face 03) с холодным отливом и ледяной глазурью;
-	# ледяные места — отдельными пластинами (гладкий лёд), сосульки — у кромок
-	var t := "res://assets/ropeway/rocks/textures/"
-	if not ResourceLoader.exists(t + "rock_face_03_diff_2k.jpg"):
-		return mtn.rock_mat()
-	_wall_mat = StandardMaterial3D.new()
-	_wall_mat.albedo_texture = load(t + "rock_face_03_diff_2k.jpg")
-	_wall_mat.albedo_color = Color(0.66, 0.73, 0.82)
-	_wall_mat.normal_enabled = true
-	_wall_mat.normal_texture = load(t + "rock_face_03_nor_gl_2k.jpg")
-	_wall_mat.normal_scale = 0.88
-	_wall_mat.roughness = 0.82
-	_wall_mat.clearcoat_enabled = true
-	_wall_mat.clearcoat = 0.11
-	_wall_mat.clearcoat_roughness = 0.25
-	_wall_mat.uv1_triplanar = true
-	_wall_mat.uv1_world_triplanar = true
-	_wall_mat.uv1_triplanar_sharpness = 4.0
-	_wall_mat.uv1_scale = Vector3(0.135, 0.16, 0.135)
+	if not _wall_mat:
+		_wall_mat = ShaderMaterial.new()
+		_wall_mat.shader = preload("res://shaders/peak_face.gdshader")
+		_wall_mat.set_shader_parameter("rock_tex", preload("res://assets/ropeway/rocks/textures/rock_face_03_diff_2k.jpg"))
+		_wall_mat.set_shader_parameter("rock_nrm", preload("res://assets/ropeway/rocks/textures/rock_face_03_nor_gl_2k.jpg"))
+		_wall_mat.set_shader_parameter("ice_tex", preload("res://assets/peak/tex/ice_color.jpg"))
+		_wall_mat.set_shader_parameter("ice_nrm", preload("res://assets/peak/tex/ice_normal.png"))
+		_wall_mat.set_shader_parameter("snow_tex", preload("res://assets/glacier/snow013_color.jpg"))
 	return _wall_mat
 
 
@@ -957,7 +963,10 @@ func _shelf_m() -> Material:
 	if _shelf_mat:
 		return _shelf_mat
 	var t := "res://assets/peak/tex/"
-	_shelf_mat = (_wall_m() as StandardMaterial3D).duplicate() if _wall_m() is StandardMaterial3D else StandardMaterial3D.new()
+	_shelf_mat = StandardMaterial3D.new()
+	_shelf_mat.uv1_triplanar = true
+	_shelf_mat.uv1_world_triplanar = true
+	_shelf_mat.normal_enabled = true
 	if ResourceLoader.exists(t + "snow_color.jpg"):
 		_shelf_mat.albedo_texture = load(t + "snow_color.jpg")
 		_shelf_mat.normal_texture = load(t + "snow_normal.png")
@@ -1009,7 +1018,6 @@ func _build_foot() -> void:
 	glow.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	glow.albedo_color = Color(1.0, 0.8, 0.45) * 3.0
 	_mbox(Vector3(0.5, 0.06, 0.14), rb + Vector3(0, 1.94, 0.3), glow, false)
-	mtn.sign_at(rb + Vector3(1.9, 0.0, 0.6), "ЛЕДОРУБЫ\nE — взять пару\n(без них на стену не залезть)", Color(1.0, 0.8, 0.3))
 	# прожекторы на стену: два столба у края площадки, лучи вверх по стене
 	for sx2 in [-1.0, 1.0]:
 		var bp := Vector3(M.BX + sx2 * 9.5, M.FOOT_Y, M.FOOT_ZS - 1.0)
@@ -1235,7 +1243,7 @@ func local(d: Node3D, hp: String, holding: bool, _delta: float) -> void:
 	if d.has_meta("arrest") and _try_arrest(d):
 		return
 	# шаг 128: застрял на выступе посреди стены (упал на «пузо» скалы) — ЛКМ/ПКМ: вбить ледоруб и лезть дальше
-	if d.is_on_floor() and int(d.snow.climb) == 0 and bool(d.get("ice_axes")) and d.held_parcel == null and (d._just("use_item") or d._just("use_alt")):
+	if d.is_on_floor() and int(d.snow.climb) == 0 and bool(d.get("ice_axes")) and d.held_parcel == null and _axe_press(d):
 		var pp := d.global_position
 		for k5 in M.PITCHES.size():
 			var x5 := pp.x - M.BX
@@ -1247,7 +1255,7 @@ func local(d: Node3D, hp: String, holding: bool, _delta: float) -> void:
 				SFX.play(self, pp + Vector3.UP * 1.9, "clank", -6.0, 1.3)
 				return
 	# вцепиться в стену: зажать ЛКМ/ПКМ у стены — вбил ледоруб
-	var hit_btn: bool = d._just("use_item") or d._just("use_alt")
+	var hit_btn := _axe_press(d)
 	if (hit_btn or (holding and bool(d.is_bot))) and hp == "" and d.is_on_floor() and d.held_friend == null and int(d.snow.climb) == 0:
 		var k2 := _start_cell(d.global_position)
 		var has_ax: bool = bool(d.get("ice_axes")) or bool(d.get("is_bot"))
@@ -1312,7 +1320,7 @@ func drive(d: Node3D, kind: int, t: float, data: Dictionary, delta: float) -> vo
 	var x: float = data["x"]
 	var ax: Array = data["ax"]
 	var top := M.pitch_top(k)
-	var bot: bool = bool(d.get("is_bot"))
+	var bot: bool = d._ai_driven()
 	if d._just("jump"):
 		_fall(d, k, x, float(data["y"]), false)
 		return
@@ -1352,10 +1360,10 @@ func drive(d: Node3D, kind: int, t: float, data: Dictionary, delta: float) -> vo
 	if not bot and not leg_by.has(pid) and d._just("interact") and float(data["leg_cd"]) <= 0.0 and _try_leg(d, data):
 		return
 	# Опора снимается в тот же физический тик, в том числе в середине удара.
-	if not bot:
-		var held := [d._held("use_item"), d._held("use_alt")]
+	if not bot or d.arms_count() < 2:
+		var held := [bot or d._held("use_item"), bot or d._held("use_alt")]
 		for hand in 2:
-			if held[hand]:
+			if held[hand] and d.can_swing(hand):
 				continue
 			ax[hand] = NAN
 			data["icy%d" % hand] = 0.0
@@ -1392,7 +1400,7 @@ func drive(d: Node3D, kind: int, t: float, data: Dictionary, delta: float) -> vo
 		# Можно начать следующий перехват уже на отдаче предыдущего удара.
 		for hand in 2:
 			var key := "use_item" if hand == 0 else "use_alt"
-			if d._just(key) and d._held(key) and is_nan(float(ax[hand])) and int(data["sw"]) != hand:
+			if d.can_swing(hand) and d._just(key) and d._held(key) and is_nan(float(ax[hand])) and int(data["sw"]) != hand:
 				data["queued"] = hand
 		if int(data["sw"]) < 0 and int(data.get("queued", -1)) >= 0:
 			press[int(data["queued"])] = true
@@ -1444,10 +1452,14 @@ func drive(d: Node3D, kind: int, t: float, data: Dictionary, delta: float) -> vo
 		return
 	x = float(data["x"])
 	for h in 2:
-		if press[h] and int(data["sw"]) < 0:
-			if is_nan(float(ax[1 - h])):
-				continue                       # шаг 127: висишь на одном — его не выдернуть (бей вылетевшим)
-			var tgt := float(ax[1 - h]) + AX_STEP
+		if not d.can_swing(h): continue
+		# W with a single working arm: load the crampons before moving
+		# the pick. The previous height is the foot support until impact.
+		var solo: bool = d.solo_step(h) and not is_nan(float(ax[h])) and int(gust_state().x)==0
+		if (press[h] or solo) and int(data["sw"]) < 0:
+			var support := float(ax[h if solo else 1-h])
+			if is_nan(support): continue
+			var tgt := support + AX_STEP*(.72 if solo else 1.)
 			if not is_nan(float(ax[h])) and tgt <= float(ax[h]) + 0.05:
 				continue                       # этим и так выше — бей другим!
 			data["sw"] = h
@@ -1455,8 +1467,8 @@ func drive(d: Node3D, kind: int, t: float, data: Dictionary, delta: float) -> vo
 			data["tgt"] = tgt
 			data["last"] = h
 			data["prev"] = float(ax[h])
-			ax[h] = NAN
-			d.stamina = maxf(float(d.stamina) - AX_COST, 0.0)
+			if not solo: ax[h] = NAN
+			d.stamina = maxf(float(d.stamina) - AX_COST*(1.35 if solo else 1.), 0.0)
 			SFX.play(self, d.global_position + Vector3.UP * 1.8, "puff", -12.0, 1.6)
 	if int(data["sw"]) >= 0:
 		var h2 := int(data["sw"])
@@ -1475,7 +1487,7 @@ func drive(d: Node3D, kind: int, t: float, data: Dictionary, delta: float) -> vo
 					mtn.say("Лёд! Ледоруб держится плохо — будет соскальзывать, перебивай быстро")
 			else:
 				data["icy%d" % h2] = 0.0
-			_chips(hp2)
+			_chips(hp2, float(data["icy%d" % h2]) > 0.)
 			# сосульки над ударом — обрушил (на тех, кто ниже; меня не задевает)
 			for ii in _ice.size():
 				var I: Dictionary = _ice[ii]
@@ -1488,6 +1500,7 @@ func drive(d: Node3D, kind: int, t: float, data: Dictionary, delta: float) -> vo
 				_start_mantle(d, k, x)
 				return
 			ax[h2] = tg2
+			data["lift_v"] = float(data.get("lift_v", 0.0)) - 0.62
 			if d == Network.local_player:
 				d.add_shake(0.06)
 		if float(data["swt"]) >= AX_SWING_T:
@@ -1519,14 +1532,31 @@ func _finish_pose(d: Node3D, data: Dictionary, k: int, x: float, _top: float) ->
 			lo = minf(lo, float(v))
 			hi = maxf(hi, float(v))
 	var hy := (lo + hi) * 0.5 - 1.92 if hi > -INF else float(data["y"])
+	if d.arms_count() == 1 and int(data["sw"]) >= 0:
+		hy += .13*sin(PI*clampf(float(data["swt"])/AX_HIT_AT,0.,1.))
 	hy = maxf(hy, M.pitch_base(k) + 0.1)
-	var y := lerpf(float(data["y"]), hy, clampf(get_physics_process_delta_time() * 10.0, 0.0, 1.0))
+	# Exact critically damped response to a loaded pick, independent of tick rate.
+	var dt := get_physics_process_delta_time()
+	var v := float(data.get("lift_v", 0.0))
+	var error := float(data["y"]) - hy
+	var w := 13.0 if d.arms_count() == 1 else 17.5
+	var decay := exp(-w * dt)
+	var step := (v + w * error) * dt
+	var y := maxf(M.pitch_base(k) + 0.1, hy + (error + step) * decay)
+	data["lift_v"] = (v - w * step) * decay
 	data["y"] = y
-	var sz := _surf(k, x, y)
-	var bz := lerpf(float(data.get("bz", sz)), sz, clampf(get_physics_process_delta_time() * 8.0, 0.0, 1.0))
-	bz = maxf(bz, sz - 0.05)
+	var bias := 0.0
+	if is_nan(float(ax[0])) != is_nan(float(ax[1])):
+		bias = 0.094 if is_nan(float(ax[0])) else -0.094
+	elif hi > -INF:
+		bias = clampf((float(ax[1]) - float(ax[0])) * 0.073, -0.06, 0.06)
+	var shift := lerpf(float(data.get("shift",0.0)), bias, 1.0-exp(-dt*12.0))
+	data["shift"] = shift
+	var hip := x + float(data.get("sway", 0.0)) + shift
+	var sz := _surf(k, hip, y)
+	var bz := maxf(sz - 0.035, lerpf(float(data.get("bz",sz)), sz, 1.0-exp(-dt*9.0)))
 	data["bz"] = bz
-	d.global_position = Vector3(M.BX + x + float(data.get("sway", 0.0)), y, bz + WALL_OFF)
+	d.global_position = Vector3(M.BX + hip, y, bz + WALL_OFF)
 	# Контакт клюва со скалой отдельно для каждой руки. От наклона скалы
 	# зависит глубина контакта, а ветер смещает только тело между опорами.
 	if d.get("suit"):
@@ -1557,9 +1587,30 @@ func _sparks(p: Vector3) -> void:
 	SFX.play(self, p, "ding", -6.0, randf_range(1.7, 2.0), 30.0)
 
 
-## Шаг 119: крошка льда от удара
-func _chips(p: Vector3) -> void:
-	var sp := FX.particles(Color(0.85, 0.92, 1.0), 10, 0.45, 0.03, 1.2, 3.0, Vector3(0, -9, 0), 70.0, true, true)
+# Slivers are shared by all strikes. A pick throws material out of the wall.
+var _fragments := {}
+func _chips(p: Vector3, ice := true) -> void:
+	if not _fragments.has(ice):
+		var face := SurfaceTool.new()
+		face.begin(Mesh.PRIMITIVE_TRIANGLES)
+		var pts := [Vector3(-.017,0,.012),Vector3(.026,-.013,.003),Vector3(.003,.01,-.014),Vector3(-.004,.041,.002)]
+		for i in [0,1,2, 0,3,1, 1,3,2, 0,2,3]:
+			face.add_vertex(pts[i])
+		face.generate_normals()
+		var mat := StandardMaterial3D.new()
+		mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+		mat.albedo_color = Color(.72,.91,1.) if ice else Color(.36,.38,.42)
+		mat.roughness = .18 if ice else .91
+		face.set_material(mat)
+		_fragments[ice] = face.commit()
+	var sp := FX.particles(Color.WHITE, 15 if ice else 9, .63, .02, 1.15, 3.3, Vector3(0,-9.81,0), 54.)
+	sp.draw_pass_1 = _fragments[ice]
+	var movement := sp.process_material as ParticleProcessMaterial
+	movement.direction = Vector3(0,.46,1.).normalized()
+	movement.particle_flag_rotate_y = true
+	movement.angular_velocity_min = -510.
+	movement.angular_velocity_max = 510.
+	sp.visibility_aabb = AABB(Vector3(-3,-4,-1),Vector3(6,7,5))
 	add_child(sp)
 	sp.global_position = p + Vector3.BACK * 0.1
 	sp.emitting = true
@@ -1575,6 +1626,10 @@ func _start_mantle(d: Node3D, k: int, x: float) -> void:
 	d.snow.end_scripted()
 	var top := M.pitch_top(k)
 	var dest := Vector3(M.BX + x, top + 0.05, M.face_z(k) - 1.0)
+	var ray := PhysicsRayQueryParameters3D.create(dest + Vector3.UP, dest - Vector3.UP, 1, [d.get_rid()])
+	var hit := d.get_world_3d().direct_space_state.intersect_ray(ray)
+	if hit and hit.normal.y > 0.7 and absf(hit.position.y - top) < 0.45:
+		dest.y = hit.position.y + 0.035
 	d.snow.start_scripted(9, self, {"k": k, "x": x, "from": d.global_position, "dest": dest})
 
 
@@ -1602,6 +1657,8 @@ func _drive_mantle(d: Node3D, t: float, data: Dictionary) -> void:
 	else:
 		var c2 := smoothstep(0.0, 1.0, (kk - 0.78) / 0.22)
 		pos = knee.lerp(dest, c2) + Vector3.UP * sin(c2 * PI) * 0.12
+	var weight := smoothstep(0.35, 0.68, kk) * (1.0 - smoothstep(0.7, 1.0, kk))
+	pos.x += (0.115 if x < 0 else -0.115) * weight
 	d.global_position = pos
 	d.velocity = Vector3.ZERO
 	d.visual.rotation.y = 0.0
@@ -1846,7 +1903,7 @@ func _winch_server(delta: float) -> void:
 			basket_load = true
 			(parcel as RigidBody3D).freeze = true
 			_basket_sync_all(true)
-	if basket_load and parcel != null and is_instance_valid(parcel) and parcel.is_held:
+	if basket_load and parcel != null and is_instance_valid(parcel) and (parcel.is_held or parcel.returning):
 		basket_load = false              # схватили из корзины
 		_basket_sync_all(true)
 	basket_tag = mtn.is_active("TAG")
@@ -1872,7 +1929,6 @@ func _winch_server(delta: float) -> void:
 			rb.global_position = at
 			rb.linear_velocity = Vector3.ZERO
 			rb.freeze = false
-			mtn.set_parcel_last(at)
 			_basket_sync_all(true)
 			if mtn._online():
 				_arrived.rpc()

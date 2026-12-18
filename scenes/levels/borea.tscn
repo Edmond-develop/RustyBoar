@@ -1,4 +1,5 @@
 [gd_scene format=3]
+[ext_resource type="Script" path="res://scenes/world/solar_cycle.gd" id="solar"]
 [ext_resource type="Script" path="res://scenes/world/ice_river.gd" id="20_river"]
 [ext_resource type="Shader" path="res://shaders/ice_surface.gdshader" id="21_iceshader"]
 [ext_resource type="Shader" path="res://shaders/water.gdshader" id="22_water"]
@@ -14,7 +15,8 @@
 [ext_resource type="Script" path="res://scenes/world/blizzard.gd" id="13_blizzard"]
 [ext_resource type="Script" path="res://scenes/world/icicle.gd" id="14_icicle"]
 [ext_resource type="Script" path="res://scenes/world/frozen_lake.gd" id="15_lake"]
-[ext_resource type="Script" path="res://scenes/world/zone_banner.gd" id="16_banner"]
+[ext_resource type="Script" path="res://scenes/depot/depots.gd" id="depots"]
+[ext_resource type="Script" path="res://scenes/world/trail_guides.gd" id="guides"]
 [ext_resource type="PackedScene" path="res://scenes/props/barrel.tscn" id="17_barrel"]
 [ext_resource type="Script" path="res://scenes/world/model_prop.gd" id="30_prop"]
 [ext_resource type="Script" path="res://scenes/world/crash_site.gd" id="40_crash"]
@@ -23,13 +25,15 @@
 
 [ext_resource type="Script" path="res://scenes/world/mountain.gd" id="72_peak"]
 
-[sub_resource type="ProceduralSkyMaterial" id="SkyMat"]
-sky_top_color = Color(0.36, 0.53, 0.8, 1)
-sky_horizon_color = Color(0.84, 0.89, 0.96, 1)
-sky_curve = 0.12
-ground_bottom_color = Color(0.55, 0.6, 0.7, 1)
-ground_horizon_color = Color(0.84, 0.89, 0.96, 1)
-sun_angle_max = 20.0
+[ext_resource type="Script" path="res://scenes/world/expedition.gd" id="expedition"]
+[ext_resource type="Shader" path="res://shaders/borea_sky.gdshader" id="sky_shader"]
+[ext_resource type="Texture2D" path="res://assets/expedition/horizon.png" id="horizon"]
+[ext_resource type="Texture2D" path="res://assets/expedition/weather.png" id="weather"]
+
+[sub_resource type="ShaderMaterial" id="SkyMat"]
+shader = ExtResource("sky_shader")
+shader_parameter/horizon = ExtResource("horizon")
+shader_parameter/weather = ExtResource("weather")
 
 [sub_resource type="Sky" id="Sky"]
 sky_material = SubResource("SkyMat")
@@ -38,17 +42,19 @@ sky_material = SubResource("SkyMat")
 background_mode = 2
 sky = SubResource("Sky")
 ambient_light_source = 3
-ambient_light_energy = 1.1
+ambient_light_energy = 0.8
 reflected_light_source = 2
 tonemap_mode = 3
+tonemap_exposure = 0.86
+tonemap_white = 2.4
 ssao_enabled = true
 glow_enabled = true
-glow_intensity = 0.9
-glow_bloom = 0.05
+glow_intensity = 0.63
+glow_bloom = 0.012
 fog_enabled = true
-fog_light_color = Color(0.8, 0.86, 0.94, 1)
-fog_density = 0.0065
-fog_sky_affect = 0.6
+fog_light_color = Color(0.57, 0.726, 0.856, 1)
+fog_density = 0.0024
+fog_sky_affect = 0.09
 
 [sub_resource type="ShaderMaterial" id="Mat_terrain"]
 shader = ExtResource("3_snow")
@@ -122,15 +128,6 @@ size = Vector3(56, 0.4, 52)
 [sub_resource type="BoxShape3D" id="Shape_ice_field"]
 size = Vector3(56, 0.4, 52)
 
-[sub_resource type="BoxShape3D" id="Shape_banner"]
-size = Vector3(500, 40, 3)
-
-[sub_resource type="BoxShape3D" id="Shape_banner_wide"]
-size = Vector3(1140, 60, 3)
-
-[sub_resource type="BoxShape3D" id="Shape_shelter"]
-size = Vector3(3.2, 3.0, 5.0)
-
 [sub_resource type="ShaderMaterial" id="Mat_river_ice"]
 render_priority = 0
 shader = ExtResource("21_iceshader")
@@ -148,15 +145,27 @@ spawn_point = Vector3(8, 1, 2484)
 environment = SubResource("Env")
 
 [node name="Sun" type="DirectionalLight3D" parent="."]
-transform = Transform3D(-0.866025, -0.433013, 0.25, 0, 0.5, 0.866025, -0.5, 0.75, -0.433013, 0, 30, 0)
-light_color = Color(1, 0.94, 0.85, 1)
-light_energy = 1.15
+rotation_degrees = Vector3(-34, 138, 0)
+light_color = Color(1, 0.912, 0.795, 1)
+light_energy = 1.83
 shadow_enabled = true
 directional_shadow_max_distance = 90.0
+
+[node name="SolarCycle" type="Node" parent="."]
+script = ExtResource("solar")
 
 [node name="Terrain" type="StaticBody3D" parent="."]
 script = ExtResource("2_terrain")
 terrain_material = SubResource("Mat_terrain")
+
+[node name="Depots" type="Node3D" parent="."]
+script = ExtResource("depots")
+
+[node name="TrailGuides" type="Node3D" parent="."]
+script = ExtResource("guides")
+
+[node name="Expedition" type="Node3D" parent="."]
+script = ExtResource("expedition")
 
 [node name="Camp" type="Node3D" parent="."]
 
@@ -184,20 +193,6 @@ light_color = Color(1, 0.8, 0.55, 1)
 light_energy = 1.5
 omni_range = 10.0
 
-[node name="CampSign" type="Label3D" parent="Camp"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 3.6, 2326)
-billboard = 1
-text = "КОНТРОЛЬНАЯ ТОЧКА · БОРЕЯ"
-font_size = 72
-outline_size = 16
-
-[node name="CampHint" type="Label3D" parent="Camp"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 2.4, 2317)
-billboard = 1
-text = "Впереди — ледяное озеро. Держитесь вместе"
-font_size = 44
-outline_size = 16
-
 [node name="Base" type="Node3D" parent="."]
 
 [node name="CrashSite" type="Node3D" parent="Base"]
@@ -213,107 +208,6 @@ script = ExtResource("10_avalanche")
 
 [node name="ZoneG_Peak" type="Node3D" parent="."]
 script = ExtResource("72_peak")
-
-[node name="ZoneBanners" type="Node3D" parent="."]
-
-[node name="BaseBanner" type="Area3D" parent="ZoneBanners"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 5, 2484)
-script = ExtResource("16_banner")
-title = "Место крушения"
-subtitle = "«Ржавый Боров» разбит, детали разбросаны по планете. На севере — Борея"
-
-[node name="Shape" type="CollisionShape3D" parent="ZoneBanners/BaseBanner"]
-shape = SubResource("Shape_banner")
-
-[node name="BoreaBanner" type="Area3D" parent="ZoneBanners"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 5, 2382)
-script = ExtResource("16_banner")
-title = "Борея"
-subtitle = "Снежный край: тонкий лёд, ледяная вода, лавины и холод"
-
-[node name="Shape" type="CollisionShape3D" parent="ZoneBanners/BoreaBanner"]
-shape = SubResource("Shape_banner")
-
-[node name="Banner1" type="Area3D" parent="ZoneBanners"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 5, 2314)
-script = ExtResource("16_banner")
-title = "Ледяное озеро · Каток"
-subtitle = "Толстый скользкий лёд — скатись с большой горки, сыграй в хоккей"
-
-[node name="Shape" type="CollisionShape3D" parent="ZoneBanners/Banner1"]
-shape = SubResource("Shape_banner")
-
-[node name="Banner2" type="Area3D" parent="ZoneBanners"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 5, -3431)
-script = ExtResource("16_banner")
-title = "Лавинная долина"
-subtitle = "Только шагом: рывок, прыжок или удар срывают снег. От лавины спасёт капсула у тропы (E) — но лишь одного. Заметил облако на склоне — беги в укрытие!"
-
-[node name="Shape" type="CollisionShape3D" parent="ZoneBanners/Banner2"]
-shape = SubResource("Shape_banner")
-
-[node name="RiverBanner1" type="Area3D" parent="ZoneBanners"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 5, 2162)
-script = ExtResource("16_banner")
-title = "Ледяной лабиринт"
-subtitle = "Стены из глыб выше дрона. Ищите путь на север — в тупиках бывают находки"
-
-[node name="Shape" type="CollisionShape3D" parent="ZoneBanners/RiverBanner1"]
-shape = SubResource("Shape_banner")
-
-[node name="WallBanner" type="Area3D" parent="ZoneBanners"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 5, 1959)
-script = ExtResource("16_banner")
-title = "Ледяной вал"
-subtitle = "Луч маяка отражается от корпуса дрона — встаньте цепочкой и отразите его в печать. Луч жжёт: действуйте быстро!"
-
-[node name="Shape" type="CollisionShape3D" parent="ZoneBanners/WallBanner"]
-shape = SubResource("Shape_banner")
-
-[node name="FaultBanner" type="Area3D" parent="ZoneBanners"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 5, 1916)
-script = ExtResource("16_banner")
-title = "Ледяное поле"
-subtitle = "Бескрайнее озеро — больше полутора километров льда. Лёд трещит под ногами, полыньи прячутся под снегом"
-
-[node name="Shape" type="CollisionShape3D" parent="ZoneBanners/FaultBanner"]
-shape = SubResource("Shape_banner_wide")
-
-[node name="BlockadeBanner" type="Area3D" parent="ZoneBanners"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 5, 1215)
-script = ExtResource("16_banner")
-title = "Каменистый завал"
-subtitle = "Огромная гряда перегородила озеро. Через завал ведут три ущелья — только одно выведет на север"
-
-[node name="Shape" type="CollisionShape3D" parent="ZoneBanners/BlockadeBanner"]
-shape = SubResource("Shape_banner_wide")
-
-[node name="SnowHillBanner" type="Area3D" parent="ZoneBanners"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 5, 158)
-script = ExtResource("16_banner")
-title = "Снежная гора"
-subtitle = "Поднимайся на перекладине (держи E), бери сноуборд на вершине: сначала просторный склон без препятствий, дальше — лес и трасса"
-
-[node name="Shape" type="CollisionShape3D" parent="ZoneBanners/SnowHillBanner"]
-shape = SubResource("Shape_banner")
-
-[node name="RiverBanner2" type="Area3D" parent="ZoneBanners"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 5, -2364)
-script = ExtResource("16_banner")
-title = "Снежная пустошь"
-subtitle = "Иди от вешки к вешке. При гуле ветра укройся за скалой. У костра оттаивает даже замёрзший дрон"
-
-[node name="Shape" type="CollisionShape3D" parent="ZoneBanners/RiverBanner2"]
-shape = SubResource("Shape_banner_wide")
-
-[node name="RiverBanner3" type="Area3D" parent="ZoneBanners"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 5, -2660)
-script = ExtResource("16_banner")
-title = "Белая мгла"
-subtitle = "Вне тропы — овраги. Брось другу верёвку (ЛКМ) и тяни его вверх (ПКМ)"
-
-[node name="Shape" type="CollisionShape3D" parent="ZoneBanners/RiverBanner3"]
-shape = SubResource("Shape_banner_wide")
 
 [node name="ZoneA_IceRiver" type="Node3D" parent="."]
 
@@ -352,15 +246,15 @@ anchors_preset = 5
 anchor_left = 0.5
 anchor_right = 0.5
 offset_left = -400.0
-offset_top = 232.0
+offset_top = 79.0
 offset_right = 400.0
-offset_bottom = 270.0
+offset_bottom = 119.0
 grow_horizontal = 2
 mouse_filter = 2
 theme_override_colors/font_color = Color(1, 0.88, 0.55, 1)
 theme_override_colors/font_outline_color = Color(0, 0, 0, 0.9)
 theme_override_constants/outline_size = 8
-theme_override_font_sizes/font_size = 28
+theme_override_font_sizes/font_size = 24
 horizontal_alignment = 1
 
 [node name="BannerSub" type="Label" parent="LevelHUD"]
@@ -377,20 +271,3 @@ theme_override_colors/font_outline_color = Color(0, 0, 0, 0.9)
 theme_override_constants/outline_size = 6
 theme_override_font_sizes/font_size = 16
 horizontal_alignment = 1
-
-[node name="Controls" type="Label" parent="LevelHUD"]
-modulate = Color(1, 1, 1, 0.7)
-offset_left = 14.0
-offset_top = 12.0
-offset_right = 420.0
-offset_bottom = 160.0
-theme_override_colors/font_outline_color = Color(0, 0, 0, 0.75)
-theme_override_constants/outline_size = 5
-theme_override_font_sizes/font_size = 13
-text = "WASD — движение     Мышь — камера     L — вид от 1-го лица
-Пробел — прыжок     Shift (держать) — бег
-Ctrl: стоя — сесть, на бегу — на пузо, держать — тихий ход
-E — взять / поднять друга / катить глыбу     Q (держать) — замах и бросок
-ЛКМ (держать) — раскрутить крюк     ПКМ — тянуть / смотать     R — разбить лёд другу
-F (держать) — оторвать другу руку/ногу     E с деталью рядом с другом (держать) — прикрутить"
-

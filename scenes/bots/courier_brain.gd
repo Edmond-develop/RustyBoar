@@ -133,7 +133,7 @@ func on_released() -> void:
 
 
 func _physics_process(delta: float) -> void:
-	if bot.controlled:
+	if bot.controlled or bot.on_shift or bot.sale_wait:
 		return
 	bot.bot_held.clear()
 	bot.bot_move = Vector2.ZERO
@@ -208,7 +208,7 @@ func _physics_process(delta: float) -> void:
 			and not bot.is_swimming and not bot.is_diving and not o.is_frozen:
 		if _repair_owner(o, delta):
 			return
-	if bot.held_limb != null and (o.limb_mask == 15 or int(bot.held_limb.owner_id) != int(o.peer_id)):
+	if bot.held_limb != null and bot._socket_for(o).is_empty():
 		bot._drop_limb(Vector3.ZERO)       # чужая/лишняя деталь — кладём
 	# хозяин вмёрз в глыбу на суше — подбегаем и бьём по льду
 	if command in ["follow", "carry", "stay"] and o.is_frozen and not o.is_diving \
@@ -312,6 +312,11 @@ func _carry(o: Node3D, delta: float) -> void:
 		if _crate == null:
 			command = "follow"
 			return
+	if _crate.tandem and _crate.holders.has(o.peer_id):
+		if _walk_to(_crate.global_position,false,1.3,delta):
+			bot.grab_parcel(_crate)
+			_carry_dist=1.95
+		return
 	if _crate.holders.size() >= 2:
 		_crate = null
 		command = "follow"
@@ -339,7 +344,7 @@ func _find_crate(o: Node3D) -> Parcel:
 	var bd := 16.0
 	for p in get_tree().get_nodes_in_group("parcel"):
 		var c := p as Parcel
-		if c.required_carriers < 2 or c.is_delivered:
+		if (c.required_carriers < 2 and not c.tandem) or c.is_delivered:
 			continue
 		var d := _flat(c.global_position, o.global_position)
 		if c.holders.has(o.get("peer_id")):
@@ -509,7 +514,7 @@ func _self_rescue(o: Node3D) -> void:
 ## Хозяин в воде: с поверхности — за руку с края, из-подо льда — верёвкой
 func _repair_owner(o: Node3D, delta: float) -> bool:
 	var part: Node3D = bot.held_limb
-	if part != null and int(part.owner_id) == int(o.peer_id) and not o.has_limb(part.kind):
+	if part != null and not bot._socket_for(o).is_empty():
 		if _walk_to(o.global_position, true, 1.5, delta):
 			var to := o.global_position - bot.global_position
 			bot.visual.rotation.y = atan2(-to.x, -to.z)
@@ -520,11 +525,11 @@ func _repair_owner(o: Node3D, delta: float) -> bool:
 				if _bubble_t <= 0.0:
 					say("repair")
 		return true
-	# ищем лежащую деталь хозяина
+	# ищем ближайшую совместимую деталь
 	var best: Node3D = null
 	var bd := 60.0
 	for p in get_tree().get_nodes_in_group("limb_part"):
-		if int(p.owner_id) != int(o.peer_id) or o.has_limb(p.kind):
+		if bot.fitting_for(p,o).is_empty():
 			continue
 		if p.holder != null and is_instance_valid(p.holder):
 			continue

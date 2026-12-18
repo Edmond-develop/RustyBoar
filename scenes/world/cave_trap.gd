@@ -52,9 +52,7 @@ var _gas: GPUParticles3D
 var _gas_mat: StandardMaterial3D
 var _dust: GPUParticles3D
 var _hud: CanvasLayer
-var _label: Label
 var _tint: ColorRect
-var _hint3d: Label3D
 
 
 func _ready() -> void:
@@ -205,14 +203,6 @@ func _build_inside() -> void:
 	FX.set_box(_dust, Vector3(3.0, 1.0, 6.0))
 	add_child(_dust)
 	# табличка у входа — приманка
-	var sign := Label3D.new()
-	sign.text = "УБЕЖИЩЕ\nтепло и укрытие от ветра"
-	sign.font_size = 48
-	sign.outline_size = 12
-	sign.modulate = Color(1.0, 0.82, 0.5)
-	sign.billboard = BaseMaterial3D.BILLBOARD_FIXED_Y
-	sign.position = Vector3(_mouth.x + 1.5, _y + CanyonLayout.CAVE_CEIL + 1.2, _mouth.y)
-	add_child(sign)
 
 
 func _build_stone() -> void:
@@ -252,14 +242,6 @@ func _build_stone() -> void:
 	_stone.add_child(_chips)
 	_stone.add_child(_stone_col)
 	_stone.position = _hidden
-	_hint3d = Label3D.new()
-	_hint3d.font_size = 40
-	_hint3d.outline_size = 12
-	_hint3d.modulate = Color(1.0, 0.85, 0.4)
-	_hint3d.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-	_hint3d.position = Vector3(_mouth.x + 2.0, _y + 4.0, _mouth.y)
-	_hint3d.visible = false
-	add_child(_hint3d)
 
 
 func _build_hud() -> void:
@@ -271,18 +253,6 @@ func _build_hud() -> void:
 	_tint.set_anchors_preset(Control.PRESET_FULL_RECT)
 	_tint.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_hud.add_child(_tint)
-	_label = Label.new()
-	_label.add_theme_font_size_override("font_size", 26)
-	_label.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.9))
-	_label.add_theme_constant_override("outline_size", 10)
-	_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_label.set_anchors_preset(Control.PRESET_CENTER_TOP)
-	_label.offset_left = -520.0
-	_label.offset_right = 520.0
-	_label.offset_top = 170.0
-	_label.offset_bottom = 260.0
-	_label.visible = false
-	_hud.add_child(_label)
 
 
 # ---------------------------------------------------------------------------
@@ -431,13 +401,7 @@ func _local_tick(delta: float) -> void:
 						_push_seen[str(multiplayer.get_unique_id())] = _clock
 					else:
 						_push.rpc_id(1)
-	_label.visible = txt != ""
-	_label.text = txt
-	_label.add_theme_color_override("font_color", col)
 	_tint.color.a = move_toward(_tint.color.a, tint, delta * 0.5)
-	_hint3d.visible = state == CLOSED
-	if state == CLOSED:
-		_hint3d.text = "E — раскачать камень  %d%%" % int(progress * 100.0)
 	_gas.amount_ratio = move_toward(_gas.amount_ratio, 1.0 if state == CLOSED else 0.25, delta * 0.3)
 	# поза: кто толкает — упирается ладонями в камень
 	for d in get_tree().get_nodes_in_group("player"):

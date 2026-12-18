@@ -116,7 +116,6 @@ var _grip := {}                    ## pid → руки (1 — свежие), п�
 var _deck_prev := {}               ## pid → [кадр, t, середина настила] — чтобы настил нёс стоящего
 var _cp_set := {}
 var _pile_boards: Array = []
-var _pile_tag: Label3D
 var _end_e := 0.05
 var _pair_t := 0.0
 var _pair_snd := 0.0
@@ -326,19 +325,11 @@ func build() -> void:
 	hook_pos.y = mtn._gy(hook_pos.x, hook_pos.z) + 0.48
 	_build_hook(hook_pos)
 	mtn.add_hold("CHA", hook_pos - _th * 0.7 + Vector3.DOWN * 0.45, 1.0)
-	_tag(hook_pos + Vector3.UP * 1.6, "СТРАХОВКА — одна, на один переход\nE — пристегнуться", Color(1.0, 0.82, 0.3))
-	_pile_tag = _tag(pile_pos + Vector3.UP * 1.6, "", Color(0.95, 0.75, 0.45))
-	_tag(near_winch + Vector3.UP * 1.9, "ЛЕБЁДКА\nдержи E — натянуть мост", Color(0.7, 0.85, 1.0))
-	_tag(far_winch + Vector3.UP * 1.9, "ЛЕБЁДКА\nдержи E — натянуть мост", Color(0.7, 0.85, 1.0))
 	var cu2 := eb + 1.0 / M.len_per_u(M.CHASM_U)
 	clip_b = M.point(cu2) + M.outward(cu2) * (lat - DECK_HW - 0.5)
 	clip_b.y = M.height(cu2)
 	_build_line()
 	_update_pile()
-	var su := ea - 8.0 / M.len_per_u(M.CHASM_U)
-	var post := M.point(su) + M.outward(su) * 2.6
-	post.y = mtn._gy(post.x, post.z) - 0.12
-	mtn.sign_at(post, "СТАРЫЙ МОСТ — 70 м. Посередине настил разрушен!\nСтраховка ОДНА и на ОДИН переход (крюк справа, у скалы, E).\nВ дырах осталось по доске — пристёгнутый прыгает по ним\n(или лезет по канатам, E). Сорвётся — вытягивайте (E у крюка).\nна том берегу берёт доски (E) и кидает (Q) вам.\nЛовите и чините дыры (ЛКМ). Досок — с запасом в 3.\nЛебёдка (E) натягивает мост. Ветер — присядь.\nБлиже 2 м друг к другу — доски ломаются!", Color(1.0, 0.6, 0.3))
 	GATE.make(self, M.point(M.CHASM_U))
 
 
@@ -889,21 +880,6 @@ func _build_winch(at: Vector3, face: Vector3) -> void:
 	_tie(drum.global_position + Vector3.UP * 0.2, end + _side * 1.09 + Vector3.UP * RAIL_H, 0.023)
 
 
-func _tag(at: Vector3, text: String, col: Color) -> Label3D:
-	var lb := Label3D.new()
-	lb.text = text
-	lb.font_size = 34
-	lb.outline_size = 10
-	lb.modulate = col
-	lb.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-	lb.pixel_size = 0.0039
-	lb.no_depth_test = true
-	lb.visibility_range_end = 14.0
-	lb.visibility_range_end_margin = 1.0
-	add_child(lb)
-	lb.global_position = at
-	return lb
-
 
 ## Штабель на том берегу: подкладки и PILE_N досок рядами; берут — доски исчезают сверху
 func _build_pile(at: Vector3) -> void:
@@ -932,9 +908,6 @@ func _build_pile(at: Vector3) -> void:
 func _update_pile() -> void:
 	for k in _pile_boards.size():
 		(_pile_boards[k] as Node3D).visible = k < pile_n
-	if _pile_tag:
-		var need := _need()
-		_pile_tag.text = "ДОСКИ: %d\nвсего осталось %d, на дыры нужно %d\nE — взять доску в руки" % [pile_n, boards_left(), need]
 
 
 ## Сколько досок ещё нужно на все дыры

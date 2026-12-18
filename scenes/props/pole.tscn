@@ -1,0 +1,25 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://scenes/props/pole.gd" id="1_capsule"]
+[sub_resource type="BoxShape3D" id="Case"]
+size = Vector3(0.742, 0.684, 0.592)
+
+[node name="MainParcel" type="RigidBody3D"]
+mass = 12.0
+max_contacts_reported = 4
+continuous_cd = true
+angular_damp = 1.65
+script = ExtResource("1_capsule")
+display_name = "Полюс-1"
+base_price = 1000
+weight = 2
+safe_impact_speed = 5.2
+fragility = 1.15
+soak_percent = 3.0
+label_height = 0.76
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="."]
+shape = SubResource("Case")
+
+[node name="ValueLabel" type="Label3D" parent="."]
+visible = false

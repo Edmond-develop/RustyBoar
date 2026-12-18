@@ -70,8 +70,11 @@ func _terminal(top: bool) -> void:
 	for side in [-1, 1]:
 		_solid(foot + ramp * Vector3(side * 3.0, 0.49, 1.7), Vector3(0.085, 1.0, 3.12), ramp)
 	var cabin := p + face * Vector3(7.25, 0, 0.6)
-	_model(preload("res://assets/alpine_lift/dispatch.res"), cabin, false).rotation.y = yaw
-	_solid(cabin + Vector3.UP * 1.53, Vector3(4.78, 3.12, 3.55))
+	preload("res://scenes/world/winter_kit.gd").put(self,"Dispatch",cabin,face)
+	_solid(cabin + Vector3.UP * 1.53, Vector3(5.08, 3.12, 3.85), face)
+	for sign_x in [-1.,1.]:
+		var pitch := face*Basis(Vector3.BACK,-sign_x*atan(.57))
+		_solid(cabin+face*Vector3(sign_x*1.5,4.0473,0.),Vector3(3.453,.39,5.01),pitch)
 	for side in [-1, 1]:
 		for z in [-1.62, 1.67]:
 			_solid(p + face * Vector3(side * 3.16, 2.3, z), Vector3(0.39, 4.65, 0.42))

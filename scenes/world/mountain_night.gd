@@ -1,19 +1,15 @@
 extends Node3D
-## Шаг 119: ночь на Плече и ночная дорога к стене.
-##   * кто первым ступил на Плечо — темнеет и до самой вершины ночь (на вершине — рассвет);
-##   * у всех налобные фонари (T — вкл/выкл); вдоль дороги — вешки с огоньками; в стороне — тьма и обрывы;
+## Фонари экспедиции, снежки и обледенелая дорога. Время едино для всей карты.
 ##   * обледенелые подъёмы: бегом — укатишься вниз по дороге, медленно (Ctrl) — пройдёшь;
 ##   * приколы: снежки (Q, руки пустые) — попал в того, кто лезет, — силы долой, на дороге — фонарь гаснет;
 ##     R рядом с другом — сорвать ему фонарь (он включит снова — T).
 ## Приют на Плече — просто укрытие (печки и дров больше нет).
-## Решает хост (ночь/рассвет); фонари и снежки — у всех (кто бросил — тот и считает попадание).
+
 
 const M := preload("res://scenes/world/mountain_layout.gd")
 const GATE := preload("res://scenes/world/mountain_gate.gd")
 const SFX := preload("res://scripts/sfx.gd")
 const PK := "res://assets/peak/"   ## шаг 122: ассеты Пика (лёд, скала, снег, Kenney)
-const FADE_IN := 8.0
-const FADE_OUT := 20.0
 const POLE_STEP := 9.0             ## вешки — через столько метров (по очереди с разных сторон)
 const BALL_CD := 0.7
 const SCOOP_T := 0.95              ## шаг 122: слепить снежок
@@ -22,18 +18,14 @@ const BALL_V := 17.0
 const SLIDE_V := 11.0              ## шаг 121: на ледяном пятне — качусь вниз (управления нет)
 
 var mtn: Node
-var phase := 0                     ## 0 — ещё не было, 1 — ночь, 2 — рассвело (на вершине)
+var cycle:Node
 var is_open := false               ## для ботов: «ворота» дороги всегда в деле (bot_target сам решает)
-var _t := 0.0                      ## сколько длится фаза
-var _sync_t := 0.0
-var lamp_off := {}                 ## дрон → фонарь выключен (у всех)
 var _lamps := {}                   ## дрон → SpotLight3D (у всех)
 var _ball_cd := 0.0
 var has_ball := {}                 ## шаг 122: дрон → снежок в руке (узел)
 var _throw_t := -1.0               ## свой бросок идёт (сек), −1 — нет
 var _balls: Array = []             ## [узел, скорость, кто бросил, время]
 var _slide := 0.0
-var _t_prev := false
 var _ice_mat: StandardMaterial3D
 
 
@@ -46,7 +38,6 @@ func build() -> void:
 	_build_ledge_lights()
 	var outcrops := preload("res://scenes/world/summit_rocks.gd").new()
 	outcrops.trail(self, mtn)
-	mtn.sign_at(Vector3(M.BX - 6.0, M.SH_Y, M.SH_ZN + 2.0), "НОЧНАЯ ДОРОГА К СТЕНЕ — 240 м\nИди по вешкам с огоньками.\nФонарь — T. Голубой лёд — обходи:\nнаступишь — укатишься вниз!\nE — слепить снежок, Q — бросить.\nR — сорвать фонарь другу.", Color(0.95, 0.85, 0.5))
 	GATE.make(self, Vector3(M.BX, M.SH_Y, (M.SH_ZS + M.SH_ZN) * 0.5))
 	var L := M.road_len()
 	var s := 30.0
@@ -236,17 +227,14 @@ func _build_ice() -> void:
 	add_child(mi)
 
 
-func running() -> bool:
-	return phase == 1
+func running()->bool:
+	return dark_k()>=.5
 
 
-## Насколько темно (0 — день, 1 — ночь)
-func dark_k() -> float:
-	if phase == 1:
-		return clampf(_t / FADE_IN, 0.0, 1.0)
-	if phase == 2:
-		return 1.0 - clampf(_t / FADE_OUT, 0.0, 1.0)
-	return 0.0
+func dark_k()->float:
+	if not is_instance_valid(cycle):
+		cycle=get_tree().get_first_node_in_group("solar_cycle")
+	return cycle.night if cycle else 0.
 
 
 ## Снежок метёт слегка (туман у дороги)
@@ -267,57 +255,15 @@ func _near_shoulder(p: Vector3) -> bool:
 	return absf(p.x - M.BX) < 120.0 and p.z < M.SH_ZS + 25.0 and p.z > M.BZ - 40.0 and p.y > M.SH_Y - 60.0
 
 
-func server(delta: float) -> void:
-	_t += delta
-	if phase == 0:
-		for d in get_tree().get_nodes_in_group("player"):
-			if not d.is_dead and M.on_shoulder(d.global_position):
-				_set_phase_all(1)
-				return
-		return
-	if phase == 1:
-		for d in get_tree().get_nodes_in_group("player"):
-			if not d.is_dead and d.global_position.y > M.PEAK - 4.0 and Vector2(d.global_position.x - M.BX, d.global_position.z - M.BZ).length() < 30.0:
-				_set_phase_all(2)
-				return
-	_sync_t -= delta
-	if _sync_t <= 0.0:
-		_sync_t = 1.0
-		if mtn._online():
-			_sync.rpc(phase, _t)
+func _unhandled_input(event:InputEvent):
+	if not (event is InputEventKey) or not event.pressed or event.echo: return
+	if event.physical_keycode!=KEY_T and event.keycode!=KEY_T: return
+	var d=Network.local_player
+	if not is_instance_valid(d) or d.is_dead or not d.controlled or d.input_blocked: return
+	if d.torch_type=="" and not d.gear.has("lamp") and not _near_shoulder(d.global_position): return
+	_lamp_all(d.peer_id,d.torch_on)
+	get_viewport().set_input_as_handled()
 
-
-func _set_phase_all(ph: int) -> void:
-	if mtn._online():
-		_set_phase.rpc(ph)
-	else:
-		_set_phase(ph)
-
-
-@rpc("authority", "call_local", "reliable")
-func _set_phase(ph: int) -> void:
-	phase = ph
-	_t = 0.0
-	pass
-	var me = Network.local_player
-	var close: bool = me != null and _near_shoulder(me.global_position)
-	if ph == 1 and close:
-		get_tree().call_group("level", "show_banner", "Наступает ночь…",
-			"Дорога к стене — по вешкам. Фонарь — T. Голубой лёд обходи!")
-	elif ph == 2 and close:
-		get_tree().call_group("level", "show_banner", "Рассвет на вершине!", "Поднимайте посылку лебёдкой")
-
-
-@rpc("authority", "call_remote", "unreliable_ordered")
-func _sync(ph: int, t: float) -> void:
-	if ph != phase:
-		phase = ph
-	_t = t
-
-
-# ---------------------------------------------------------------------------
-#  Фонари
-# ---------------------------------------------------------------------------
 
 func _lamp_all(pid: int, off: bool) -> void:
 	if mtn._online():
@@ -328,12 +274,9 @@ func _lamp_all(pid: int, off: bool) -> void:
 
 @rpc("any_peer", "call_local", "reliable")
 func _lamp(pid: int, off: bool) -> void:
-	if off:
-		lamp_off[pid] = true
-	else:
-		lamp_off.erase(pid)
-	var d: Node3D = mtn.drone_by_id(pid)
+	var d:Node3D=mtn.drone_by_id(pid)
 	if d:
+		d.torch_on=not off
 		SFX.play(self, d.global_position + Vector3.UP * 1.7, "click", -6.0, 1.4 if not off else 0.9)
 
 
@@ -345,12 +288,15 @@ func visual(delta: float) -> void:
 	for d in get_tree().get_nodes_in_group("player"):
 		var pid := int(d.peer_id)
 		var zone: bool = _near_shoulder(d.global_position)
-		var want: bool = dk > 0.05 and not bool(d.get("is_dead")) and not lamp_off.has(pid) and zone
+		var mode:String="lamp" if d.gear.has("lamp") else d.torch_type
+		var borrowed:bool=zone and mode=="" and dk>.05
+		var want:bool=d.torch_on and not d.is_dead and not d.is_frozen and (borrowed or mode!="")
+		if d!=me and cam and cam.global_position.distance_squared_to(d.global_position)>78.*78.: want=false
 		var head: Node3D = d.suit.get("head") if d.get("suit") else null
 		# шаг 122: свой фонарик костюма (слабый) в ночной зоне — выкл: светит только наш налобный, по T
 		var sl: SpotLight3D = d.suit.get("_lamp_light") if d.get("suit") else null
 		if sl:
-			sl.light_energy = 0.0 if zone and dk > 0.05 else 1.4
+			sl.light_energy=0. if borrowed or mode!="" else 1.4
 		var lt: SpotLight3D = _lamps.get(pid)
 		if want and (lt == null or not is_instance_valid(lt)):
 			if head == null:
@@ -377,7 +323,27 @@ func visual(delta: float) -> void:
 				if d == me and cam:
 					b = cam.global_basis.orthonormalized()     # у своего — куда смотрю
 				lt.global_transform = Transform3D(b, head.global_position + hb * Vector3(0.14, 0.1, -0.2))
-				lt.light_energy = 16.0 * dk
+				match mode:
+					"torch":
+						lt.spot_range=68.
+						lt.spot_angle=17.
+						lt.light_color=Color(.81,.928,1.)
+						lt.light_energy=15.
+					"flood":
+						lt.spot_range=32.
+						lt.spot_angle=44.
+						lt.light_color=Color(1.,.841,.62)
+						lt.light_energy=9.
+					"lamp":
+						lt.spot_range=48.
+						lt.spot_angle=32.
+						lt.light_color=Color(1.,.94,.76)
+						lt.light_energy=17.
+					_:
+						lt.spot_range=44.
+						lt.spot_angle=36.
+						lt.light_color=Color(1.,.95,.85)
+						lt.light_energy=12.*dk
 	# снежки
 	for i in range(_balls.size() - 1, -1, -1):
 		var B: Array = _balls[i]
@@ -464,7 +430,7 @@ func _hit(pid: int, by: int) -> void:
 		if d == Network.local_player:
 			mtn.say("Снежком в спину! Силы −14")
 	else:
-		if not lamp_off.has(pid) and dark_k() > 0.3:
+		if d.torch_on and dark_k() > 0.3:
 			_lamp_all(pid, true)
 		var src: Node3D = mtn.drone_by_id(by)
 		if src:
@@ -485,11 +451,6 @@ func local(d: Node3D, _hp: String, _holding: bool, delta: float) -> void:
 		return
 	var pid := int(d.peer_id)
 	_ball_cd = maxf(_ball_cd - delta, 0.0)
-	if d == Network.local_player and d.controlled and not d.input_blocked:
-		var tk := Input.is_physical_key_pressed(KEY_T)
-		if tk and not _t_prev:
-			_lamp_all(pid, not lamp_off.has(pid))
-		_t_prev = tk
 	# шаг 122: снежок — E (руки пустые, на снегу): присел, слепил; Q — бросок (замах, хлёст, отпускаю на .55)
 	var free: bool = d.held_parcel == null and d.held_friend == null and d.get("held_limb") == null \
 		and int(d.snow.climb) == 0 and not bool(d.get("ice_axes"))
@@ -521,12 +482,12 @@ func local(d: Node3D, _hp: String, _holding: bool, delta: float) -> void:
 			_throw_t = -1.0
 			d.snow.set_mpose(0)
 	# сорвать фонарь другу: R рядом (спереди или сзади), у него горит
-	if d._just("shake_ice") and phase == 1:
+	if d._just("shake_ice") and running():
 		for o in get_tree().get_nodes_in_group("player"):
 			if o == d or bool(o.get("is_dead")):
 				continue
 			var op := int(o.peer_id)
-			if not lamp_off.has(op) and o.global_position.distance_to(p) < 1.8:
+			if o.torch_on and o.global_position.distance_to(p) < 1.8:
 				_lamp_all(op, true)
 				SFX.play(self, o.global_position + Vector3.UP * 1.7, "clank", -6.0, 1.6)
 				if d == Network.local_player:
@@ -655,7 +616,7 @@ func _ball_mat() -> Material:
 
 func hint(me: Node3D) -> String:
 	var p := me.global_position
-	if phase != 1 or not _near_shoulder(p):
+	if not running() or not _near_shoulder(p):
 		return ""
 	if has_ball.has(int(me.peer_id)):
 		return "Снежок в руке — Q: бросить (целься камерой)"
@@ -665,10 +626,10 @@ func hint(me: Node3D) -> String:
 			return "ЛЁД! Не удержаться — качусь вниз"
 		if rn.x != INF and M.road_icy(rn.z + 6.0):
 			return "Впереди лёд (блестит голубым) — обходи сбоку, наступишь — укатишься вниз"
-		if lamp_off.has(int(me.peer_id)):
+		if not me.torch_on:
 			return "Фонарь погас — T. Иди по вешкам с огоньками"
 		return "Ночная дорога к стене: %d м · фонарь — T · E — слепить снежок · R — сорвать фонарь другу" % int(maxf(M.road_len() - rn.z, 0.0))
-	if M.on_shoulder(p) and lamp_off.has(int(me.peer_id)):
+	if M.on_shoulder(p) and not me.torch_on:
 		return "Темно! Фонарь — T. Дорога к стене — на север, по вешкам"
 	return ""
 

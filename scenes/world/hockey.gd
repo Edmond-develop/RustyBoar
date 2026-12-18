@@ -54,21 +54,12 @@ var _charging := false
 var _charge := 0.0
 var _hud: CanvasLayer
 var _charge_bar: ProgressBar
-var _hint: Label
-var _rack_label: Label3D
-var _shaft_mat: StandardMaterial3D
-var _tape_mat: StandardMaterial3D
+const FIELD_KIT := preload("res://scenes/world/field_kit.gd")
 
 
 func _ready() -> void:
 	add_to_group("hockey")
 	_y = IceRiver.river_y(CENTER.y)
-	_shaft_mat = StandardMaterial3D.new()
-	_shaft_mat.albedo_color = Color(0.85, 0.55, 0.25)
-	_shaft_mat.roughness = 0.6
-	_tape_mat = StandardMaterial3D.new()
-	_tape_mat.albedo_color = Color(0.1, 0.1, 0.12)
-	_tape_mat.roughness = 0.8
 	_field()
 	_rack()
 	_make_puck()
@@ -84,9 +75,6 @@ func _field() -> void:
 	var c := CENTER
 	var hx := HALF.x
 	var hz := HALF.y
-	var snow := StandardMaterial3D.new()
-	snow.albedo_color = Color(0.92, 0.95, 1.0)
-	snow.roughness = 0.85
 	var boards := StaticBody3D.new()
 	boards.name = "Boards"
 	boards.add_to_group("safe_ground")
@@ -100,13 +88,13 @@ func _field() -> void:
 		var z: float = c.y + zs * hz
 		var xs := [c.x - hx, c.x - 12.0, c.x - 8.0, c.x + 8.0, c.x + 12.0, c.x + hx]
 		for i in [0, 2, 4]:
-			_board(boards, snow, Vector3((xs[i] + xs[i + 1]) * 0.5, _y, z), Vector3(xs[i + 1] - xs[i], 0.8, 0.6))
+			_board(boards, Vector3((xs[i] + xs[i + 1]) * 0.5, _y, z), Vector3(xs[i + 1] - xs[i], 0.8, 0.6))
 	# короткие борта с проёмом под ворота
 	for xs in [-1.0, 1.0]:
 		var x: float = c.x + xs * hx
 		var part := hz - GOAL_HALF_W
-		_board(boards, snow, Vector3(x, _y, c.y - GOAL_HALF_W - part * 0.5), Vector3(0.6, 0.8, part + 0.6))
-		_board(boards, snow, Vector3(x, _y, c.y + GOAL_HALF_W + part * 0.5), Vector3(0.6, 0.8, part + 0.6))
+		_board(boards, Vector3(x, _y, c.y - GOAL_HALF_W - part * 0.5), Vector3(0.6, 0.8, part + 0.6))
+		_board(boards, Vector3(x, _y, c.y + GOAL_HALF_W + part * 0.5), Vector3(0.6, 0.8, part + 0.6))
 	# разметка — заметно выше льда (лёд на высоте +0.02), иначе линии мерцают,
 	# споря со льдом за один и тот же слой
 	var red := _unshaded(Color(0.9, 0.15, 0.1))
@@ -135,7 +123,6 @@ func _field() -> void:
 		_goals.append(AABB(Vector3(box_x + (0.2 if sgn > 0 else 0.0), _y - 0.5, c.y - GOAL_HALF_W + 0.1),
 			Vector3(GOAL_DEPTH - 0.2, GOAL_H + 0.4, GOAL_HALF_W * 2.0 - 0.2)))
 		_labels.append(_sign("", Vector3(mouth_x + sgn * 0.8, _y + GOAL_H + 1.6, c.y), col, 72))
-	_sign("ХОККЕЙ ДРОНОВ", Vector3(c.x, _y + 3.6, c.y + hz + 1.0), Color(1.0, 0.85, 0.5), 64)
 
 
 func _unshaded(c: Color) -> StandardMaterial3D:
@@ -145,30 +132,28 @@ func _unshaded(c: Color) -> StandardMaterial3D:
 	return m
 
 
-func _board(body: StaticBody3D, mat: Material, center_bottom: Vector3, size: Vector3) -> void:
+func _board(body: StaticBody3D, center_bottom: Vector3, size: Vector3) -> void:
 	var col := CollisionShape3D.new()
 	var sh := BoxShape3D.new()
 	sh.size = size
 	col.shape = sh
 	col.position = center_bottom + Vector3.UP * size.y * 0.5
 	body.add_child(col)
-	var mi := MeshInstance3D.new()
-	var bm := BoxMesh.new()
-	bm.size = size
-	bm.material = mat
-	mi.mesh = bm
-	mi.position = col.position
+	var length_m := maxf(size.x,size.z)
+	var count := maxi(1, roundi(length_m / 4.0))
+	var span := length_m / count
+	var rot := Basis(Vector3.UP, PI * 0.5) if size.z > size.x else Basis.IDENTITY
+	var mm := MultiMesh.new()
+	mm.mesh = FIELD_KIT.mesh("Dasher")
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.instance_count = count
+	for i in count:
+		var offset := rot.x * (span * (i + 0.5) - length_m * 0.5)
+		mm.set_instance_transform(i, Transform3D(rot.scaled_local(Vector3(span/4.0,1,1)), offset))
+	var mi := MultiMeshInstance3D.new()
+	mi.multimesh = mm
+	mi.position = center_bottom
 	body.add_child(mi)
-	# красная полоса по верху борта
-	var stripe := MeshInstance3D.new()
-	var sm := BoxMesh.new()
-	sm.size = Vector3(size.x + 0.02, 0.12, size.z + 0.02)
-	sm.material = _unshaded(Color(0.85, 0.2, 0.15))
-	stripe.mesh = sm
-	# полоса чуть выше верха борта — иначе их верхние грани совпадают и мерцают
-	stripe.position = center_bottom + Vector3.UP * (size.y - 0.03)
-	stripe.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	body.add_child(stripe)
 
 
 func _flat(pos: Vector3, size: Vector3, mat: Material) -> void:
@@ -314,40 +299,13 @@ func _rack() -> void:
 		s.rotation = Vector3(0.3, 0.0, 0.0)
 		body.add_child(s)
 		_rack_sticks.append(s)
-	_rack_label = _sign("КЛЮШКИ — нажми E", _rack_pos + Vector3(0, 2.2, 0.3), Color(1.0, 0.9, 0.6), 48)
 
 
 ## Клюшка: древко + крюк. Начало координат — у крюка на льду, древко вверх (+Y), крюк вперёд (-Z)
 func _stick_mesh(tilt: float = 0.0) -> Node3D:
 	var root := Node3D.new()
-	var shaft := MeshInstance3D.new()
-	var cm := CylinderMesh.new()
-	cm.top_radius = 0.035
-	cm.bottom_radius = 0.035
-	cm.height = 1.45
-	cm.material = _shaft_mat
-	shaft.mesh = cm
-	shaft.position = Vector3(0, 0.75, 0.12)
-	shaft.rotation.x = 0.18
-	root.add_child(shaft)
-	var blade := MeshInstance3D.new()
-	var bm := BoxMesh.new()
-	bm.size = Vector3(0.07, 0.12, 0.5)
-	bm.material = _tape_mat
-	blade.mesh = bm
-	blade.position = Vector3(0, 0.06, -0.12)
-	blade.rotation.x = -tilt   # крюк лежит на льду, даже если клюшка наклонена
-	root.add_child(blade)
-	var grip := MeshInstance3D.new()
-	var gm := CylinderMesh.new()
-	gm.top_radius = 0.045
-	gm.bottom_radius = 0.045
-	gm.height = 0.25
-	gm.material = _tape_mat
-	grip.mesh = gm
-	grip.position = Vector3(0, 1.38, 0.24)
-	grip.rotation.x = 0.18
-	root.add_child(grip)
+	FIELD_KIT.put(root, "Shaft", Vector3.ZERO)
+	FIELD_KIT.put(root, "Blade", Vector3(0,0.06,0), Basis(Vector3.RIGHT, -tilt))
 	return root
 
 
@@ -709,9 +667,8 @@ func _local_input(delta: float) -> void:
 	var have := holders.has(my_id)
 	var near_rack := me.global_position.distance_to(_rack_pos) < RACK_RADIUS
 	var near_field := Vector2(me.global_position.x - CENTER.x, me.global_position.z - CENTER.y).length() < STICK_RANGE
-	if near_rack and Input.is_action_just_pressed("interact") and not bool(me.get("is_dead")):
+	if near_rack and not me.input_blocked and Input.is_action_just_pressed("interact") and not bool(me.get("is_dead")):
 		_req_stick.rpc_id(1, not have)
-	_rack_label.text = ("Вернуть клюшку — E" if have else "КЛЮШКИ — нажми E") if near_rack else "КЛЮШКИ"
 	if have and not bool(me.get("is_dead")):
 		if Input.is_action_just_pressed("shoot"):
 			_charging = true
@@ -728,10 +685,6 @@ func _local_input(delta: float) -> void:
 	_hud.visible = have or (near_field and near_rack)
 	_charge_bar.visible = _charging
 	_charge_bar.value = _charge * 100.0
-	if have:
-		_hint.text = "ЛКМ — бросок (держи — сильнее)    Подъедь к шайбе — подхватишь    E у стойки — вернуть клюшку"
-	else:
-		_hint.text = "E — взять клюшку"
 
 
 func _make_hud() -> void:
@@ -749,11 +702,6 @@ func _make_hud() -> void:
 	box.offset_top = -150.0
 	box.offset_bottom = -95.0
 	_hud.add_child(box)
-	_hint = Label.new()
-	_hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_hint.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.85))
-	_hint.add_theme_constant_override("outline_size", 6)
-	box.add_child(_hint)
 	_charge_bar = ProgressBar.new()
 	_charge_bar.custom_minimum_size = Vector2(0, 16)
 	_charge_bar.show_percentage = false

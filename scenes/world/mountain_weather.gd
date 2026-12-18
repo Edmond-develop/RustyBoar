@@ -18,24 +18,16 @@ const BASE := Vector2(-0.6, 0.8)
 var u_now := -1.0                  ## где на тропе мой дрон (−1 — не на тропе)
 var alt := 0.0
 var _fk := 0.0
-var _nk := 0.0                     ## ночь (0…1)
 var _ak := 0.0                     ## высота (0…1): воздух прозрачнее
 var _rk := 0.0                     ## у Пика (0…1)
-var _base_bg := 1.0
-var _base_amb := 1.0
-var _sun_sh_off := false            ## шаг 120: ночью выключил тени солнца — вернуть днём
 
 
 func _ready() -> void:
 	super._ready()
 	process_physics_priority = 50
 	process_priority = 25
-	if _env:
-		_base_bg = _env.background_energy_multiplier
-		_base_amb = _env.ambient_light_energy
 
 
-## Сила погоды по месту
 func _strength(p: Vector3) -> float:
 	var st := 0.0
 	if M.on_block(p) and p.y > M.H_SP + 60.0:
@@ -83,7 +75,7 @@ func _physics_process(delta: float) -> void:
 	var wind := wb.lerp(Vector3.ZERO, gust * 0.5) + wg
 	var push := wb_push.lerp(Vector3.ZERO, gust * 0.5) + wg
 	var cab = waste.get("cabin") if waste else null
-	var indoor: bool = cab != null and cab.in_cabin(p)
+	var indoor: bool = (cab != null and cab.in_cabin(p)) or (_player.depots and _player.depots.sheltered(p))
 	if on and intensity > 0.02 and not _player.is_dead and not _player.snow.busy() and not indoor:
 		var prot: Array = shelter_factor(_player, wind)
 		protection = prot[0]
@@ -166,10 +158,8 @@ func _apply_air() -> void:
 		# шаг 147–148: туман — внутри облачного слоя (peak_clouds: 228–290 м)
 		want = smoothstep(208.0, 228.0, p.y) * (1.0 - smoothstep(300.0, 325.0, p.y))
 	var nt: Node = waste.get("night") if waste else null
-	var nk := 0.0
 	var sk := 0.0
 	if nt and nt.has_method("dark_k") and on:
-		nk = nt.dark_k()
 		if nt._near_shoulder(p):
 			sk = nt.storm_k()
 	var cab = waste.get("cabin") if waste else null
@@ -179,29 +169,18 @@ func _apply_air() -> void:
 		sk *= 0.1
 	var dt := get_process_delta_time()
 	_fk = move_toward(_fk, maxf(want, sk), dt * 0.4)
-	_nk = move_toward(_nk, nk, dt * 0.25)
 	# чем выше — тем прозрачнее воздух: с вершины видно далеко
 	var cam := get_viewport().get_camera_3d()
 	var cy := cam.global_position.y if cam else p.y
 	_ak = move_toward(_ak, smoothstep(80.0, 520.0, cy) if on else 0.0, dt * 0.5)
 	# у Пика воздух чище, чем в долине: гору видно издалека
 	_rk = move_toward(_rk, smoothstep(-4300.0, -4400.0, p.z), dt * 0.3)
-	if _env and (_fk > 0.001 or _nk > 0.001 or _ak > 0.001 or _rk > 0.001 or _fog_active):
+	if _env and (_fk > 0.001 or _ak > 0.001 or _rk > 0.001 or _fog_active):
 		var base := _base_fog * lerpf(1.0, 0.24, _rk) * lerpf(1.0, 0.3, _ak)
 		var dens := lerpf(base, M_FOG if sk <= 0.0 else NIGHT_FOG, _fk) + GUST_FOG * gust * _fk
 		_env.fog_density = dens
 		var fc := _base_fog_color.lerp(Color(0.66, 0.71, 0.78), clampf(_fk * 1.3, 0.0, 1.0))
-		_env.fog_light_color = fc.lerp(Color(0.1, 0.13, 0.2), _nk)
-		_env.fog_sky_affect = lerpf(_base_sky_affect, 1.0, clampf(maxf(_fk * 1.5, _nk), 0.0, 1.0))
-		_env.background_energy_multiplier = _base_bg * lerpf(1.0, 0.018, _nk)
-		_env.ambient_light_energy = _base_amb * lerpf(1.0, 0.022, _nk)
-		if _sun:
-			_sun.light_energy = _base_sun * lerpf(1.0, 0.5, _fk) * lerpf(1.0, 0.03, _nk)
-			# шаг 120: ночью солнца нет — и тени от него не считаем (самое дорогое в кадре)
-			if _nk > 0.7 and _sun.shadow_enabled:
-				_sun.shadow_enabled = false
-				_sun_sh_off = true
-			elif _nk < 0.6 and _sun_sh_off:
-				_sun.shadow_enabled = true
-				_sun_sh_off = false
-	_fog_active = _fk > 0.001 or _nk > 0.001 or _ak > 0.001 or _rk > 0.001
+		_env.fog_light_color=fc
+		_env.fog_sky_affect=lerpf(_base_sky_affect,1.,clampf(_fk*1.5,0.,1.))
+		if _sun: _sun.light_energy=_base_sun*lerpf(1.,.5,_fk)
+	_fog_active = _fk > 0.001 or _ak > 0.001 or _rk > 0.001

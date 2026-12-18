@@ -111,7 +111,7 @@ func _ready() -> void:
 
 
 func _input(event: InputEvent) -> void:
-	if player == null or not player.is_local:
+	if player == null or not player.is_local or (player.input_blocked and not is_open):
 		return
 	if event.is_action_pressed("inventory"):
 		_set_open(not is_open)

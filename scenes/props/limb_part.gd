@@ -11,6 +11,7 @@ const SUIT := preload("res://scenes/player/exo_suit.gd")
 var part_id := ""
 var owner_id := 0          ## чья это деталь (peer_id дрона)
 var kind := "arm_l"
+var enamel: Color
 var holder: Node3D = null  ## кто держит (рука)
 var repair_target: Node3D = null   ## (старое поле, не используется)
 var repair_k := 0.0
@@ -269,12 +270,24 @@ func _hold_xform() -> Transform3D:
 
 ## Где деталь при прогрессе k: подношу (0–0.2), щелчок — вошла (0.2–0.24), сидит,
 ## пока не все болты — чуть шатается
+func _fitting() -> String:
+	if is_instance_valid(holder) and holder.act_mode == 1 and not holder.act_kind.is_empty():
+		return holder.act_kind
+	return kind
+
+
 func repair_xform(k: float, who: Node3D) -> Transform3D:
-	var sock: Transform3D = (who.suit.socket_xform(kind) as Transform3D).orthonormalized()
+	var sock: Transform3D = (who.suit.socket_xform(_fitting()) as Transform3D).orthonormalized()
 	var pre := sock * Transform3D(Basis.IDENTITY, Vector3(0, -0.17, 0))
 	if k < 0.2:
 		var from := _rep_from if _rep_on else global_transform.orthonormalized()
-		return from.interpolate_with(pre, smoothstep(0.0, 0.2, k))
+		var approach := smoothstep(0.0, 0.2, k)
+		var xf := from.interpolate_with(pre, approach)
+		# Carry over the recipient's hip, then insert along the joint axis.
+		var arc := sin(approach * PI)
+		xf.origin += (Vector3.UP*.13 - who.visual.global_basis.z*.21)*arc
+		xf.basis = xf.basis.rotated(xf.basis.y, arc*.28)
+		return xf
 	if k < 0.24:
 		var u := (k - 0.2) / 0.04
 		return sock * Transform3D(Basis.IDENTITY, Vector3(0, -0.17 * (1.0 - u * u) + 0.012 * sin(u * PI), 0))
@@ -302,8 +315,10 @@ func _rep_begin(who: Node3D) -> void:
 	_rep_from = global_transform.orthonormalized()
 	_rep_prev = 0.0
 	# болты — на той стороне, где стоит чинящий
-	var sock: Transform3D = (who.suit.socket_xform(kind) as Transform3D).orthonormalized()
-	var hl := sock.affine_inverse() * (holder.global_position + Vector3.UP * 1.1)
+	var sock: Transform3D = (who.suit.socket_xform(_fitting()) as Transform3D).orthonormalized()
+	var mechanic: Vector3 = holder.global_position + Vector3.UP * 1.1
+	if holder == who: mechanic -= holder.visual.global_basis.z * .55
+	var hl := sock.affine_inverse() * mechanic
 	_bolt_base = atan2(hl.dot(_av), hl.dot(_au))
 
 
@@ -375,7 +390,7 @@ func _rep_update(k: float, who: Node3D, delta: float) -> void:
 
 ## Ломаные молнии между гнездом и деталью
 func _draw_arcs(who: Node3D) -> void:
-	var sock: Transform3D = (who.suit.socket_xform(kind) as Transform3D).orthonormalized()
+	var sock: Transform3D = (who.suit.socket_xform(_fitting()) as Transform3D).orthonormalized()
 	for n in _arcs.size():
 		var im := _arc_mesh[n]
 		im.clear_surfaces()

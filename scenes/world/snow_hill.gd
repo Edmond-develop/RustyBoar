@@ -27,12 +27,9 @@ var _lift: AlpineLift
 var _rider_bars: Array[MeshInstance3D] = []
 var _hud: CanvasLayer
 var _hud_speed: Label
-var _hud_trick: Label
-var _trick_t := 0.0
+var _near_ball := false
 var _lift_status: Label
 var _lift_progress: ProgressBar
-var _hint: Label
-var _hint_t := 0.0
 var _rack_pos := Vector3.ZERO
 var _spray: Dictionary = {}          ## игрок → CPUParticles3D
 var _puff_mesh: QuadMesh
@@ -63,10 +60,15 @@ var _base_fog := 0.0065
 var _fog_k := 0.0
 var _hill_camera: Camera3D
 var _original_far := 0.0
+var _quality := 2
+var _canopy := preload("res://scenes/world/canopy.gd").new()
+var _forest_tiles := [[], [], []]
 
 
 func _ready() -> void:
 	add_to_group("snow_hill")
+	add_child(_canopy)
+	add_to_group("gfx_listeners")
 	# шаг 144: перекладины райдеров ставлю ПОСЛЕ вида от 1-го лица (он двигает тело и камеру в кадре) — не дёргаются
 	process_priority = 100
 	_ter = get_tree().get_first_node_in_group("terrain")
@@ -168,18 +170,6 @@ func _rod(a: Vector3, b: Vector3, r: float, m: Material) -> MeshInstance3D:
 	return mi
 
 
-func _sign(at: Vector3, text: String, col: Color, size := 30) -> void:
-	var lb := Label3D.new()
-	lb.text = text
-	lb.font_size = size
-	lb.outline_size = 8
-	lb.modulate = col
-	lb.billboard = BaseMaterial3D.BILLBOARD_FIXED_Y
-	add_child(lb)
-	lb.global_position = at + Vector3.UP * 2.6
-	var post := _cyl(0.06, 1.8, _mat(Color(0.35, 0.3, 0.25)))
-	add_child(post)
-	post.global_position = at + Vector3.UP * 0.9
 
 
 # ---------------------------------------------------------------------------
@@ -235,7 +225,6 @@ func _build_chasm_bottom() -> void:
 	var sx := 12.0
 	var sz := 110.0
 	var sy := _h(sx, sz)
-	_sign(Vector3(sx, sy, sz), "ДНО ПРОПАСТИ\nТропа наверх → по маячкам на восток", Color(0.7, 0.95, 1.0))
 	var wl := OmniLight3D.new()
 	wl.light_color = Color(1.0, 0.72, 0.35)
 	wl.light_energy = 2.0
@@ -290,59 +279,7 @@ func board_mesh() -> ArrayMesh:
 
 ## Доска 1.6 × 0.3 м: середина плоская, носы загнуты; сверху — тёмная с оранжевыми полосами, скользяк светлый
 static func make_board_mesh() -> ArrayMesh:
-	var st := SurfaceTool.new()
-	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	var nx := 24
-	var ln := 1.6
-	var w := 0.3
-	var th := 0.03
-	var pts: Array[Vector3] = []
-	for i in nx + 1:
-		var u := float(i) / nx * 2.0 - 1.0          # −1…1 по длине
-		var tip := smoothstep(0.76, 1.0, absf(u))
-		var hw := w * 0.5 * (1.0 - 0.5 * pow(smoothstep(0.84, 1.0, absf(u)), 2.0)) * (1.0 - 0.06 * (1.0 - absf(u)))
-		pts.append(Vector3(u * ln * 0.5, tip * tip * 0.12, hw))
-	# шаг 143: яркая доска — синяя, по всей длине белая полоса, нос оранжевый (сразу видно, куда смотрит)
-	var top_c := Color(0.08, 0.32, 0.85)
-	var lane_c := Color(0.95, 0.97, 1.0)
-	var nose_c := Color(1.0, 0.42, 0.05)
-	var tail_c := Color(0.05, 0.16, 0.45)
-	for i in nx:
-		var a := pts[i]
-		var b := pts[i + 1]
-		var u := (float(i) + 0.5) / nx * 2.0 - 1.0
-		var c := top_c
-		if u > 0.7:
-			c = nose_c
-		elif u < -0.76:
-			c = tail_c
-		# три полосы поперёк: синяя | белая | синяя
-		for k in 3:
-			var f0: float = [-1.0, -0.28, 0.28][k]
-			var f1: float = [-0.28, 0.28, 1.0][k]
-			var cc := lane_c if (k == 1 and u > -0.76 and u <= 0.7) else c
-			_quad(st, Vector3(a.x, a.y + th, a.z * f0), Vector3(b.x, b.y + th, b.z * f0), Vector3(b.x, b.y + th, b.z * f1), Vector3(a.x, a.y + th, a.z * f1), cc)
-		_quad(st, Vector3(a.x, a.y, a.z), Vector3(b.x, b.y, b.z), Vector3(b.x, b.y, -b.z), Vector3(a.x, a.y, -a.z), Color(0.8, 0.82, 0.88))
-		for sgn in [-1.0, 1.0]:
-			var p0 := Vector3(a.x, a.y, a.z * sgn)
-			var p1 := Vector3(b.x, b.y, b.z * sgn)
-			_quad(st, p0, p1, p1 + Vector3.UP * th, p0 + Vector3.UP * th, Color(0.75, 0.75, 0.78))
-	# торцы носов
-	for e in [0, nx]:
-		var q: Vector3 = pts[e]
-		_quad(st, Vector3(q.x, q.y, -q.z), Vector3(q.x, q.y, q.z), Vector3(q.x, q.y + th, q.z), Vector3(q.x, q.y + th, -q.z), Color(0.75, 0.75, 0.78))
-	# крепления: пятка-хайбэк и ремни
-	for sx in [-0.27, 0.27]:
-		_box_v(st, Vector3(sx, th + 0.02, 0.0), Vector3(0.2, 0.04, 0.26), Color(0.95, 0.5, 0.1))
-		_box_v(st, Vector3(sx, th + 0.12, 0.12), Vector3(0.18, 0.2, 0.03), Color(0.2, 0.2, 0.22))
-		_box_v(st, Vector3(sx, th + 0.08, -0.03), Vector3(0.21, 0.03, 0.06), Color(0.2, 0.2, 0.22))
-	st.generate_normals()
-	var m := StandardMaterial3D.new()
-	m.vertex_color_use_as_albedo = true
-	m.roughness = 0.4
-	m.cull_mode = BaseMaterial3D.CULL_DISABLED
-	st.set_material(m)
-	return st.commit()
+	return preload("res://scenes/world/field_kit.gd").mesh("Board")
 
 
 static func _quad(st: SurfaceTool, a: Vector3, b: Vector3, c: Vector3, d: Vector3, col: Color) -> void:
@@ -363,39 +300,12 @@ func _build_top() -> void:
 	# шаг 143: стойка — прямо перед выходом с подъёмника, на пути к старту
 	_rack_pos = Vector3(-5.5, 0.0, -44.0)
 	_rack_pos.y = _h(_rack_pos.x, _rack_pos.z)
-	var wood := _mat(Color(0.45, 0.3, 0.18))
-	var rack := _box(Vector3(4.6, 0.12, 0.6), wood)
-	add_child(rack)
-	rack.global_position = _rack_pos + Vector3.UP * 1.25
-	for sx in [-2.2, 2.2]:
-		var leg := _box(Vector3(0.12, 1.3, 0.5), wood)
-		add_child(leg)
-		leg.global_position = _rack_pos + Vector3(sx, 0.65, 0.0)
+	preload("res://scenes/world/field_kit.gd").put(self, "Stand", _rack_pos)
 	for i in 6:
 		var b := MeshInstance3D.new()
 		b.mesh = board_mesh()
 		add_child(b)
 		b.global_transform = Transform3D(Basis(Vector3.FORWARD, PI * 0.5).rotated(Vector3.UP, 0.12), _rack_pos + Vector3(-1.8 + i * 0.72, 0.85, 0.22))
-	# вывеска над стойкой и флажки — видно сразу, как сходишь с подъёмника
-	var orange := _mat(Color(1.0, 0.45, 0.08))
-	for sx in [-2.6, 2.6]:
-		_rod(_rack_pos + Vector3(sx, 0.0, -0.2), _rack_pos + Vector3(sx, 3.6, -0.2), 0.07, orange)
-	var banner := _box(Vector3(5.6, 0.8, 0.08), orange)
-	add_child(banner)
-	banner.global_position = _rack_pos + Vector3(0.0, 3.3, -0.2)
-	var bl := Label3D.new()
-	bl.text = "СНОУБОРДЫ  ·  E"
-	bl.font_size = 72
-	bl.outline_size = 10
-	add_child(bl)
-	bl.global_position = banner.global_position + Vector3(0.0, 0.0, 0.06)
-	var bl2 := bl.duplicate() as Label3D
-	add_child(bl2)
-	bl2.global_position = banner.global_position + Vector3(0.0, 0.0, -0.06)
-	bl2.rotation.y = PI
-	_sign(_rack_pos + Vector3(-3.8, 0.0, 1.2),
-		"СНОУБОРДЫ — E: взять доску\nA/D — повороты, S — тормоз\nW — разогнаться, L — вид\nПробел — прыжок, в воздухе:\nA/D — вращение, W — захват\nE на месте — снять доску", Color(0.6, 0.95, 1.0))
-
 
 func _build_course() -> void:
 	# вешки по краям трассы (оранжевые слева, синие справа)
@@ -436,44 +346,6 @@ func _build_course() -> void:
 		mi.material_override = _mat(pair[1])
 		add_child(mi)
 	# ворота въезда в лес в конце открытого склона (хорошо видны сверху со всей чаши)
-	var gate_orange := _mat(Color(1.0, 0.42, 0.05))
-	var gate_blue := _mat(Color(0.15, 0.4, 1.0))
-	for gx in [-20.0, 20.0]:
-		var gp := _pt(s_gate, gx)
-		_rod(gp, gp + Vector3.UP * 5.2, 0.16, gate_orange if gx < 0.0 else gate_blue)
-	var gl := Label3D.new()
-	gl.text = "ЛЕСНАЯ ТРАССА ↓"
-	gl.font_size = 110
-	gl.outline_size = 10
-	gl.modulate = Color(1.0, 0.9, 0.45)
-	add_child(gl)
-	gl.global_position = _pt(s_gate) + Vector3.UP * 4.8
-	var gd := _fw(s_gate)
-	gl.rotation.y = atan2(-gd.x, -gd.z)
-	var gl2 := gl.duplicate() as Label3D
-	add_child(gl2)
-	gl2.rotation.y = gl.rotation.y + PI
-	# таблички (справа и слева от трассы)
-	_sign(_pt(L.open_end_s() + 18.0, L.HALF_W + 2.0), "ЛЕС\nДлинная лесная трасса! Ёлки и брёвна прямо на пути.\nОбъезжай (A/D), бревно — перепрыгни (Пробел)", Color(0.7, 1.0, 0.6))
-	for i in [2, 3, 4, 5]:
-		var sc := L.s_of_corner(i)
-		_sign(_pt(sc - 75.0, -(L.HALF_W + 2.0)), "ШПИЛЬКА!\nКрутой поворот — тормози (S)", Color(1.0, 0.6, 0.3))
-	var cs := L.chase_range()
-	_sign(_pt(cs.x - 15.0, -(L.half_w(cs.x - 15.0) + 2.0)), "ОСТОРОЖНО: ОГРОМНЫЕ ГЛЫБЫ!\nПосле леса сорвались гигантские валуны.\nГлыбы преследуют одного райдера.\nНа последних 6 м уходи в сторону!", Color(1.0, 0.72, 0.25))
-	# финиш
-	var blue := _mat(Color(0.15, 0.4, 1.0))
-	for sx in [-10.0, 10.0]:
-		var p2 := _pt(fin_s, sx)
-		_rod(p2, p2 + Vector3.UP * 4.6, 0.14, blue)
-	var fl := Label3D.new()
-	fl.text = "ФИНИШ"
-	fl.font_size = 110
-	fl.outline_size = 10
-	add_child(fl)
-	var f0 := _pt(fin_s)
-	fl.global_position = f0 + Vector3.UP * 4.4
-	var fd := _fw(fin_s)
-	fl.rotation.y = atan2(fd.x, fd.z)
 
 
 # ---------------------------------------------------------------------------
@@ -490,7 +362,7 @@ const TRUNKS := { # радиус внизу и высота модели в Blen
 }
 const DECOR := ["TreeStump_Snow", "Bush_Snow_1", "Bush_Snow_2", "Rock_Snow_3", "Rock_Snow_6"]
 const CHUNK := 104.0
-const TREE_RANGES := [0.0, 112.0, 238.0, 610.0]
+const TREE_RANGES := [0.0, 96.0, 190.0, 610.0]
 var _nature := {}
 var _chunks := {}
 
@@ -499,6 +371,8 @@ var _chunks := {}
 func _nat(name: String) -> Mesh:
 	if _nature.has(name):
 		return _nature[name]
+	if name.begins_with("Rock_Snow_"):
+		return preload("res://scenes/world/field_kit.gd").mesh("Scree" + name.right(1))
 	var src: Mesh = load(NATURE + name + ".obj")
 	var m := src.duplicate() as Mesh
 	for i in m.get_surface_count():
@@ -563,6 +437,7 @@ func _put_trunk(base: Vector3, radius: float, height: float) -> void:
 func _tree(name: String, at: Vector3, sc: float, yaw: float) -> void:
 	var trunk: Vector2 = TRUNKS[name]
 	var base := at + Vector3.DOWN * 0.15
+	_canopy.register_tree(base,sc*(.7 if name=="young" else 1.08),sc*trunk.y)
 	_put(name, Transform3D(Basis(Vector3.UP, yaw).scaled(Vector3.ONE * sc), base))
 	_put_trunk(base, trunk.x * sc, trunk.y * sc * 0.88)
 
@@ -574,22 +449,51 @@ func _near_kicker(s: float) -> bool:
 	return false
 
 
+func _outer_groves() -> void:
+	if not _ter or not _ter.has_method("world_half_width"): return
+	var world := preload("res://scenes/world/frontier.gd")
+	var grid := preload("res://scenes/world/flank_mesh.gd")
+	var rng := RandomNumberGenerator.new()
+	rng.seed=1772
+	var cache:={}
+	for j in world.CAMPS.size():
+		var p:Vector2=world.CAMPS[j]
+		for cluster in 16:
+			# Leave a clear approach to the fire. Spruce groves give shelter
+			# to the lower valleys, high passes have bare rock outcrops.
+			var grove := p.y>0. or (p.y< -750. and p.y> -2100.) or p.y< -4300.
+			var along := rng.randf_range(-120.,120.) if cluster<4 else rng.randf_range(-.92,.92)*world.half_width(p.y)
+			var mid:=Vector2(p.x+along if cluster<4 else along, p.y+(1. if cluster%2==0 else -1.)*rng.randf_range(38.,124.))
+			if absf(mid.x)<320.: continue
+			for i in rng.randi_range(6,13):
+				var q:=mid+Vector2(rng.randfn(0,12),rng.randfn(0,10))
+				if q.distance_squared_to(p)<484. or world.rim_distance(absf(q.x),q.y)<85.: continue
+				if q.y>180. and q.y<2316. and absf(q.x)<IceRiver.hw_at(q.y)+25.: continue
+				if q.y<0. and q.y> -2300. and absf(q.x)<2385.: continue
+				var y:=grid.surface(_ter,q.x,q.y,cache)
+				if absf(grid.surface(_ter,q.x+2.,q.y,cache)-y)>1.1 or absf(grid.surface(_ter,q.x,q.y+2.,cache)-y)>1.1: continue
+				var at:=Vector3(q.x,y,q.y)
+				var sc:=rng.randf_range(1.7,4.2)
+				var yaw:=rng.randf()*TAU
+				if grove and i%4!=0:
+					_tree("spruce" if cluster%2 else "scots",at,sc,yaw)
+				else:
+					sc*=.68
+					_put("Rock_Snow_6",Transform3D(Basis(Vector3.UP,yaw).scaled(Vector3.ONE*sc),at-Vector3.UP*sc*.29),.72*sc)
+
+
 func _build_forest() -> void:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 14201
-	var detail := ShaderMaterial.new()
-	detail.shader = preload("res://shaders/alpine_tree.gdshader")
-	detail.set_shader_parameter("grain", preload("res://assets/ropeway/rocks/textures/rock_face_03_diff_2k.jpg"))
-	var needles := _mat(Color.WHITE, 0.94)
-	needles.vertex_color_use_as_albedo = true
-	needles.cull_mode = BaseMaterial3D.CULL_DISABLED
+	var winter := preload("res://scenes/world/winter_kit.gd")
 	for name in TRUNKS:
 		for lod in 3:
 			var id := str(name, lod)
-			_nature[id] = load("res://assets/alpine_forest/" + id + ".res")
+			_nature[id] = winter.mesh(id)
 	var open_end := L.open_end_s()
 	var c5 := L.s_of_corner(5)
 	var fin_s := L.finish_s()
+	var surface_cache := {}
 	var x := -2385.0
 	while x <= 2385.0:
 		var outer := absf(x) > 560.0
@@ -627,7 +531,7 @@ func _build_forest() -> void:
 					continue                                # широкий склон глыб — простор по краям
 				if s > fin_s - 30.0 and d < 40.0:
 					continue
-			var y := _h(px, pz)
+			var y := preload("res://scenes/world/flank_mesh.gd").surface(_ter,px,pz,surface_cache) if outer and _ter!=null else _h(px,pz)
 			var model: String = PINES[pick % PINES.size()]
 			if pick % 11 == 0:
 				model = "snag"
@@ -674,6 +578,7 @@ func _build_forest() -> void:
 		body.add_child(cs)
 		add_child(body)
 		body.global_transform = Transform3D(Basis(Vector3.UP, lyaw), q2 + Vector3.UP * 0.2)
+	_outer_groves()
 	# Небольшие секции: возле игрока всегда детальная модель. Для всех
 	# дистанций одной группы один центр, без зазора при смене детализации.
 	for key in _chunks:
@@ -688,7 +593,8 @@ func _build_forest() -> void:
 				continue
 			for lod in 3:
 				var mi := _mm(_nature[str(name, lod)], arr, center)
-				mi.material_override = detail if lod == 0 else needles
+				mi.material_override = _canopy.materials[lod]
+				_forest_tiles[lod].append(mi)
 				mi.visibility_range_begin = TREE_RANGES[lod]
 				mi.visibility_range_end = TREE_RANGES[lod + 1]
 				if lod > 0:
@@ -948,31 +854,6 @@ func _timber_stack() -> ArrayMesh:
 
 
 # Стрелки на внешнем краю каждой шпильки.
-func _turn_marker() -> ArrayMesh:
-	var st := SurfaceTool.new()
-	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	var steel := Color(0.012, 0.026, 0.06)
-	for x in [-2.4, 2.4]:
-		_box_v(st, Vector3(x, 1.7, 0), Vector3(0.18, 5.2, 0.24), steel)
-	_box_v(st, Vector3(0, 3.2, 0), Vector3(7.0, 2.8, 0.23), steel)
-	_box_v(st, Vector3(0, 4.66, 0), Vector3(7.1, 0.16, 0.37), Color.WHITE)
-	for i in 3:
-		for side in [-1.0, 1.0]:
-			var q := Vector3(-2.2 + i * 2.06, 3.2, 0.14)
-			var u := Vector3.RIGHT * 0.82
-			var v := Vector3(-0.88, 1.12 * side, 0)
-			_quad(st, q, q + u, q + u + v, q + v, Color(1.0, 0.34, 0.015))
-	st.generate_normals()
-	var mat := _mat(Color.WHITE)
-	mat.vertex_color_use_as_albedo = true
-	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
-	st.set_material(mat)
-	return st.commit()
-
-
-# [метры от входа, поперечные смещения, брёвна вместо ограждения].
-# Места в 720 и 1350 м можно взять с трамплина. Все ряды имеют объезд.
 const CHASE_ROWS := [
 	[92, [-12], false], [174, [8], true], [257, [-4, -12], false], [335, [5], false],
 	[566, [-10, 10], true], [642, [1, 9], false], [720, [0], false],
@@ -995,7 +876,6 @@ func _build_chase() -> void:
 	var flags := []
 	var fences := []
 	var timber := []
-	var arrows := []
 	var gates := []
 	var rocks := []
 	var rock_body := StaticBody3D.new()
@@ -1029,17 +909,6 @@ func _build_chase() -> void:
 			if not row[1].has(int(d + side * 8.0)):
 				var flag := basis.rotated(Vector3.UP, PI if side > 0 else 0.0)
 				flags.append(Transform3D(flag.scaled(Vector3.ONE * 0.62), _pt(s, d + side * 4.1)))
-	for i in turns.size():
-		var side := _turn_side(turns[i])
-		for dist in [-59.0, -33.0, -7.0, 22.0, 50.0]:
-			var s: float = turns[i] + dist
-			var fw := _fw(s)
-			var sign_pos := _pt(s, -side * 38.0)
-			var basis := Basis(fw.cross(Vector3.UP), Vector3.UP, -fw).rotated(Vector3.UP, side * 0.64)
-			arrows.append(Transform3D(basis * Basis.from_scale(Vector3(side, 1, 1)), sign_pos))
-			# Ширина панели выше головы, опоры по краям.
-			for dx in [-2.4, 2.4]:
-				_put_trunk(sign_pos + basis.x * dx, 0.13, 4.4)
 	# Небольшие группы у краёв чередуются со свободными выездами.
 	# Ближайшие стволы в 26 м от оси, оставляем место для объезда.
 	for stand in [[128, -1], [215, 1], [317, -1], [602, 1], [767, -1], [875, 1],
@@ -1090,7 +959,6 @@ func _build_chase() -> void:
 	var center := _pt((cr.x + cr.y) * 0.5)
 	_mm(_pennants(), gates, center)
 	_mm(_timber_stack(), timber, center)
-	_mm(_turn_marker(), arrows, center)
 	_mm(_course_marker(true), fences, center)
 	_mm(_course_marker(false), flags, center)
 	var crags := _mm(preload("res://assets/hill_chase/outcrop.res"), rocks, center)
@@ -1523,32 +1391,6 @@ func _build_hud() -> void:
 	_hud_speed.offset_top = -90.0
 	_hud_speed.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	_hud.add_child(_hud_speed)
-	_hud_trick = Label.new()
-	_hud_trick.add_theme_font_size_override("font_size", 46)
-	_hud_trick.add_theme_color_override("font_color", Color(1.0, 0.85, 0.2))
-	_hud_trick.add_theme_color_override("font_outline_color", Color.BLACK)
-	_hud_trick.add_theme_constant_override("outline_size", 10)
-	_hud_trick.anchor_left = 0.5
-	_hud_trick.anchor_right = 0.5
-	_hud_trick.anchor_top = 0.3
-	_hud_trick.anchor_bottom = 0.3
-	_hud_trick.offset_left = -400.0
-	_hud_trick.offset_right = 400.0
-	_hud_trick.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_hud.add_child(_hud_trick)
-	_hint = Label.new()
-	_hint.add_theme_font_size_override("font_size", 22)
-	_hint.add_theme_color_override("font_outline_color", Color.BLACK)
-	_hint.add_theme_constant_override("outline_size", 6)
-	_hint.anchor_left = 0.5
-	_hint.anchor_right = 0.5
-	_hint.anchor_top = 1.0
-	_hint.anchor_bottom = 1.0
-	_hint.offset_left = -420.0
-	_hint.offset_right = 420.0
-	_hint.offset_top = -190.0
-	_hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_hud.add_child(_hint)
 	# Индикация подъёма ниже ног, чтобы не перекрывать самого курьера.
 	_lift_status = Label.new()
 	_lift_status.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
@@ -1579,13 +1421,11 @@ func _build_hud() -> void:
 
 
 func _trick(txt: String) -> void:
-	_hud_trick.text = txt
-	_trick_t = 1.8
+	pass
 
 
 func say(txt: String, t := 0.3) -> void:
-	_hint.text = txt
-	_hint_t = t
+	pass
 
 
 # ---------------------------------------------------------------------------
@@ -1629,15 +1469,25 @@ func _rider_bars_update() -> void:
 
 # В лесу на 630 м остаётся менее 2% контраста. При разворотах не
 # отправляем на отрисовку соседние локации за несколько километров.
-func _update_camera_range(cam: Camera3D) -> void:
-	if cam == _hill_camera:
-		return
-	if is_instance_valid(_hill_camera):
-		_hill_camera.far = _original_far
-	_hill_camera = cam
-	if cam:
-		_original_far = cam.far
-		cam.far = minf(_original_far, 630.0)
+func set_gfx_level(level: int) -> void:
+	_quality = level
+	var distances: Array = [[0.,58.,124.,360.], [0.,78.,155.,490.], TREE_RANGES][level]
+	for lod in 3:
+		for tile in _forest_tiles[lod]:
+			tile.visibility_range_begin = distances[lod]
+			tile.visibility_range_end = distances[lod+1]
+			tile.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if level>0 and lod==0 else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+
+
+func _update_camera_range(cam: Camera3D, forest := false) -> void:
+	if cam != _hill_camera:
+		if is_instance_valid(_hill_camera):
+			_hill_camera.far = _original_far
+		_hill_camera = cam
+		if cam: _original_far = cam.far
+	if is_instance_valid(cam):
+		var cap: float = [445., 530., 630.][_quality] if forest else [1140., 1260., 1400.][_quality]
+		if cam.far != minf(_original_far,cap): cam.far = minf(_original_far,cap)
 
 
 func _exit_tree() -> void:
@@ -1646,17 +1496,11 @@ func _exit_tree() -> void:
 
 func _process(delta: float) -> void:
 	_rider_bars_update()
-	_trick_t -= delta
-	_hud_trick.visible = _trick_t > 0.0
-	if _trick_t > 0.0:
-		_hud_trick.modulate.a = clampf(_trick_t / 0.4, 0.0, 1.0)
-	_hint_t -= delta
 	var me = Network.local_player
 	_lift_status.visible = is_instance_valid(me) and int(me.snow.mpose) == 50
-	_hint.visible = _hint_t > 0.0 and not _lift_status.visible
 	var riding: bool = me != null and is_instance_valid(me) and int(me.snow.climb) == 51
-	var in_forest: bool = is_instance_valid(me) and me.global_position.z < L.OPEN_Z and L.on_hill(me.global_position)
-	_update_camera_range(me.camera if in_forest else null)
+	var in_forest: bool = is_instance_valid(me) and absf(me.global_position.x)<520. and me.global_position.z < L.OPEN_Z and L.on_hill(me.global_position)
+	_update_camera_range(me.camera if is_instance_valid(me) else null, in_forest)
 	_hud_speed.visible = riding
 	if riding:
 		var speed := "%d км/ч" % roundi(Vector3(me.velocity.x, 0.0, me.velocity.z).length() * 3.6)
@@ -1668,7 +1512,12 @@ func _process(delta: float) -> void:
 					if not b.locked or offset.dot(Vector2(me.velocity.x, me.velocity.z)) < 0.0:
 						gap = minf(gap, offset.length() - b.r * BALL_RADIUS)
 		_hud_speed.modulate = Color(1.0, 0.56, 0.2) if gap < 12.0 else Color.WHITE
-		_hud_speed.text = ("ГЛЫБА  %d м\n" % maxi(0, roundi(gap)) if gap < 70.0 else "") + speed
+		_hud_speed.text = speed
+		if gap < 70.0 and not _near_ball:
+			get_tree().call_group("level","warn_hazard","boulder")
+		_near_ball = gap < 70.0
+	else:
+		_near_ball = false
 	if _env == null:
 		var we := get_tree().root.find_child("WorldEnvironment", true, false) as WorldEnvironment
 		if we and we.environment:
@@ -2061,12 +1910,7 @@ func _drive_tow(d: Node3D, t: float, data: Dictionary, delta: float) -> void:
 		_update_tow_fx(d, c, on_abyss, v_cur, absf(wind_gust) + absf(roll) * 0.4)
 		var pct := roundi(prog * 100.0)
 		var mode_lbl := "Подъём" if dir_s > 0 else "Спуск"
-		var tip := "WASD — баланс   Shift — группировка"
-		if prog >= 0.965:
-			tip = "Пробел — спрыгнуть на настил"
-		elif absf(wind_gust) > 0.72:
-			tip = "Порыв ветра!   Зажми Shift"
-		_lift_status.text = "%s  %d%%    ·    Держи E    ·    %s" % [mode_lbl, pct, tip]
+		_lift_status.text = "%s   %d%%" % [mode_lbl, pct]
 		_lift_progress.value = prog * 100.0
 
 	var reached := (k >= 1.0) if dir_s > 0 else (k <= 0.0)
@@ -2483,22 +2327,11 @@ func _spawn_loose(id: int, at: Vector3, vel: Vector3) -> void:
 	var mi := MeshInstance3D.new()
 	mi.mesh = board_mesh()
 	rb.add_child(mi)
-	var tag := Label3D.new()
-	tag.name = "Tag"
-	tag.text = "СНОУБОРД · E"
-	tag.font_size = 38
-	tag.outline_size = 8
-	tag.modulate = Color(1.0, 0.8, 0.25)
-	tag.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-	tag.no_depth_test = true
-	tag.top_level = true
-	rb.add_child(tag)
 	rb.physics_material_override = PhysicsMaterial.new()
 	rb.physics_material_override.friction = 1.6
 	rb.physics_material_override.bounce = 0.08
 	add_child(rb)
 	rb.global_position = safe_at
-	tag.global_position = safe_at + Vector3.UP * 0.85
 	rb.linear_velocity = vel
 	var sgn := 1.0 if id % 2 == 0 else -1.0
 	rb.angular_velocity = Vector3(4.5 * sgn, 6.0 * sgn, -3.5 * sgn)
@@ -2549,10 +2382,6 @@ func _update_loose(delta: float) -> void:
 			lb.global_position = Vector3(nx, _h(nx, nz) + 0.22, nz)
 			lb.linear_velocity = Vector3.ZERO
 			lb.angular_velocity = Vector3.ZERO
-		var tag := lb.get_node_or_null("Tag") as Label3D
-		if tag != null:
-			tag.global_position = lb.global_position + Vector3.UP * 0.85
-			tag.visible = me != null and is_instance_valid(me) and not me.is_dead and me.global_position.distance_to(lb.global_position) < 35.0
 
 
 @rpc("any_peer", "call_local", "reliable")
