@@ -46,6 +46,7 @@ var mode := M.CARGO
 var target: Node3D = null
 var length := 0.0
 var pulling := false
+var slack := false
 var aim_override: Node3D = null    ## бот: в кого бросать
 var swing_t := 0.0
 var throw_t := 0.0                 ## сколько назад бросил (для позы)
@@ -90,12 +91,17 @@ var _aim_dots: MultiMeshInstance3D
 var _aim_ring: MeshInstance3D
 var _aim_ring_mat: StandardMaterial3D
 var _aim_label: Label3D
+var tie_break := 0.0               ## 0..1 прогресс развязывания (когда цель связана)
+var tie_struggle := 0.0            ## 0..1 насколько сильно цель дёргается прямо сейчас
+var _tie_send_t := 0.0
 
 
 func setup(player: CharacterBody3D) -> void:
 	p = player
 	top_level = true
 	global_transform = Transform3D.IDENTITY
+	process_physics_priority = 75
+	process_priority = 75
 	_mat = ShaderMaterial.new()
 	_mat.shader = ROPE_SHADER
 	_im = ImmediateMesh.new()
@@ -305,7 +311,7 @@ func local_update(delta: float) -> void:
 	throw_t += delta
 	var busy: bool = p.held_parcel != null or p.held_friend != null or p.carried_by != null \
 		or p.arms_count() < 2 or p.held_limb != null \
-		or p.is_dead or p.is_frozen or p.rescue_role != 0 or p.downed \
+		or p.is_dead or p.is_frozen or p.rescue_role != 0 or p.downed or (p.has_method("is_tied") and p.is_tied()) \
 		or p.visual.get_node_or_null("HockeyStick") != null or bool(p.get("ice_axes")) or bool(p.get("glacier_probe")) \
 		or int(p.get_meta("rw_tool", 0)) != 0
 	match state:
@@ -328,16 +334,29 @@ func local_update(delta: float) -> void:
 				or _flat(p.global_position, _target_pos()) > MAX_LEN + 4.0
 			if target is Parcel and (target as Parcel).is_delivered:
 				lost = true
-			if lost or p._just("use_item") or p.carried_by != null:
+			if lost or p.carried_by != null or (mode != M.TETHER and p._just("use_item")):
+				slack = false
 				_detach()
 				return
 			pulling = p._held("use_alt")
+			slack = mode == M.TETHER and p._held("use_item") and not pulling
 			if pulling:
 				# тянем рывками: каждая рука — свой рывок
-				var sp := REEL_SPEED * (1.25 if mode == M.RESCUE else 1.0)
+				var sp := REEL_SPEED * (1.25 if mode == M.RESCUE else (1.35 if mode == M.TETHER else 1.0))
 				var f := fposmod(_haul_ph * 2.0, 1.0)
 				var pulse := pow(maxf(sin(f * PI), 0.0), 1.5) * 1.85
-				length = maxf(length - sp * pulse * delta, MIN_LEN)
+				var min_l := 1.45 if mode == M.TETHER else MIN_LEN
+				length = maxf(length - sp * pulse * delta, min_l)
+			elif slack:
+				# ЛКМ при связке — стравливаем / удлиняем верёвку
+				_haul_ph += delta * 1.1
+				length = minf(length + REEL_SPEED * 1.45 * delta, MAX_LEN)
+			if mode == M.TETHER and is_instance_valid(target):
+				if target.has_method("arms_count") and int(target.arms_count()) <= 0:
+					tie_break = 0.0
+				elif tie_break >= 1.0:
+					break_free()
+					return
 			# лёгкий груз подтянул вплотную — сразу берём в руки
 			if mode == M.CARGO and target is Parcel and (target as Parcel).required_carriers <= 1 \
 					and pulling and _flat(p.global_position, target.global_position) < 1.7 and p.held_parcel == null:
@@ -347,7 +366,7 @@ func local_update(delta: float) -> void:
 				return
 			# друга вытащили из воды — верёвку больше не держим
 			if mode == M.RESCUE and not target.get("is_swimming") and not target.get("is_diving") \
-					and target.get("rescue_role") == 0 and _flat(p.global_position, target.global_position) < 2.4:
+					and target.get("rescue_role") == 0 and not WasteLayout.in_ravine(target.global_position, -0.15) and _flat(p.global_position, target.global_position) < 2.4:
 				_detach()
 				return
 			_send_t -= delta
@@ -383,7 +402,7 @@ func _throw() -> void:
 	aim_override = null
 	throw_t = 0.0
 	if p.suit:
-		p.suit.throw_anim()
+		p.suit.throw_anim(2, 0.72, 1.0)
 	var from := _knot_point() if state == S.SWING else hand_point()
 	target = tgt
 	if tgt != null:
@@ -400,9 +419,11 @@ func _arrive() -> void:
 		target = null
 		_set_state(S.LYING)
 		return
+	tie_break = 0.0
+	tie_struggle = 0.0
 	if target is Parcel:
 		mode = M.CARGO
-	elif target.get("is_swimming") or target.get("is_diving"):
+	elif target.get("is_swimming") or target.get("is_diving") or WasteLayout.in_ravine(target.global_position):
 		mode = M.RESCUE
 	else:
 		mode = M.TETHER
@@ -412,12 +433,65 @@ func _arrive() -> void:
 		target.call("on_roped", p, mode)
 
 
-func _detach() -> void:
+func _detach(notify_mode := -1) -> void:
 	pulling = false
+	slack = false
+	tie_break = 0.0
+	tie_struggle = 0.0
 	if is_instance_valid(target) and target.has_method("on_roped"):
-		target.call("on_roped", null, -1)
+		target.call("on_roped", null, notify_mode)
 	target = null
 	_set_state(S.LYING)                # крюк отстёгнут и падает — лежит, пока не смотаешь
+
+
+## Цель сообщает хозяину верёвки прогресс развязывания (0..1)
+func send_escape(prog: float, struggling: float) -> void:
+	if p.is_local:
+		tie_break = clampf(prog, 0.0, 1.0)
+		tie_struggle = clampf(struggling, 0.0, 1.0)
+		if tie_break >= 1.0:
+			break_free()
+	elif p.call("_online"):
+		_tie_send_t -= get_physics_process_delta_time()
+		if prog >= 1.0 or _tie_send_t <= 0.0:
+			_tie_send_t = 0.12
+			_rpc_escape_report.rpc_id(p.get_multiplayer_authority(), clampf(prog, 0.0, 1.0), clampf(struggling, 0.0, 1.0))
+
+
+func break_free() -> void:
+	if state != S.ATTACHED or mode != M.TETHER:
+		return
+	var at := _anchor(target) if is_instance_valid(target) else _end
+	if p.call("_online"):
+		_rpc_break_fx.rpc(at)
+	else:
+		_rpc_break_fx(at)
+	if p.is_local:
+		p._shake = maxf(p._shake, 0.25)
+		if p.suit:
+			p.suit.jolt(0.45)
+	_detach(-2)
+
+
+@rpc("any_peer", "call_remote", "unreliable_ordered")
+func _rpc_escape_report(prog: float, struggling: float) -> void:
+	if p.is_local and state == S.ATTACHED and mode == M.TETHER:
+		tie_break = clampf(prog, 0.0, 1.0)
+		tie_struggle = clampf(struggling, 0.0, 1.0)
+		if tie_break >= 1.0:
+			break_free()
+
+
+@rpc("any_peer", "call_local", "reliable")
+func _rpc_break_fx(at: Vector3) -> void:
+	_snap_fx.global_position = at
+	_snap_fx.restart()
+	_spark_fx.global_position = at
+	_spark_fx.restart()
+	_flash.global_position = at + Vector3.UP * 0.2
+	_flash.light_energy = 2.8
+	if is_instance_valid(target) and target.has_method("on_tie_broken"):
+		target.call("on_tie_broken", p)
 
 
 ## Куда целится: камера (у человека) или взгляд дрона (у бота)
@@ -502,24 +576,54 @@ func adjust_velocity(vel: Vector3, _delta: float) -> Vector3:
 					if away > 0.0:
 						vel += dir * away
 				M.TETHER:
-					if away > 0.0:
-						vel += dir * away
-					# связка: друг тянет к себе, если я ушёл далеко (кроме момента, когда я сам тяну)
-					if not pulling and not in_trouble(target) and dist - length > 0.6:
-						vel += dir * minf((dist - length) * 2.0, 3.0)
-	# 2) меня держат чужие верёвки
-	for r in ropes_on(p):
+					# связал друга/бота на суше: если он в беде (провалился/висит) — держу страховкой, иначе тащу свободно
+					if in_trouble(target):
+						if away > 0.0:
+							vel += dir * away
+					elif away > 1.2:
+						vel += dir * ((away - 1.2) * 0.25)
+	# 2) В овраге натяжение направлено вверх по склону, а не только по горизонтали.
+	var lines := ropes_on(p)
+	# Дотягиваем за перегиб борта, иначе дрон съедет обратно до отцепления.
+	var trapped := WasteLayout.in_ravine(p.global_position)
+	if trapped or (not lines.is_empty() and WasteLayout.in_ravine(p.global_position, -0.15)):
+		for line in lines:
+			if not line.pulling or line.p.is_dead or WasteLayout.in_ravine(line.p.global_position):
+				continue
+			var offset: Vector3 = line.p.global_position - p.global_position
+			if offset.length() + 0.3 < line.length or offset.length_squared() < 0.49:
+				continue
+			var toward_lip := Vector3(offset.x, 0.0, offset.z).normalized()
+			# Подъём с запасом на самый крутой участок, без телепорта через поверхность.
+			var lift := clampf((offset.y + 0.64) * 2.4, 0.6, 6.4)
+			return toward_lip * 3.9 + Vector3.UP * lift
+		if trapped:
+			return WasteLayout.slide_velocity(p.global_position, vel)
+	for r in lines:
 		var to: Vector3 = r.p.global_position - p.global_position
 		to.y = 0.0
 		var dist := to.length()
-		if dist < 0.01 or dist <= r.length:
+		if dist < 0.01:
 			continue
 		var dir := to / dist
+		if r.mode == M.TETHER and not in_trouble(p):
+			# меня связали на суше: от владельца далеко не уйти, а при натяжении / подтягивании — волокут за верёвку
+			if dist > r.length - 0.15:
+				var ex_t := maxf(dist - r.length, 0.0)
+				var want_t := clampf(ex_t * 5.8 + (2.6 if r.pulling else 1.4), 1.4, 9.2)
+				var toward_t := vel.dot(dir)
+				if toward_t < want_t:
+					vel += dir * (want_t - toward_t)
+			else:
+				# внутри длины слабины — мешает рваться в противоположную сторону
+				var away_v := -vel.dot(dir)
+				if away_v > 0.8:
+					vel += dir * (away_v - 0.8) * 0.65
+			continue
+		if dist <= r.length:
+			continue
 		var ex: float = dist - r.length
 		var want := minf(ex * 4.0, 6.0)
-		if r.mode == M.TETHER and not in_trouble(p):
-			# на суше: тянут — волочёт к тянущему (упираться бесполезно)
-			want = minf(ex * 4.0, 4.4) if r.pulling else minf(ex * 2.0, 3.0)
 		var toward := vel.dot(dir)
 		if toward < want:
 			vel += dir * (want - toward)
@@ -558,6 +662,8 @@ static func in_trouble(d: Node) -> bool:
 	if d == null:
 		return false
 	if bool(d.get("is_swimming")) or bool(d.get("is_diving")) or bool(d.get("is_frozen")):
+		return true
+	if d is CharacterBody3D and WasteLayout.in_ravine(d.global_position):
 		return true
 	if d.has_method("is_grounded"):
 		return not bool(d.call("is_grounded"))
@@ -658,7 +764,7 @@ func pose() -> Dictionary:
 			to.y = 0.0
 			var taut := to.length() > length - 0.15
 			st = 5 if pulling else 4
-			if mode == M.CARGO and taut and not pulling:
+			if (mode == M.CARGO or (mode == M.TETHER and not in_trouble(target))) and taut and not pulling:
 				var v := Vector3(p.velocity.x, 0.0, p.velocity.z)
 				if v.length() > 0.5 and v.dot(to) < 0.0:
 					drag = true
@@ -667,7 +773,7 @@ func pose() -> Dictionary:
 				brace = true
 				st = 7
 	return {"state": st, "anchor": anchor, "drag": drag, "brace": brace, "swing_t": swing_t,
-		"swing_a": _swing_a, "throw_t": throw_t, "haul": _haul_ph, "charge": charge()}
+		"swing_a": _swing_a, "throw_t": throw_t, "haul": _haul_ph, "charge": charge(), "slack": slack}
 
 
 ## Подсказка для экрана
@@ -685,9 +791,12 @@ func hint() -> String:
 		S.ATTACHED:
 			var what := "груз"
 			if mode == M.RESCUE:
-				what = "друга из воды"
+				what = "друга из оврага" if is_instance_valid(target) and WasteLayout.in_ravine(target.global_position) else "друга из воды"
 			elif mode == M.TETHER:
-				what = "друга (связка)"
+				var nm := _target_name(target) if is_instance_valid(target) else "друга"
+				var arms := int(target.arms_count()) if is_instance_valid(target) and target.has_method("arms_count") else 2
+				var status := "без рук — не вырваться!" if arms == 0 else ("развязывается: %d%% (рук %d/2)" % [roundi(tie_break * 100.0), arms])
+				return "Тащишь %s — %s  ПКМ — подтянуть   ЛКМ — удлинить   Q / E рядом — отвязать" % [nm, status]
 			return "ПКМ (держать) — тянуть %s     ЛКМ — отцепить крюк" % what
 		S.RETURN:
 			return "Сматываю верёвку… (отпусти ПКМ — пусть лежит)"
@@ -728,7 +837,9 @@ func _simulate(delta: float) -> void:
 			var u := clampf(_fly_t / maxf(_fly_time, 0.01), 0.0, 1.0)
 			var t := minf(_fly_t, _fly_time)
 			var v0 := (_fly_to - _fly_from - 0.5 * GRAVITY * _fly_time * _fly_time) / _fly_time
-			var e := _fly_from + v0 * t + 0.5 * GRAVITY * t * t
+			var whip := sin(u * PI) * 0.35
+			var arc_up := Vector3.UP * whip + (_fly_to - _fly_from).cross(Vector3.UP).normalized() * (sin(u * TAU) * 0.16 * (1.0 - u))
+			var e := _fly_from + v0 * t + 0.5 * GRAVITY * t * t + arc_up
 			if is_instance_valid(target):
 				_fly_to = _fly_to.lerp(_anchor(target), clampf(delta * 8.0, 0.0, 1.0))
 				e = e.lerp(_anchor(target), smoothstep(0.75, 1.0, u))
@@ -882,6 +993,13 @@ func _process(_delta: float) -> void:
 	_led_light.light_energy = 0.0
 	_update_aim()
 	if state == S.NONE:
+		if equipped and p.arms_count() >= 2 and p.held_parcel == null and p.held_friend == null \
+				and p.held_limb == null and not p.is_dead and not p.is_frozen \
+				and not (p.has_method("is_tied") and p.is_tied()):
+			var hb: Basis = (p.suit.hand_xform(1) as Transform3D).basis.orthonormalized()
+			_clip.visible = true
+			_clip.global_transform = Transform3D((hb * Basis(Vector3.RIGHT, PI * 0.5)).scaled(Vector3.ONE * 1.15), p.suit.fist_pos(1))
+			_gate.rotation.z = 0.0
 		return
 	var hand := hand_point()
 	var knot := _end
@@ -995,7 +1113,7 @@ func _update_aim() -> void:
 			text = "СПАСТИ"
 		else:
 			col = Color(0.45, 1.0, 0.55)
-			text = "СВЯЗКА"
+			text = "СВЯЗАТЬ"
 	else:
 		to = _miss_point(from, range_now())
 	var T := clampf(from.distance_to(to) / 15.0 + 0.18, 0.28, 0.95)
@@ -1181,8 +1299,9 @@ func _update_coil() -> void:
 			return
 	var have: bool = p.has_item("rope")
 	var parent: Node3D = null
+	var in_hand := false
 	if have:
-		var in_hand: bool = equipped and (state == S.NONE or state == S.SWING) and p.held_parcel == null and p.held_friend == null \
+		in_hand = equipped and (state == S.NONE or state == S.SWING) and p.held_parcel == null and p.held_friend == null \
 			and p.has_limb("arm_l")
 		parent = p.suit.coil_mount(in_hand)
 	if parent != _coil_parent:
@@ -1193,7 +1312,8 @@ func _update_coil() -> void:
 			_coil.transform = Transform3D.IDENTITY
 		_coil_parent = parent
 	var k := 1.0 - clampf(_cur_len / MAX_LEN, 0.0, 1.0) * 0.55
-	_coil.scale = Vector3(k, 1.0, k)
+	var s_h := 0.54 if in_hand else 1.0
+	_coil.scale = Vector3(k * s_h, s_h, k * s_h)
 
 
 # ---------------------------------------------------------------------------
@@ -1251,7 +1371,7 @@ func set_equipped(on: bool) -> void:
 
 func _sync_len() -> void:
 	if p.call("_online"):
-		_rpc_len.rpc(length, pulling)
+		_rpc_len.rpc(length, pulling, tie_break, tie_struggle, slack)
 
 
 @rpc("any_peer", "call_remote", "reliable")
@@ -1265,15 +1385,22 @@ func _rpc_state(s: int, m: int, path: NodePath, len: float, eq: bool, from: Vect
 	_fly_to = to
 	_fly_time = ft
 	state = s
+	if s != S.ATTACHED:
+		tie_break = 0.0
+		tie_struggle = 0.0
+		slack = false
 	_on_state(was, s)
 	if s == S.ATTACHED and was != S.ATTACHED and is_instance_valid(target) and target.has_method("on_roped"):
 		target.call("on_roped", p, m)
 
 
 @rpc("any_peer", "call_remote", "unreliable_ordered")
-func _rpc_len(len: float, pull: bool) -> void:
+func _rpc_len(len: float, pull: bool, tb := 0.0, ts := 0.0, sl := false) -> void:
 	length = len
 	pulling = pull
+	tie_break = tb
+	tie_struggle = ts
+	slack = sl
 
 
 ## Моток вне сцены (не в руке и не на поясе) удаляем вместе с верёвкой. Шаг 69: не при выходе из сцены —

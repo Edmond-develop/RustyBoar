@@ -1,5 +1,5 @@
 extends Node3D
-## Шаг 119: стена к вершине (548 → 700 м) в конце ночной дороги — на ледорубах (ЛКМ/ПКМ по очереди).
+## Стена к вершине (548 → 700 м). Держать ЛКМ и ПКМ, по очереди менять опору.
 ##   6 участков по ~25 м, между ними — полки: там отдыхают (силы восстанавливаются). На стене силы только тают:
 ##   висишь — понемногу, каждый удар — ещё. Кончились — руки разжались, падаешь на полку ниже.
 ##   A/D — вбок, Пробел — отпустить. Друг лезет над тобой — E: схватить его за ногу и ехать на нём
@@ -121,17 +121,13 @@ func build() -> void:
 	rng.seed = 73650
 	for k in M.PITCHES.size():
 		_build_pitch(k, rng)
+	# Выветренные боковые гребни вне зоны ледорубов и кулуара корзины.
+	var ridges := preload("res://scenes/world/summit_rocks.gd").new()
+	ridges.wall(self, _wall_m(), _snow_mat)
 	# связка, страховочные крюки
 	tie_pos = Vector3(M.BX - 2.6, M.FOOT_Y, M.FOOT_ZN + 2.6)
 	if false:
 		mtn.add_hold("TIE", tie_pos, 1.7)
-	var coil := MeshInstance3D.new()
-	var tm := TorusMesh.new()
-	tm.inner_radius = 0.25
-	tm.outer_radius = 0.45
-	tm.material = mtn.rope_mat()
-	coil.mesh = tm
-	coil.position = tie_pos + Vector3.UP * 0.12
 	for lv in range(-1, -1):
 		var y := M.FOOT_Y if lv < 0 else M.pitch_top(lv)
 		var z := M.FOOT_ZN + 1.2 if lv < 0 else M.face_z(lv + 1) + 1.0
@@ -167,7 +163,7 @@ func build() -> void:
 		add_child(mark)
 	_build_winch()
 	_build_foot()
-	mtn.sign_at(Vector3(M.BX + 3.0, M.FOOT_Y, M.FOOT_ZN + 4.0), "СТЕНА — 152 м до вершины\nЛКМ / ПКМ по очереди — бить ледорубами и лезть.\nA/D — вбок, Пробел — отпустить.\nЛЁД держит плохо — ледоруб едет, перебивай быстро.\nЛедоруб поехал — жми его кнопку!\nВ порыв ветра — не бей, держись на двух.\nСосульки над головой: ударишь — рухнут вниз.\nR — сбить лёд на тех, кто ниже :)\nДруг над тобой — E: схватить за ногу.", Color(0.95, 0.8, 0.3))
+	mtn.sign_at(Vector3(M.BX + 3.0, M.FOOT_Y, M.FOOT_ZN + 4.0), "СТЕНА — 152 м до вершины\nДержи ЛКМ или ПКМ. Вбей второй, отпусти первый.\nA/D — вбок, Пробел — отпустить.\nЛЁД держит плохо — ледоруб едет, перебивай быстро.\nЛедоруб поехал — отпусти и снова зажми его кнопку!\nВ порыв удерживай обе кнопки мыши.\nСосульки над головой: ударишь — рухнут вниз.\nR — сбить лёд на тех, кто ниже :)\nДруг над тобой — E: схватить за ногу.", Color(0.95, 0.8, 0.3))
 	mtn.sign_at(Vector3(M.SLOT_X1 + 1.0, M.FOOT_Y, M.FOOT_ZN + 3.0), "ЛЕБЁДКА\nПосылку — в корзину (в кулуаре).\nНаверху крутят ворот (E),\nвнизу держат оттяжку (E у столбика)", Color(0.6, 0.9, 1.0))
 	GATE.make(self, Vector3(M.BX, M.FOOT_Y, M.FOOT_ZN + 4.0))
 	GATE.make(self, Vector3(M.BX, M.PEAK, M.BZ + 6.0))
@@ -191,12 +187,17 @@ func _bump(k: int, xx: float, yy: float) -> float:
 	# метрового масштаба, вертикальные рёбра; у основания — ровнее (чтобы на полке ниже было где стоять)
 	var big := 0.5 * (1.0 - pow(minf(ax / (M.FACE_SIDE + 1.0), 1.0), 2.0))
 	big += nz.get_noise_2d(xx * 0.2 + 30.0, yy * 0.11) * 0.75
-	big += 0.3 * sin(PI * v)
+	# Косые пласты и уходящие в стороны рёбра. Тот же профиль используется
+	# при построении коллизии и для расчёта выноса тела и точек удара.
+	var fold := xx + 0.96 * sin(yy * 0.25) + yy * 0.085
+	var bed := yy * 1.53 - xx * 0.52 + 0.62 * sin(fold)
+	var layers := 0.145 * sin(bed) + 0.053 * sin(bed * 2.0 + 1.1)
+	big += (0.48 + 0.25 * sin(fold * 1.61) + layers) * sin(PI * v)
 	big *= smoothstep(0.0, 0.3, v)
 	var rib := absf(nz.get_noise_2d(xx * 0.9 + 80.0, yy * 0.07)) * 0.35
 	var b := big + rib + nz.get_noise_2d(xx * 1.4, yy * 1.4) * 0.22
 	# края — круто заворачивают назад, в склон; сама кромка гуляет по высоте (силуэт не прямоугольный)
-	var edge := M.FACE_SIDE + 0.9 * nz.get_noise_2d(yy * 0.09, 300.0 + float(k) * 7.0) + 0.6 * nz.get_noise_2d(yy * 0.25, 410.0)
+	var edge := M.FACE_SIDE + 0.32 * sin(yy * 0.43 + xx * 0.3) + 0.9 * nz.get_noise_2d(yy * 0.09, 300.0 + float(k) * 7.0) + 0.6 * nz.get_noise_2d(yy * 0.25, 410.0)
 	b -= smoothstep(edge - 1.8, edge, ax) * 1.6 + smoothstep(edge, edge + 1.2, ax) * 2.5
 	# у верхнего края скала скруглённо заваливается назад — без «бортика»
 	b -= smoothstep(y1 - 1.2, y1 + 0.05, yy) * (0.4 + 0.5 * maxf(big, 0.0))
@@ -254,6 +255,13 @@ func _in_slab(k: int, xx: float, yy: float) -> bool:
 
 ## Шаг 128: попытка зацепиться при падении. Шанс высокий сразу после срыва, падает со временем,
 ## на льду — меньше, вторая попытка — хуже. true — зацепился (снова на стене)
+# Один и тот же хват при входе снизу и при повторном зацепе в падении.
+func _grips(d: Node3D, y: float) -> Array:
+	if d.is_bot:
+		return [y + 2.0, y + 1.75]
+	return [y + 1.96 if d._held("use_item") else NAN, y + 1.96 if d._held("use_alt") else NAN]
+
+
 func _try_arrest(d: Node3D) -> bool:
 	var A: Dictionary = d.get_meta("arrest")
 	var el := Time.get_ticks_msec() / 1000.0 - float(A["t"])
@@ -277,7 +285,7 @@ func _try_arrest(d: Node3D) -> bool:
 		d.remove_meta("arrest")
 		d.velocity = Vector3.ZERO
 		d.stamina = maxf(float(d.stamina), 15.0)          # адреналин
-		d.snow.start_scripted(3, self, {"k": k, "x": x, "y": y, "slip_cd": randf_range(SLIP_EVERY.x, SLIP_EVERY.y), "ax": [y + 1.95, y + 1.7],
+		d.snow.start_scripted(3, self, {"k": k, "x": x, "y": y, "slip_cd": randf_range(SLIP_EVERY.x, SLIP_EVERY.y), "ax": _grips(d, y),
 			"sw": -1, "swt": 0.0, "tgt": 0.0, "last": 1, "bot_t": 0.0})
 		d.visual.rotation.y = 0.0
 		_axes_all(int(d.peer_id), true)
@@ -630,43 +638,42 @@ func _hazards(d: Node3D, data: Dictionary, press: Array, delta: float, bot: bool
 			planted += 1
 	# порыв ветра
 	var gin := _gust_in
-	var hold := planted == 2 and int(data["sw"]) < 0 and int(data.get("slip", -1)) < 0
+	var hold := planted == 2
 	data["hold"] = hold
+	var wind := 0.0
 	if int(g.x) == 1:
-		# шаг 125: предвестник — лёгкий ветер, ничего не отнимает: только качает и предупреждает (5 с)
-		var wk := clampf(gin / GUST_WARN, 0.0, 1.0)
-		if me:
-			d.add_shake(0.004 + 0.012 * wk)
-		if not hold:
-			data["x"] = clampf(x + g.y * 0.08 * wk * delta, -M.FACE_W, M.FACE_W)
+		wind = lerpf(0.13, 0.46, smoothstep(0.0, GUST_WARN, gin))
 	elif int(g.x) == 2:
-		var gk := smoothstep(0.0, 0.8, gin)          # порыв нарастает, а не бьёт сразу
-		d.stamina = maxf(float(d.stamina) - (1.5 if hold else 13.0) * gk * delta, 0.0)
-		if not hold:
-			data["x"] = clampf(x + g.y * 0.5 * gk * delta, -M.FACE_W, M.FACE_W)
-		if me:
-			d.add_shake((0.02 if hold else 0.07) * gk)
-		if not hold and int(data.get("slip", -1)) < 0 and randf() < delta * 0.5 * gk:
-			_start_slip(d, data, randi() % 2)
+		var strength := smoothstep(0.0, 0.65, gin)
+		wind = lerpf(0.46, 2.6, strength)
+		d.stamina = maxf(float(d.stamina) - 1.5 * strength * delta, 0.0)
+		if not hold and gin >= 0.45:
+			data["blown"] = g.y
+			return true
+	# Боковая инерция остаётся после затишья. Две опоры гасят раскачку.
+	var drift := lerpf(float(data.get("drift", 0.0)), g.y * wind * (0.0 if hold else 1.0), 1.0 - exp(-delta * 6.0))
+	data["drift"] = drift
+	data["sway"] = lerpf(float(data.get("sway", 0.0)), g.y * wind * 0.056, 1.0 - exp(-delta * 9.0))
+	data["x"] = clampf(x + drift * delta, -M.FACE_W, M.FACE_W)
 	if int(g.x) != _gust_prev and me:
 		if int(g.x) == 1:
 			SFX.play(self, d.global_position + Vector3.UP * 2.0, "whistle", -8.0, 0.55, 30.0)
-			get_tree().call_group("level", "show_banner", "Ветер поднимается!", "Через 5 секунд порыв — вбей ОБА ледоруба и не бей")
+			get_tree().call_group("level", "show_banner", "Ветер поднимается!", "Через 5 секунд порыв — зажми ЛКМ и ПКМ")
 		elif int(g.x) == 2:
 			SFX.play(self, d.global_position + Vector3.UP * 2.0, "gust", 2.0, 1.0, 30.0)
 		elif _gust_prev == 2:
 			mtn.say("Порыв стих — можно лезть дальше")
 	if me:
 		_gust_prev = int(g.x)
-	# соскальзывание: само по себе (чаще в порыв), жми кнопку этого ледоруба
-	data["slip_cd"] = float(data.get("slip_cd", randf_range(SLIP_EVERY.x, SLIP_EVERY.y))) - delta * (2.0 if int(g.x) == 2 else 1.0)
-	if int(data.get("slip", -1)) < 0 and float(data["slip_cd"]) <= 0.0 and planted == 2 and int(data["sw"]) < 0 and not leg_by.has(int(d.peer_id)):
+	# Самопроизвольное скольжение только в затишье. Ветер проверяет хват отдельно.
+	data["slip_cd"] = float(data.get("slip_cd", randf_range(SLIP_EVERY.x, SLIP_EVERY.y))) - (delta if g.x == 0 else 0.0)
+	if g.x == 0 and int(data.get("slip", -1)) < 0 and float(data["slip_cd"]) <= 0.0 and planted == 2 and int(data["sw"]) < 0 and not leg_by.has(int(d.peer_id)):
 		_start_slip(d, data, randi() % 2)
 	# шаг 127: ледоруб во льду — скоро поедет сам
 	var on_ice := false
 	for hi in 2:
 		var it := float(data.get("icy%d" % hi, 0.0))
-		if it > 0.0 and not is_nan(float(ax[hi])):
+		if g.x == 0 and it > 0.0 and not is_nan(float(ax[hi])):
 			on_ice = true
 			it -= delta
 			if it <= 0.0:
@@ -682,7 +689,7 @@ func _hazards(d: Node3D, data: Dictionary, press: Array, delta: float, bot: bool
 	if sh >= 0:
 		data["slip_t"] = float(data["slip_t"]) + delta
 		ax[sh] = float(ax[sh]) - (0.55 if int(g.x) != 2 else 0.9) * delta
-		var saved: bool = press[sh] or (bot and float(data["slip_t"]) > 0.35)
+		var saved: bool = g.x != 0 or (bot and float(data["slip_t"]) > 0.35)
 		if saved:
 			press[sh] = false
 			data["slip"] = -1
@@ -702,7 +709,7 @@ func _hazards(d: Node3D, data: Dictionary, press: Array, delta: float, bot: bool
 				d.add_shake(0.3)
 				mtn.say("Ледоруб вырвало! Висишь на одном — вбей снова (%s)!" % ("ЛКМ" if sh == 0 else "ПКМ"))
 	# ни одного ледоруба в стене и не бью — держаться не за что: срыв
-	if planted == 0 and int(data["sw"]) < 0:
+	if is_nan(float(ax[0])) and is_nan(float(ax[1])):
 		return true
 	# на одном ледорубе силы тают втрое
 	if planted == 1 and int(data["sw"]) < 0:
@@ -761,14 +768,20 @@ func _visual_hazards(delta: float) -> void:
 		if _gust_fx:
 			_gust_fx.queue_free()
 		_gust_dir = g.y
-		_gust_fx = FX.particles(Color(0.9, 0.95, 1.0), 140, 0.9, 0.025, 10.0, 16.0, Vector3(g.y * 25.0, -2.0, 0.0), 25.0, false, true)
+		_gust_fx = FX.particles(Color(0.87, 0.93, 1.0, 0.66), 172, 0.9, 0.008, 10.0, 16.0, Vector3(g.y * 25.0, -2.0, 0.0), 2.8, false, false)
+		var pm := _gust_fx.process_material as ParticleProcessMaterial
+		pm.direction = Vector3(g.y, -0.08, 0.0)
+		pm.emission_shape = ParticleProcessMaterial.EMISSION_SHAPE_BOX
+		pm.emission_box_extents = Vector3(0.35, 2.2, 0.22)
+		_gust_fx.visibility_aabb = AABB(Vector3(-25, -6, -4), Vector3(50, 12, 8))
 		add_child(_gust_fx)
 	if _gust_fx:
 		_gust_fx.emitting = on
 		if on:
 			# шаг 125: предвестник — редкие снежинки вбок, всё гуще; порыв — сплошная метель
 			_gust_fx.amount_ratio = lerpf(0.08, 0.4, clampf(_gust_in / GUST_WARN, 0.0, 1.0)) if int(g.x) == 1 else 1.0
-			_gust_fx.global_position = me.global_position + Vector3(-g.y * 5.0, 1.6, 1.4)
+			_gust_fx.global_position = me.global_position + Vector3(-g.y * 5.0, 1.6, 0.05)
+			_gust_fx.speed_scale = 0.57 if g.x == 1 else 1.15
 	for I in _ice:
 		if int(I["st"]) == 1:
 			var n: Node3D = I["n"]
@@ -791,7 +804,7 @@ func _build_pitch(k: int, rng: RandomNumberGenerator) -> void:
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 	var nx := 40
 	var ny := int((y1 - y0) / 0.45) + 2
-	var hwm := hw + 1.4                 # шаг 127: плита шире полки — края загибаются в склон
+	var hwm := hw + 1.95                 # шаг 127: плита шире полки — края загибаются в склон
 	var grid: Array = []
 	for j in ny + 1:
 		var row: Array = []
@@ -809,6 +822,7 @@ func _build_pitch(k: int, rng: RandomNumberGenerator) -> void:
 			for v in [a, c, b, b, c, d]:
 				st.add_vertex(v)
 	st.generate_normals()
+	st.index()
 	var wall := MeshInstance3D.new()
 	wall.mesh = st.commit()
 	wall.material_override = _wall_m()
@@ -915,25 +929,25 @@ var _wall_mat: StandardMaterial3D
 func _wall_m() -> Material:
 	if _wall_mat:
 		return _wall_mat
-	# шаг 123: тёмная скала (Poly Haven Cliff Side) с холодным отливом и ледяной глазурью;
+	# шаг 123: тёмная скала (Poly Haven Rock Face 03) с холодным отливом и ледяной глазурью;
 	# ледяные места — отдельными пластинами (гладкий лёд), сосульки — у кромок
 	var t := "res://assets/ropeway/rocks/textures/"
-	if not ResourceLoader.exists(t + "cliff_side_diff_1k.jpg"):
+	if not ResourceLoader.exists(t + "rock_face_03_diff_2k.jpg"):
 		return mtn.rock_mat()
 	_wall_mat = StandardMaterial3D.new()
-	_wall_mat.albedo_texture = load(t + "cliff_side_diff_1k.jpg")
-	_wall_mat.albedo_color = Color(0.4, 0.43, 0.5)
+	_wall_mat.albedo_texture = load(t + "rock_face_03_diff_2k.jpg")
+	_wall_mat.albedo_color = Color(0.66, 0.73, 0.82)
 	_wall_mat.normal_enabled = true
-	_wall_mat.normal_texture = load(t + "cliff_side_nor_gl_1k.jpg")
-	_wall_mat.normal_scale = 1.3
+	_wall_mat.normal_texture = load(t + "rock_face_03_nor_gl_2k.jpg")
+	_wall_mat.normal_scale = 0.88
 	_wall_mat.roughness = 0.82
 	_wall_mat.clearcoat_enabled = true
-	_wall_mat.clearcoat = 0.35
+	_wall_mat.clearcoat = 0.11
 	_wall_mat.clearcoat_roughness = 0.25
 	_wall_mat.uv1_triplanar = true
 	_wall_mat.uv1_world_triplanar = true
 	_wall_mat.uv1_triplanar_sharpness = 4.0
-	_wall_mat.uv1_scale = Vector3(0.22, 0.22, 0.22)
+	_wall_mat.uv1_scale = Vector3(0.135, 0.16, 0.135)
 	return _wall_mat
 
 
@@ -1005,7 +1019,7 @@ func _build_foot() -> void:
 		_mbox(Vector3(0.46, 0.32, 0.04), bp + Vector3(0, 3.35, -0.24), glow, false)
 		var sl := SpotLight3D.new()
 		sl.light_color = Color(0.85, 0.92, 1.0)
-		sl.light_energy = 40.0
+		sl.light_energy = 8.5
 		sl.spot_range = 80.0
 		sl.spot_angle = 32.0
 		sl.spot_attenuation = 0.6
@@ -1226,15 +1240,15 @@ func local(d: Node3D, hp: String, holding: bool, _delta: float) -> void:
 		for k5 in M.PITCHES.size():
 			var x5 := pp.x - M.BX
 			if pp.y > M.pitch_base(k5) + 1.0 and pp.y < M.pitch_top(k5) - 1.5 and absf(x5) < M.FACE_W and pp.z - _surf(k5, x5, pp.y) < 2.4 and pp.z > M.face_z(k5) - 2.0:
-				d.snow.start_scripted(3, self, {"k": k5, "x": x5, "y": pp.y, "slip_cd": randf_range(SLIP_EVERY.x, SLIP_EVERY.y), "ax": [pp.y + 1.95, pp.y + 1.7],
+				d.snow.start_scripted(3, self, {"k": k5, "x": x5, "y": pp.y, "slip_cd": randf_range(SLIP_EVERY.x, SLIP_EVERY.y), "ax": _grips(d, pp.y),
 					"sw": -1, "swt": 0.0, "tgt": 0.0, "last": 1, "bot_t": 0.0})
 				d.visual.rotation.y = 0.0
 				_axes_all(int(d.peer_id), true)
 				SFX.play(self, pp + Vector3.UP * 1.9, "clank", -6.0, 1.3)
 				return
-	# вцепиться в стену: ЛКМ/ПКМ (или E) у стены — вбил ледоруб
+	# вцепиться в стену: зажать ЛКМ/ПКМ у стены — вбил ледоруб
 	var hit_btn: bool = d._just("use_item") or d._just("use_alt")
-	if (holding or hit_btn) and hp == "" and d.is_on_floor() and d.held_friend == null and int(d.snow.climb) == 0:
+	if (hit_btn or (holding and bool(d.is_bot))) and hp == "" and d.is_on_floor() and d.held_friend == null and int(d.snow.climb) == 0:
 		var k2 := _start_cell(d.global_position)
 		var has_ax: bool = bool(d.get("ice_axes")) or bool(d.get("is_bot"))
 		if k2 >= 0 and d.held_parcel == null and not has_ax and d == Network.local_player and hit_btn:
@@ -1242,7 +1256,7 @@ func local(d: Node3D, hp: String, holding: bool, _delta: float) -> void:
 		if k2 >= 0 and d.held_parcel == null and has_ax:
 			var x := clampf(d.global_position.x - M.BX, -M.FACE_W, M.FACE_W)
 			var y0 := M.pitch_base(k2) + 0.2
-			d.snow.start_scripted(3, self, {"k": k2, "x": x, "y": y0, "slip_cd": 0.0, "ax": [y0 + 2.0, y0 + 1.75],
+			d.snow.start_scripted(3, self, {"k": k2, "x": x, "y": y0, "slip_cd": randf_range(SLIP_EVERY.x, SLIP_EVERY.y), "ax": _grips(d, y0),
 				"sw": -1, "swt": 0.0, "tgt": 0.0, "last": 1, "bot_t": 0.0})
 			d.visual.rotation.y = 0.0
 			_axes_all(int(d.peer_id), true)
@@ -1337,6 +1351,23 @@ func drive(d: Node3D, kind: int, t: float, data: Dictionary, delta: float) -> vo
 	data["leg_cd"] = maxf(float(data.get("leg_cd", 0.0)) - delta, 0.0)
 	if not bot and not leg_by.has(pid) and d._just("interact") and float(data["leg_cd"]) <= 0.0 and _try_leg(d, data):
 		return
+	# Опора снимается в тот же физический тик, в том числе в середине удара.
+	if not bot:
+		var held := [d._held("use_item"), d._held("use_alt")]
+		for hand in 2:
+			if held[hand]:
+				continue
+			ax[hand] = NAN
+			data["icy%d" % hand] = 0.0
+			if int(data["sw"]) == hand:
+				data["sw"] = -1
+			if int(data.get("slip", -1)) == hand:
+				data["slip"] = -1
+			if int(data.get("queued", -1)) == hand:
+				data["queued"] = -1
+		if is_nan(float(ax[0])) and is_nan(float(ax[1])):
+			_fall(d, k, x, float(data["y"]), true)
+			return
 	# A/D — вбок
 	var mvx := 0.0
 	if not bot:
@@ -1358,7 +1389,14 @@ func drive(d: Node3D, kind: int, t: float, data: Dictionary, delta: float) -> vo
 			data["bot_t"] = 0.42
 			press[1 - int(data["last"])] = true
 	else:
-		press = [d._just("use_item"), d._just("use_alt")]
+		# Можно начать следующий перехват уже на отдаче предыдущего удара.
+		for hand in 2:
+			var key := "use_item" if hand == 0 else "use_alt"
+			if d._just(key) and d._held(key) and is_nan(float(ax[hand])) and int(data["sw"]) != hand:
+				data["queued"] = hand
+		if int(data["sw"]) < 0 and int(data.get("queued", -1)) >= 0:
+			press[int(data["queued"])] = true
+			data["queued"] = -1
 	# шаг 123: бот — не лезет в гладкий лёд (обходит), в порыв держится и ждёт
 	if bot:
 		var gb := gust_state()
@@ -1397,7 +1435,12 @@ func drive(d: Node3D, kind: int, t: float, data: Dictionary, delta: float) -> vo
 			data["bot_dx"] = 0.0
 	# шаг 123: соскальзывание, порыв ветра, R — сбить лёд
 	if _hazards(d, data, press, delta, bot):
-		_fall(d, k, x, float(data["y"]), true)
+		var blown := float(data.get("blown", 0.0))
+		_fall(d, k, float(data["x"]), float(data["y"]), blown == 0.0)
+		if blown != 0.0:
+			d.velocity = Vector3(blown * 7.5, -1.6, 5.2)
+			if d == Network.local_player:
+				mtn.say("Сдуло со стены! В порыв держи ЛКМ и ПКМ вместе")
 		return
 	x = float(data["x"])
 	for h in 2:
@@ -1405,7 +1448,7 @@ func drive(d: Node3D, kind: int, t: float, data: Dictionary, delta: float) -> vo
 			if is_nan(float(ax[1 - h])):
 				continue                       # шаг 127: висишь на одном — его не выдернуть (бей вылетевшим)
 			var tgt := float(ax[1 - h]) + AX_STEP
-			if tgt <= float(ax[h]) + 0.05:
+			if not is_nan(float(ax[h])) and tgt <= float(ax[h]) + 0.05:
 				continue                       # этим и так выше — бей другим!
 			data["sw"] = h
 			data["swt"] = 0.0
@@ -1483,7 +1526,18 @@ func _finish_pose(d: Node3D, data: Dictionary, k: int, x: float, _top: float) ->
 	var bz := lerpf(float(data.get("bz", sz)), sz, clampf(get_physics_process_delta_time() * 8.0, 0.0, 1.0))
 	bz = maxf(bz, sz - 0.05)
 	data["bz"] = bz
-	d.global_position = Vector3(M.BX + x, y, bz + WALL_OFF)
+	d.global_position = Vector3(M.BX + x + float(data.get("sway", 0.0)), y, bz + WALL_OFF)
+	# Контакт клюва со скалой отдельно для каждой руки. От наклона скалы
+	# зависит глубина контакта, а ветер смещает только тело между опорами.
+	if d.get("suit"):
+		var contacts := [Vector3.INF, Vector3.INF]
+		for hand in 2:
+			var height := float(data["tgt"]) if int(data["sw"]) == hand else float(ax[hand])
+			if not is_nan(height):
+				var side := x + (-0.2 if hand == 0 else 0.2)
+				height = minf(height, _top - 0.05)
+				contacts[hand] = Vector3(M.BX + side, height, M.face_z(k) + _bump(k, side, height))
+		d.suit.axe_contacts = contacts
 	var ref := Vector3(M.BX + x, y, bz)
 	var qL := 99 if is_nan(float(ax[0])) else clampi(int((float(ax[0]) - y) * 20.0), 0, 98)
 	var qR := 99 if is_nan(float(ax[1])) else clampi(int((float(ax[1]) - y) * 20.0), 0, 98)
@@ -1958,16 +2012,16 @@ func hint(me: Node3D) -> String:
 		var sh := int(data.get("slip", -1))
 		if sh >= 0:
 			var blink := "▶▶ " if fmod(Time.get_ticks_msec() / 120.0, 2.0) < 1.0 else "      "
-			return "%s%s ЛЕДОРУБ СКОЛЬЗИТ — ЖМИ %s! %s" % [blink, "ЛЕВЫЙ" if sh == 0 else "ПРАВЫЙ", "ЛКМ" if sh == 0 else "ПКМ", blink.strip_edges()]
+			return "%s%s ЛЕДОРУБ СКОЛЬЗИТ — ОТПУСТИ И СНОВА ЗАЖМИ %s! %s" % [blink, "ЛЕВЫЙ" if sh == 0 else "ПРАВЫЙ", "ЛКМ" if sh == 0 else "ПКМ", blink.strip_edges()]
 		var g := gust_state()
 		var hd: bool = bool(data.get("hold", false))
 		if int(g.x) == 1:
 			var left2 := ceili(GUST_WARN - _gust_in)
 			if hd:
 				return "Ветер поднимается — порыв через %d…  Держишься на двух ледорубах ✔ — не бей!" % left2
-			return "Ветер поднимается — порыв через %d…  ВБЕЙ ОБА ЛЕДОРУБА (ЛКМ/ПКМ) и не бей!" % left2
+			return "Ветер поднимается — порыв через %d…  ЗАЖМИ ЛКМ И ПКМ!" % left2
 		if int(g.x) == 2:
-			return ("ПОРЫВ! Держишься ✔ — не отпускай" if hd else "ПОРЫВ! Ты не держишься — силы сдувает! Вбей оба ледоруба!")
+			return ("ПОРЫВ! Держи ЛКМ и ПКМ до затишья" if hd else "ПОРЫВ! Зажми обе кнопки мыши!")
 		var axd: Array = data["ax"]
 		if is_nan(float(axd[0])) != is_nan(float(axd[1])) and int(data["sw"]) < 0:
 			return "Висишь на одном ледорубе — силы тают! Вбей второй (%s)" % ("ЛКМ" if is_nan(float(axd[0])) else "ПКМ")
@@ -1975,7 +2029,7 @@ func hint(me: Node3D) -> String:
 		if _in_slab(k, float(data["x"]), y + 2.6) or _in_slab(k, float(data["x"]), y + 3.4):
 			ahead = "   ВЫШЕ ЛЁД — ледоруб будет ехать (или обойди A/D)"
 		var lg := "   НА НОГЕ ВИСИТ ДРУГ — E: стряхнуть!" if leg_by.has(pid) else ""
-		return "ЛКМ/ПКМ — выше · A/D — вбок · R — сбить лёд вниз · силы %d%% · до полки %d м · %d/%d%s%s" % [int(me.stamina), int(maxf(left, 0.0)), k + 1, M.PITCHES.size(), ahead, lg]
+		return "Держи один, перехватывай вторым · A/D — вбок · R — сбить лёд вниз · силы %d%% · до полки %d м · %d/%d%s%s" % [int(me.stamina), int(maxf(left, 0.0)), k + 1, M.PITCHES.size(), ahead, lg]
 	if climb == 9:
 		return ""
 	if climb in [6, 7]:
@@ -2011,7 +2065,7 @@ func hint(me: Node3D) -> String:
 	if M.on_foot(p) and not bool(me.get("ice_axes")) and me.held_parcel == null:
 		return "Стена! Возьми ледорубы на стойке (справа, под фонарём) — и лезь вверх"
 	if _start_cell(p) >= 0:
-		return "ЛКМ/ПКМ у стены — вбить ледоруб и лезть. Силы: %d%% — отдохни перед участком" % int(me.stamina)
+		return "Зажми ЛКМ или ПКМ у стены. Силы: %d%% — отдохни перед участком" % int(me.stamina)
 	if basket_load and absf(p.y - M.FOOT_Y) < 3.0 and basket_y < M.PEAK - 1.0:
 		return "Посылка в корзине. Наверху крутят ворот, внизу — держи оттяжку (E у голубого столбика)"
 	return ""

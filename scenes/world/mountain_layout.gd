@@ -15,7 +15,7 @@ extends RefCounted
 const W := preload("res://scenes/world/avalanche_layout.gd")
 
 const CX := 0.0
-const CZ := -2940.0                ## центр предвершины (тропа начинается в 167 м за концом Лавинной долины)
+const CZ := -4640.0                ## центр предвершины (−2940 − 1700)
 const BASE_Y := 0.0                ## равнина у подножия
 const H_SP := 380.0                ## высота плато предвершины (конец тропы)
 const PEAK := 700.0                ## высота главной вершины (шаг 119: выше — стена 152 м)
@@ -28,7 +28,7 @@ const WOB := 3.5                   ## тропа не идеальная спи�
 
 ## Главная вершина (шаг 119: отнесена на север — от Плеча к ней ночная дорога ~240 м, потом стена)
 const BX := 0.0
-const BZ := -3547.0                ## центр вершинной площадки
+const BZ := -5247.0                ## центр вершинной площадки (−3547 − 1700)
 const SUMMIT_R := 16.0
 const K_TOP := 3.6                 ## крутизна верхней пирамиды (м высоты на м)
 const R_MID := 60.0                ## где верхняя пирамида переходит в склоны
@@ -38,14 +38,14 @@ const RIDGE := 0.15                ## насколько гребни выпир
 ## «Плечо» — площадка на южном гребне вершины (приют, верхняя станция, подножие стены)
 const SH_Y := 520.0
 const SH_X := 16.0                 ## полуширина
-const SH_ZS := -3332.0             ## южный край
-const SH_ZN := -3352.0             ## северный край (отсюда — ночная дорога)
+const SH_ZS := -5032.0             ## южный край (−3332 − 1700)
+const SH_ZN := -5052.0             ## северный край (−3352 − 1700)
 
 ## Шаг 119: ночная дорога от Плеча к подножию стены: точки (x, z) и высоты по длине.
 ## Крутые подъёмы — обледенелые (скользко: бегом — укатишься вниз)
-const ROAD_PTS := [Vector2(0.0, -3352.0), Vector2(14.0, -3390.0), Vector2(-12.0, -3420.0), Vector2(-34.0, -3446.0),
-	Vector2(-30.0, -3470.0), Vector2(-4.0, -3478.0), Vector2(26.0, -3474.0), Vector2(34.0, -3490.0), Vector2(13.0, -3501.0)]
-const ROAD_HALF := 6.0             ## полуширина дороги (шаг 121: широкая — лёд можно обойти)
+const ROAD_PTS := [Vector2(0.0, -5052.0), Vector2(14.0, -5090.0), Vector2(-12.0, -5120.0), Vector2(-34.0, -5146.0),
+	Vector2(-30.0, -5170.0), Vector2(-4.0, -5178.0), Vector2(26.0, -5174.0), Vector2(34.0, -5190.0), Vector2(13.0, -5201.0)]
+const ROAD_HALF := 7.1             ## полуширина дороги (шаг 121: широкая — лёд можно обойти)
 ## профиль: [доля длины, высота]
 const ROAD_PROF := [[0.0, 520.0], [0.16, 522.0], [0.29, 529.0], [0.5, 532.0], [0.63, 539.0], [0.84, 541.0], [0.95, 547.5], [1.0, 548.0]]
 ## обледенелые подъёмы: [доля от, доля до]
@@ -57,8 +57,8 @@ const K_CUT := 2.6                 ## стенка выемки (у вершин
 ## Шаг 119: площадка у подножия стены (сюда выходит дорога)
 const FOOT_Y := 548.0
 const FOOT_X := 12.0
-const FOOT_ZS := -3497.0
-const FOOT_ZN := BZ + 28.0         ## подножие стены (−3519; шаг 123: полки узкие — стена ближе к вершине)
+const FOOT_ZS := -5197.0
+const FOOT_ZN := BZ + 28.0         ## подножие стены (−5219)
 
 ## Стена: 5 верёвок (участков) с полками; каждая следующая — на LEDGE_D м глубже (к северу)
 const FACE_W := 4.6                ## по стене можно лезть |x| < FACE_W
@@ -99,7 +99,7 @@ const RAIL_FROM := 0.3             ## выше — леера; ниже — ка
 ## Детали канатки: ниша над тропой, конец карниза, обломки старой кабины на плато
 const PART_U := [0.74, 0.885]
 
-const PLAIN_N := -3700.0           ## за этим (на север) — горы-рамка
+const PLAIN_N := -5400.0           ## за этим (на север) — горы-рамка (−3700 − 1700)
 const EDGE_X := 395.0              ## по бокам дальше — горы-рамка (у Пика мир шире: «крылья» рельефа до ±452)
 
 const _TOTAL_STEP := 12.3          ## сумма высот уступов и ступени у трещины (обновлять вместе с STEPS)
@@ -283,11 +283,24 @@ static func gl_line(s: float) -> float:
 	return height(GL_U0 + s / len_per_u(GL_U0))
 
 
-## Высота поверхности ледника (лёгкие волны и выпуклость; у концов — ровно как тропа)
+## Высота поверхности ледника (трасса и трещины ровные; за кромкой плавно ложится на склон горы без «висящего листа»)
 static func gl_h(s: float, lat: float) -> float:
 	var k := smoothstep(0.0, 10.0, s) * smoothstep(GL_LEN, GL_LEN - 10.0, s)
 	var wav := 0.28 * sin(s * 0.19 + lat * 0.11) + 0.18 * sin(s * 0.07 - lat * 0.23) + 0.35 * (1.0 - clampf(lat * lat / 200.0, 0.0, 1.0))
-	return gl_line(s) + wav * k
+	var base := gl_line(s) + wav * k
+	var u := GL_U0 + s / len_per_u(GL_U0)
+	var end_s := smoothstep(0.0, 38.0, s) * smoothstep(GL_LEN, GL_LEN - 38.0, s)
+	var trail_edge := half_out(clampf(u, 0.0, 1.0)) + 2.0
+	var out_drop := pow(maxf(lat - 9.0, 0.0) / maxf(GL_OUT - 9.0, 0.1), 1.35) * 30.0
+	var h_target := base - out_drop
+	if lat > trail_edge:
+		var pt := point(u) + outward(u) * lat
+		var g_under := _ground_raw(pt.x, pt.z, 0.0, 0.0)
+		if not is_nan(g_under):
+			var w_out := smoothstep(9.0, GL_OUT, lat)
+			var w_end := smoothstep(trail_edge, trail_edge + 6.0, lat) * (1.0 - end_s)
+			h_target = lerpf(h_target, g_under, clampf(maxf(w_out * 0.85, w_end), 0.0, 1.0))
+	return h_target
 
 
 ## Трещины: [s, lat0, lat1, ширина, наклон, изгиб, вид]; вид: hidden (вся под снегом), open (видна, узкая),
@@ -426,14 +439,37 @@ static func gl_crack_at(s: float, lat: float, pad := 0.0) -> int:
 	return -1
 
 
-## Рельеф под ледником: чуть ниже поверхности (её держит своя сетка), у трещин — глубоко
-static func gl_carve(x: float, z: float) -> float:
+## Рельеф под ледником: внутри — чуть ниже поверхности (у трещин глубоко), снаружи — плавный снежно-каменистый откос без обрыва у торцов
+static func gl_carve(x: float, z: float, base_h := NAN) -> float:
 	var q := gl_local(x, z)
-	if is_nan(q.x) or q.x < 0.0 or q.x > GL_LEN or q.y < -GL_IN + 0.4 or q.y > GL_OUT - 0.2:
+	if is_nan(q.x) or q.x < 0.0 or q.x > GL_LEN or q.y < -GL_IN + 0.4:
 		return NAN
-	if gl_crack_at(q.x, q.y, 1.4) >= 0:
-		return gl_h(q.x, q.y) - 45.0
-	return gl_h(q.x, q.y) - 0.45
+	var u_near := clampf(GL_U0 + q.x / len_per_u(GL_U0), 0.0, 1.0)
+	var trail_edge := half_out(u_near) + 2.0
+	var trail_in := -half_in(u_near) - 2.0
+	var end_s := smoothstep(0.0, 38.0, q.x) * smoothstep(GL_LEN, GL_LEN - 38.0, q.x)
+	if q.y <= GL_OUT - 0.2:
+		if gl_crack_at(q.x, q.y, 1.4) >= 0:
+			return gl_h(q.x, q.y) - 45.0
+		var gh := gl_h(q.x, q.y) - 0.45
+		if not is_nan(base_h) and end_s < 0.999:
+			var edge_w := 0.0
+			if q.y > trail_edge:
+				edge_w = smoothstep(trail_edge, trail_edge + 6.0, q.y)
+			elif q.y < trail_in:
+				edge_w = smoothstep(trail_in, trail_in - 6.0, q.y)
+			if edge_w > 0.0:
+				return lerpf(gh, base_h, edge_w * (1.0 - end_s))
+		return gh
+	if is_nan(base_h) or end_s < 0.001:
+		return NAN
+	var out_l := q.y - (GL_OUT - 0.2)
+	if out_l > 30.0:
+		return NAN
+	var rim_y := gl_h(q.x, GL_OUT - 0.2) - 0.45
+	var blend := (1.0 - smoothstep(0.0, 30.0, out_l)) * end_s
+	var slope_y := rim_y - out_l * 1.45
+	return maxf(base_h, lerpf(base_h, slope_y, blend))
 
 
 static func cliff(t: float) -> float:
@@ -467,9 +503,11 @@ static func chasm_cut(x: float, z: float) -> float:
 	var lat := r - radius(uk)
 	if lat < -(half_in(uk) + CHASM_IN) or lat > half_out(uk) + CHASM_OUT:
 		return NAN
-	# шаг 145: было −150 — вырез пробивал нижний виток (под мостом — пропасть с выступами), и снизу было видно
-	# «висящие» стены и плиты. Дно — сразу под низом стен (−72), сверху его прячут туман и темнота
-	return height(CHASM_U) - 76.0
+	# Ложе ущелья с извилистым руслом и каменными скатами. Та же высота идёт в коллизию.
+	var channel := along - 3.4 * sin(lat * 0.19) - 1.8 * cos(lat * 0.41)
+	var bank := smoothstep(2.0, 29.0, absf(channel))
+	var ribs := absf(sin(along * 0.63 + lat * 0.47) + 0.6 * cos(lat * 1.2 - along * 0.28))
+	return height(CHASM_U) - 87.0 - 0.11 * lat + bank * (3.4 + 1.8 * ribs) + 0.38 * ribs
 
 
 static func _ground_raw(x: float, z: float, n1: float, n2: float) -> float:
@@ -490,9 +528,10 @@ static func _ground_raw(x: float, z: float, n1: float, n2: float) -> float:
 		else:
 			ui = uk
 			break
-	# скалы: крупные контрфорсы и кулуары (вертикальные рёбра) + мелкий рельеф
-	var rib := absf(sin(a * 23.0 + n1 * 2.5)) * 2.0 - 1.0
-	var rock := n1 * 7.0 + n2 * 2.0 + rib * 3.5
+	# скалы предвершины: горизонтальные пласты и перекрученные выступы (без радиальных полос)
+	var shelf_w := sin(r * 0.24 + n1 * 4.5 + a * 2.0) * 3.2
+	var cross_w := cos((dx + dz) * 0.045 + n1 * 3.0) * 3.4
+	var rock := n1 * 9.5 + n2 * 3.0 + shelf_w + cross_w
 	if uo < 0.0:
 		var u0 := a / (TAU * TURNS)
 		var d := r - radius(u0) - half_out(u0)
@@ -551,9 +590,12 @@ static func block_natural(x: float, z: float, n1: float, n2: float) -> float:
 	var dz := z - BZ
 	var r := sqrt(dx * dx + dz * dz)
 	var phi := atan2(dz, dx)
-	# контрфорсы и кулуары по кругу, неровный силуэт
-	var buttress := 0.07 * sin(5.0 * phi + 0.7) + 0.05 * sin(9.0 * phi + 2.1) + 0.04 * sin(13.0 * phi)
-	var re := r * (1.0 - RIDGE * ridge_k(dx, dz)) * (1.0 + 0.05 * n1 + buttress * smoothstep(SUMMIT_R + 4.0, SUMMIT_R + 30.0, r))
+	# Скрученные альпийские гребни и кулуары (без радиальных полос вдоль образующих конуса)
+	var phi_w := phi + n1 * 0.38 + (r * 0.0028) * sin(phi * 2.0 + 1.1)
+	var ridge_main := 0.105 * (1.0 - absf(sin(3.0 * phi_w + 0.45)))
+	var ridge_sec := 0.055 * sin(5.0 * phi_w + r * 0.032 + 1.6) + 0.04 * sin(r * 0.045 + phi_w * 2.0)
+	var buttress := ridge_main + ridge_sec
+	var re := r * (1.0 - RIDGE * ridge_k(dx, dz)) * (1.0 + 0.065 * n1 + buttress * smoothstep(SUMMIT_R + 4.0, SUMMIT_R + 28.0, r))
 	var h: float
 	const ROUND := 10.0                # край вершины скруглён (не «стол» с отвесом)
 	if re <= SUMMIT_R:
@@ -565,20 +607,26 @@ static func block_natural(x: float, z: float, n1: float, n2: float) -> float:
 		h = PEAK - K_TOP * ROUND * 0.5 - (re - SUMMIT_R - ROUND) * K_TOP
 	else:
 		h = PEAK - K_TOP * ROUND * 0.5 - (R_MID - SUMMIT_R - ROUND) * K_TOP - (re - R_MID) * K_LOW
-	# скальные пояса: полки и стенки (порода слоями) — ниже вершинного купола
+	# Наклонные пласты породы с живым изгибом (без горизонтальных «колец-лесенок»)
 	if re > SUMMIT_R + 6.0 and h > 40.0 and h < PEAK - 35.0:
-		var band := 34.0
-		var tb := (h + n2 * 6.0) / band
-		var ter: float = (floorf(tb) + smoothstep(0.25, 0.95, fposmod(tb, 1.0))) * band - n2 * 6.0
-		h = lerpf(h, ter, 0.55)
-	# предвершина-«жандарм» к востоку
+		var band := 38.0
+		var tilt := sin(phi_w * 4.0) * 14.0 + n1 * 18.0 + n2 * 7.0
+		var tb := (h + tilt) / band
+		var ter: float = (floorf(tb) + smoothstep(0.22, 0.92, fposmod(tb, 1.0))) * band - tilt
+		h = lerpf(h, ter, 0.46)
+	# предвершина-«жандарм» к востоку + второе скальное плечо к западу для асимметричного живого силуэта
 	var dx2 := x - (BX + 92.0)
 	var dz2 := z - (BZ + 24.0)
-	var r2 := sqrt(dx2 * dx2 + dz2 * dz2) * (1.0 + 0.08 * sin(4.0 * atan2(dz2, dx2) + 1.0))
-	h = maxf(h, 555.0 - r2 * 3.1)
+	var r2 := sqrt(dx2 * dx2 + dz2 * dz2) * (1.0 + 0.09 * (1.0 - absf(sin(3.5 * atan2(dz2, dx2) + 1.0 + n1 * 0.3))))
+	h = maxf(h, 558.0 - r2 * 3.05)
+	var dx3 := x - (BX - 108.0)
+	var dz3 := z - (BZ + 42.0)
+	var r3 := sqrt(dx3 * dx3 + dz3 * dz3) * (1.0 + 0.08 * sin(5.0 * atan2(dz3, dx3) - 0.6 + n1 * 0.4))
+	h = maxf(h, 468.0 - r3 * 2.85)
 	if re > SUMMIT_R + 2.0:
-		var rib := absf(sin(atan2(dz, dx) * 31.0 + n2 * 2.0)) * 2.0 - 1.0
-		h += (n1 * 9.0 + n2 * 3.0 + rib * 4.0) * smoothstep(SUMMIT_R + 2.0, SUMMIT_R + 12.0, re)
+		var sp_band := sin(h * 0.085 + n1 * 3.2 + sin(phi_w * 3.0) * 1.8) * 4.2
+		var sp_mass := sin(dx * 0.055 + n1 * 3.5) * cos(dz * 0.055 - n2 * 2.5) * 6.5
+		h += (n1 * 13.0 + n2 * 4.0 + sp_band + sp_mass) * smoothstep(SUMMIT_R + 2.0, SUMMIT_R + 14.0, re)
 	return h
 
 
@@ -610,7 +658,7 @@ static func face_cell(z: float) -> int:
 static func block(x: float, z: float, n1: float, n2: float) -> float:
 	var dx := x - BX
 	var dz := z - BZ
-	if dx * dx + dz * dz > 330.0 * 330.0:
+	if dx * dx + dz * dz > 470.0 * 470.0:
 		return NAN
 	var h := block_natural(x, z, n1, n2)
 	# стена: ступени-полки (вертикальные части — отдельные меши со своей коллизией)
@@ -636,14 +684,17 @@ static func block(x: float, z: float, n1: float, n2: float) -> float:
 		var kx := smoothstep(SLOT_X0 - 2.0, SLOT_X0, x) * (1.0 - smoothstep(SLOT_X1, SLOT_X1 + 1.0, x))
 		var kz := smoothstep(SLOT_ZN - 1.5, SLOT_ZN, z)
 		h = lerpf(h, FOOT_Y, kx * kz)
-	# Плечо: ровная площадка на гребне (шаг 119: под ней — насыпь-откос, вершина теперь далеко)
+	# Плечо: ровная площадка на гребне; ниже e > 32 склон плавно крутеет в скальный контрфорс до самой равнины без обрыва-цилиндра
 	var ex := maxf(ax - SH_X, 0.0)
 	var ez := maxf(maxf(z - SH_ZS, SH_ZN - z), 0.0)
 	var e := sqrt(ex * ex + ez * ez)
 	if e < 0.01:
 		h = SH_Y + n2 * 0.08
 	else:
-		h = maxf(h, SH_Y - e * K_FILL + n1 * 3.0 * smoothstep(2.0, 12.0, e))
+		var d_ex := maxf(e - 32.0, 0.0)
+		var slope_drop := e * K_FILL + 1.85 * d_ex * d_ex / (d_ex + 45.0)
+		var rib_sh := sin(atan2(z - SH_ZS, dx) * 7.0 + n1 * 3.5) * 3.2 * smoothstep(28.0, 90.0, e)
+		h = maxf(h, SH_Y - slope_drop + (n1 * 4.5 + rib_sh) * smoothstep(2.0, 18.0, e))
 	# под причалом канатки — жёлоб (кабина подходит снизу и не задевает склон)
 	if absf(x - RW_B.x) < 6.0 and z > SH_ZS + 0.3 and z < SH_ZS + 40.0:
 		var dzs := z - SH_ZS
@@ -657,7 +708,7 @@ static func block(x: float, z: float, n1: float, n2: float) -> float:
 static var _rd: PackedVector3Array = PackedVector3Array()     ## точки оси через ~2 м (x, y, z)
 static var _rs: PackedFloat32Array = PackedFloat32Array()     ## длина до точки
 static var _fd: PackedVector3Array = PackedVector3Array()     ## растр 2 м вокруг дороги: (вбок, высота, длина)
-const _F0 := Vector2(-190.0, -3650.0)
+const _F0 := Vector2(-190.0, -5350.0)
 const _FC := 2.0
 const _FN := Vector2i(190, 225)
 
@@ -738,7 +789,7 @@ static func _near_exact(x: float, z: float) -> Vector3:
 ## Ближайшая точка оси: Vector4(расстояние вбок, высота дороги, длина от Плеча, 0); x = INF — дальше r
 static func road_near(x: float, z: float, r := 40.0) -> Vector4:
 	_road_build()
-	if x < -60.0 - r or x > 60.0 + r or z > -3340.0 + r or z < -3515.0 - r:
+	if x < -60.0 - r or x > 60.0 + r or z > -5040.0 + r or z < -5215.0 - r:
 		return Vector4(INF, 0.0, 0.0, -1.0)
 	var e := _near_exact(x, z)
 	if e.x > r:
@@ -807,13 +858,20 @@ static func road_lat(x: float, z: float) -> Vector2:
 
 
 ## Шаг 121: ледяное пятно под точкой (x, z)
+# Единый край наледи для сетки и проверки под ногами.
+static func ice_width(r: Array, s: float) -> float:
+	var length := road_len()
+	var ends := smoothstep(0.0, 3.0, s - float(r[0]) * length) * smoothstep(0.0, 3.0, float(r[1]) * length - s)
+	return float(r[3]) * (0.55 + 0.45 * ends) * (1.0 + 0.07 * sin(s * 1.3) + 0.04 * sin(s * 3.7))
+
+
 static func ice_at(x: float, z: float) -> bool:
 	var ls := road_lat(x, z)
 	if ls.x == INF:
 		return false
 	var f := ls.y / road_len()
 	for r in ROAD_ICE:
-		if f >= float(r[0]) and f <= float(r[1]) and absf(ls.x - float(r[2])) < float(r[3]):
+		if f >= float(r[0]) and f <= float(r[1]) and absf(ls.x - float(r[2])) < ice_width(r, ls.y):
 			return true
 	return false
 
@@ -854,7 +912,7 @@ static func road_shape(x: float, z: float, h: float, n2: float) -> float:
 
 ## На дороге (или у края)
 static func on_road(p: Vector3, pad := 0.6) -> bool:
-	var rn := road_near(p.x, p.z, 8.0)
+	var rn := road_near(p.x, p.z, ROAD_HALF + maxf(pad, 1.0))
 	return rn.x != INF and rn.x < ROAD_HALF + pad and absf(p.y - rn.y) < 3.0
 
 
@@ -900,12 +958,16 @@ static func on_block(p: Vector3) -> bool:
 	return dx * dx + dz * dz < 300.0 * 300.0 and p.y > 60.0
 
 
+static func on_ropeway(p: Vector3) -> bool:
+	return absf(p.x) < 230.0 and p.z <= RW_A.z + 25.0 and p.z >= RW_B.z - 25.0 and p.y > 120.0
+
+
 static func on_mountain(p: Vector3) -> bool:
 	if p.z >= W.N_Z:
 		return false
 	var dx := p.x - CX
 	var dz := p.z - CZ
-	return dx * dx + dz * dz < (R0 + 50.0) * (R0 + 50.0) or on_block(p)
+	return dx * dx + dz * dz < (R0 + 50.0) * (R0 + 50.0) or on_block(p) or on_ropeway(p)
 
 
 ## На Плече (площадка у подножия стены)

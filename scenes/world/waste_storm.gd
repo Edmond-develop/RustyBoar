@@ -5,15 +5,14 @@ extends "res://scenes/world/blizzard.gd"
 ##  * Сила — WasteLayout.storm(z): у каньона лёгкий снег, к середине белая мгла (видно 2–3 вешки),
 ##    у Лавинного склона стихает.
 ##  * Постоянный ветер в лицо и вбок; раз в ~24 с — порыв: за 2.4 с гул и позёмка (без надписей),
-##    потом ~5 с ураган (18 м/с — быстрее бега) — уносит назад и вбок на 130–150 м.
+##    потом ~5 с ураган с начальным толчком и продолжительным сносом.
 ##  * Порыв швырнул на скалу, вешку, монолит — удар бьёт по корпусу (10–20%, по разу на препятствие).
 ##  * В порыв сыплет град (только картинка и стук — без урона). Сам ветер урона не наносит,
 ##    но если порыв бросит на скалу или вешку — удар бьёт по корпусу, как обычно.
 ##  * Мороз: в метели корпус медленно обмерзает (player.air_cold); отогреться — у огня
 ##    (лагерь, метеобудка, костры у скал). Дошло до предела — вмёрз в глыбу.
 ##  * Снег: тонкие косые штрихи по ветру (шейдер вытягивает их по скорости) и кружащиеся хлопья.
-##  * Защита: присесть (Ctrl), держаться за вешку или леер, укрыться за скалой/стеной/вездеходом,
-##    быть рядом с другом или в связке верёвкой. Всё складывается.
+##  * В сильный порыв защищают стены и скалы. Вешки помогают только при обычном ветре.
 ##  * Звук ветра — шум, который сам генерируется (воет сильнее в порыв).
 
 const W := preload("res://scenes/world/waste_layout.gd")
@@ -21,7 +20,7 @@ const CYCLE := 24.0
 const WARN := 2.4
 const GUST := 5.2
 const FADE := 2.0
-const GUST_SPEED := 18.0           ## м/с в самый сильный порыв (бег — 11.5: против не пробежать)
+const GUST_SPEED := 22.0           ## м/с в самый сильный порыв (бег — 11.5: против не пробежать)
 const ROCK_ROOM := 2                ## сколько дронов прячется за одной скалой
 const COLD := 0.045                ## обмерзание в белой мгле, ед./с (предел 12, черта 70% — ~3 мин)
 const STORM_FOG := 0.085           ## туман в белой мгле (без порыва)
@@ -33,6 +32,7 @@ var no_cold := false               ## для проверок: без мороз
 var protection := 1.0              ## последний множитель ветра (1 — ничем не защищён)
 var protect_why := ""
 var wind_now := Vector3.ZERO       ## какой ветер сейчас прикладываем (м/с)
+var signal_phase := 0              ## огни на укрытиях видны ещё до границы сноса
 var gust_phase := 0                ## 0 — тихо, 1 — гул (предупреждение), 2 — порыв, 3 — стихает
 var gust_dir := Vector2.ZERO
 
@@ -229,11 +229,13 @@ static func _flake_tex() -> Texture2D:
 
 
 ## Порыв в момент t: [фаза, сила 0…1, направление (x, z), номер цикла]
-static func gust_at(t: float, z: float) -> Array:
+static func gust_at(t: float, z: float, variable_start := false) -> Array:
 	var cyc := int(floor(t / CYCLE))
 	var h1 := fposmod(sin(cyc * 12.9898 + 4.1) * 43758.5453, 1.0)
 	var h2 := fposmod(sin(cyc * 78.233 + 1.7) * 24634.6345, 1.0)
-	var start := 5.0 + h1 * (CYCLE - WARN - GUST - FADE - 6.0)
+	# В пустоши между концом затухания и ударом всегда 16.8 с, включая гул.
+	# У Пика остаётся собственный нерегулярный ритм.
+	var start := 5.0 + h1 * (CYCLE - WARN - GUST - FADE - 6.0) if variable_start else 9.0
 	var tau := t - cyc * CYCLE - start
 	var base := W.wind_dir(z)
 	var ang := (h2 - 0.5) * 1.6
@@ -258,17 +260,34 @@ func shelter_factor(me: Node3D, wind_dir3: Vector3) -> Array:
 	var f := 1.0
 	var why: Array[String] = []
 	var p := me.global_position
+	if W.in_ravine(p):
+		sheltered = true
+		me.set("_wind_hold", Vector3.ZERO)
+		return [0.0, "в овраге"]
 	# двор лагеря (частокол) и изба: ветра нет совсем
 	var cab = waste.get("cabin") if waste else null
 	if cab and cab.in_yard(p):
 		sheltered = true
 		me.set("_wind_hold", Vector3.ZERO)
 		return [0.0, "в лагере"]
-	if me.get("sitting"):
+	var strong := gust_phase == 2
+	# В отмеченной подветренной зоне защита не мигает из-за угла порыва,
+	# рельефа или второго игрока, перекрывающего луч до скалы.
+	if waste and p.z < W.S_Z and p.z > W.N_Z:
+		for spot: Vector3 in waste.shelter_spots:
+			if absf(p.z - spot.z) > W.SHELTER_ROOM or absf(p.y - spot.y) > 2.8:
+				continue
+			if Vector2(p.x - spot.x, p.z - spot.z).length_squared() <= W.SHELTER_ROOM * W.SHELTER_ROOM:
+				if _room_behind_rock(me, wind_dir3):
+					sheltered = true
+					me.set("_wind_hold", Vector3.ZERO)
+					return [0.0, "за укрытием"]
+				break
+	if not strong and me.get("sitting"):
 		f *= 0.35
 		why.append("присел")
 	var held := false
-	if waste:
+	if waste and not strong:
 		for q: Vector3 in waste.poles:
 			if absf(q.z - p.z) < 2.0 and Vector2(q.x - p.x, q.z - p.z).length() < 1.7:
 				held = true
@@ -316,6 +335,8 @@ func shelter_factor(me: Node3D, wind_dir3: Vector3) -> Array:
 			f *= 0.05
 			me.set("_wind_hold", Vector3.ZERO)
 			why.append("за укрытием")
+	if strong:
+		return [0.0, "за укрытием"] if sheltered else [1.0, ""]
 	# вместе: рядом друг (или бот) — ветер берёт слабее; в связке верёвкой — ещё слабее
 	var tied := false
 	var rope = me.get("rope")
@@ -348,13 +369,24 @@ func _physics_process(delta: float) -> void:
 	var st := W.storm(p.z) if inside else 0.0
 	intensity = move_toward(intensity, st, 0.35 * delta)
 	var g: Array = gust_at(t, p.z)
-	gust_phase = int(g[0]) if intensity > 0.3 and not calm else 0
+	signal_phase = int(g[0]) if inside and not calm else 0
+	gust_phase = signal_phase if intensity > 0.3 else 0
 	var gs: float = float(g[1]) if intensity > 0.3 and not calm else 0.0
 	gust_dir = g[2]
 	gust = move_toward(gust, gs, delta * 3.0)
 	var base_dir := W.wind_dir(p.z)
 	var wb := Vector3(base_dir.x, 0, base_dir.y) * (0.5 + 2.1 * intensity)
 	var wg := Vector3(gust_dir.x, 0, gust_dir.y) * GUST_SPEED * gust * intensity
+	# При сильном порыве сила не исчезает на границе тумана.
+	var axis := Vector3(gust_dir.x, 0, gust_dir.y)
+	if gust_phase == 2:
+		wg = axis * GUST_SPEED * clampf(gust, 0.78, 1.12)
+	# В затишье на тропе остаётся лёгкий ветер. Гул предупреждает о порыве,
+	# но сам не тормозит последнюю пару шагов так же сильно, как удар.
+	if gust_phase <= 1 and intensity > 0.02 and p.z < W.S_Z and p.z > W.N_Z:
+		var off_path := smoothstep(7.5, 16.0, W.path_dist(p.x, p.z))
+		wb *= lerpf(0.25, 1.0, off_path)
+		wg *= lerpf(0.24, 1.0, off_path)
 	var wind := wb.lerp(Vector3.ZERO, gust * 0.5) + wg
 	var prot: Array = [1.0, ""]
 	if intensity > 0.02 and not _player.is_dead:
@@ -364,13 +396,16 @@ func _physics_process(delta: float) -> void:
 		wind_now = wind * protection
 		if wind_now.length() > 0.02:
 			_player.apply_wind(wind_now)
-		# первый удар порыва — рывок
-		if gust_phase == 2 and int(g[3]) != _last_cycle:
-			_last_cycle = int(g[3])
-			if protection > 0.2:
-				_player.wind_shove(Vector3(gust_dir.x, 0, gust_dir.y), 5.0 * protection * intensity)
-		if gust_phase == 2:
-			_player.add_shake(0.06 * protection + 0.02)
+		# Считаем толчок только на открытом месте, включая выход из укрытия в порыв.
+		if gust_phase == 2 and not sheltered and not _player.is_frozen and not _player.is_swimming and not _player.is_diving:
+			var forward_speed: float = _player.velocity.dot(axis)
+			if int(g[3]) != _last_cycle:
+				_last_cycle = int(g[3])
+				_player.wind_shove(axis, maxf(0.0, 19.0 - forward_speed))
+			elif forward_speed < 10.0:
+				# Компенсация торможения при встречном беге и приседе, с ограничением ускорения.
+				_player.velocity += axis * minf(10.0 - forward_speed, 35.0 * delta)
+			_player.add_shake(0.08)
 	else:
 		wind_now = Vector3.ZERO
 		protection = 1.0

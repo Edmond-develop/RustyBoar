@@ -17,14 +17,17 @@ void br_frame(float t, out vec3 o, out vec3 sd, out vec3 up, out vec3 tg) {
 	float sw = sin(PI * u);
 	o = mix(br_a, br_b, t) - vec3(0.0, 1.0, 0.0) * br_sag * 4.0 * u * (1.0 - u) + br_side * br_sway * sw
 		+ vec3(0.0, 1.0, 0.0) * 0.4 * br_wave * sin(br_phase * 1.3 - t * 9.0) * sw;
-	tg = normalize((br_b - br_a) + (-vec3(0.0, 1.0, 0.0) * br_sag * 4.0 * (1.0 - 2.0 * u) + br_side * br_sway * PI * cos(PI * u)) * ins);
+	tg = (br_b - br_a) + (-vec3(0.0, 1.0, 0.0) * br_sag * 4.0 * (1.0 - 2.0 * u) + br_side * br_sway * PI * cos(PI * u)) * ins;
+	float phi = br_phase * 1.3 - t * 9.0;
+	tg.y += 0.4 * br_wave * (PI * cos(PI * u) * ins * sin(phi) - 9.0 * sw * cos(phi));
+	tg = normalize(tg);
 	sd = normalize(br_side - tg * dot(br_side, tg));
 	up = cross(tg, sd);
 	if (up.y < 0.0) {
 		sd = -sd;
 		up = -up;
 	}
-	float r = (br_roll + radians(15.0) * br_wave * sin(br_phase * 1.9 - t * 7.0)) * sw;
+	float r = (br_roll + radians(12.0) * br_wave * sin(br_phase * 1.9 - t * 7.0)) * sw;
 	vec3 sd2 = sd * cos(r) + up * sin(r);
 	vec3 up2 = up * cos(r) - sd * sin(r);
 	sd = sd2;

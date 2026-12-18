@@ -37,8 +37,10 @@ const HUMMOCKS := preload("res://scenes/world/hummock_builder.gd")
 const RINK := preload("res://scenes/world/rink.gd")
 const HILL := preload("res://scenes/world/snow_hill.gd")
 const LAKE_ROCKS := preload("res://scenes/world/lake_rocks.gd")
+const BLOCKADE := preload("res://scenes/world/ice_blockade.gd")
 const WASTE := preload("res://scenes/world/snow_waste.gd")
 const S := IceRiver.SHIFT
+const SS := IceRiver.SOUTH_SHIFT
 
 var river: IceRiver
 var rng: RandomNumberGenerator
@@ -57,10 +59,10 @@ func build(lake: IceRiver, random: RandomNumberGenerator) -> void:
 	rink.name = "Rink"
 	_pending.append(rink)
 	# у края катка — сугробы и обломки, середина чистая
-	_scatter_snow(766.0, 776.0, 14)
+	_scatter_snow(766.0 + SS, 776.0 + SS, 14)
 	for i in 8:
 		var side := -1.0 if i % 2 == 0 else 1.0
-		var d := _add(DEBRIS, "Debris", Vector3(side * rng.randf_range(206.0, 219.0), 0.0, rng.randf_range(780.0, 905.0)))
+		var d := _add(DEBRIS, "Debris", Vector3(side * rng.randf_range(206.0, 219.0), 0.0, rng.randf_range(780.0 + SS, 905.0 + SS)))
 		d.kind = rng.randi_range(0, 3)
 		d.seed_value = _count
 
@@ -96,14 +98,17 @@ func build(lake: IceRiver, random: RandomNumberGenerator) -> void:
 
 func _field() -> void:
 	var z0 := IceRiver.FIELD_N + 4.0
-	var z1 := 512.0
-	# шаг 140: вихри, шипы, кристаллы, торосы и обломки убраны — на поле только сугробы,
-	# полыньи и валуны (lake_rocks.gd); в проходе у пропасти — завал и тонкий лёд
-	_scatter_snow(z0, z1, 70)
+	var z1 := IceRiver.FIELD_S - 6.0
+	# Расширенное Ледяное поле: сугробы, полыньи, валуны и каменистый завал с тремя путями посередине
+	_scatter_snow(z0, z1, 145)
 	var rocks := Node3D.new()
 	rocks.set_script(LAKE_ROCKS)
 	rocks.name = "LakeRocks"
 	_pending.append(rocks)
+	var blk := Node3D.new()
+	blk.set_script(BLOCKADE)
+	blk.name = "IceBlockade"
+	_pending.append(blk)
 
 
 # ---------------------------------------------------------------------------
@@ -206,6 +211,8 @@ func _scatter_snow(z_min: float, z_max: float, count: int) -> void:
 		var z := rng.randf_range(z_min, z_max)
 		var hw := IceRiver.hw_at(z)
 		var x := rng.randf_range(-hw + 3.0, hw - 3.0)
+		if BLOCKADE.in_rock(x, z, 4.0):
+			continue
 		if not IceRiver.in_lake(x, z, 3.0) or river.is_hole(x, z, 3.0):
 			continue
 		var s := _add(SNOW, "Snow", Vector3(x, IceRiver.river_y(z), z))

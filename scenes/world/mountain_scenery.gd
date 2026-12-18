@@ -8,7 +8,7 @@ extends Node3D
 
 const M := preload("res://scenes/world/mountain_layout.gd")
 const WORLD_X := 266.0             ## за этим по x — уже не рельеф мира
-const WORLD_N := -3756.0
+const WORLD_N := -5456.0
 
 var mtn: Node
 var _rng := RandomNumberGenerator.new()
@@ -173,7 +173,7 @@ func _clouds_sea() -> void:
 		mi.mesh = pm
 		mi.material_override = mat
 		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		mi.position = Vector3(0.0, 326.0 + li * 10.0, -3120.0)
+		mi.position = Vector3(0.0, 326.0 + li * 10.0, -4820.0)
 		mi.name = "CloudSea%d" % li
 		add_child(mi)
 
@@ -204,7 +204,7 @@ func _backdrop() -> void:
 	nz2.frequency = 0.0008
 	var cell := 40.0
 	var x0 := -1800.0
-	var z0 := -1450.0
+	var z0 := -3150.0
 	var nxn := int(3600.0 / cell) + 1
 	var nzn := int(3600.0 / cell) + 1
 	var verts := PackedVector3Array()
@@ -215,18 +215,25 @@ func _backdrop() -> void:
 		for i in nxn:
 			var x := x0 + i * cell
 			var z := z0 - j * cell
-			var wx := 448.0 if z < -2560.0 else WORLD_X
+			var wx := 462.0
+			if z > -3390.0:
+				wx = 408.0
+			elif z > -4260.0:
+				wx = lerpf(524.0, 462.0, smoothstep(-4160.0, -4260.0, z)) if z < -4160.0 else lerpf(408.0, 524.0, smoothstep(-3390.0, -3490.0, z))
 			var dw := maxf(absf(x) - wx, WORLD_N - z)        # насколько за краем мира
-			var h := -6.0
-			if dw > -cell:
-				var ridge := pow(clampf(nz.get_noise_2d(x, z) * 0.5 + 0.5, 0.0, 1.0), 2.2)
-				var mass := 0.6 + 0.4 * nz2.get_noise_2d(x, z)
+			var h := -32.0
+			if dw > -cell * 0.5:
+				# Вытянутые хребты, боковые отроги и седловины за границей карты.
+				var fold := nz2.get_noise_2d(x, z)
+				var spine := nz.get_noise_2d(x + z * 0.38 + fold * 185.0, z * 0.68)
+				var ridge := pow(clampf(spine * 0.5 + 0.5, 0.0, 1.0), 1.75)
+				var mass := 0.58 + 0.42 * fold
 				var dist := Vector2(x - M.BX, z - M.BZ).length()
 				var far := 1.0 - smoothstep(1300.0, 2300.0, dist)
-				h = (260.0 + ridge * 720.0 * mass) * far * smoothstep(-cell, 120.0, dw) + 280.0 * (1.0 - smoothstep(0.0, 160.0, dw)) * far
-				h = maxf(h, -6.0)
+				var skirt := smoothstep(-cell * 0.5, 160.0, dw)
+				h = lerpf(-32.0, (240.0 + ridge * 680.0 * mass) * far, skirt)
 			verts[j * nxn + i] = Vector3(x, h, z)
-			inside[j * nxn + i] = 1 if dw < -cell * 1.5 else 0
+			inside[j * nxn + i] = 1 if dw < -cell else 0
 	var idx := PackedInt32Array()
 	for j in nzn - 1:
 		for i in nxn - 1:
@@ -236,7 +243,11 @@ func _backdrop() -> void:
 			var d := c + 1
 			if inside[a] and inside[bb] and inside[c] and inside[d]:
 				continue
-			idx.append_array(PackedInt32Array([a, c, bb, bb, c, d]))
+			# Ведём диагональ вдоль гребня, чтобы не срезать его поперёк.
+			if absf(verts[a].y - verts[d].y) < absf(verts[bb].y - verts[c].y):
+				idx.append_array(PackedInt32Array([a, c, d, a, d, bb]))
+			else:
+				idx.append_array(PackedInt32Array([a, c, bb, bb, c, d]))
 	var normals := PackedVector3Array()
 	normals.resize(verts.size())
 	for t in range(0, idx.size(), 3):

@@ -5,7 +5,7 @@ extends Node3D
 ##  * Лавина несёт (swept, шаг 64): дрон едет на спине по снежному валу — полулёжа, ногами вперёд,
 ##    наполовину в снегу, руками цепляется за снег; его покачивает на буграх. Уносит на сотни метров.
 ##  * Капсула-убежище (шаг 64): E у люка — залез, люк захлопнулся, лавина проходит над тобой; E — вылезти.
-##  * Завалило (buried): над снегом — бугорок и мигающий маячок. Камера — в снегу:
+##  * Завалило (buried): над снегом — плотный сугроб с комьями снега. Камера — в снегу:
 ##    синеватая темнота, свет сверху, комья на стекле, звук глухой. Сам не выбраться —
 ##    друг (или бот) держит E рядом ~3 с и откапывает — становится светлее, снег осыпается.
 ##  * Рыхлый снег после лавины: дрон проваливается по колено, из-под ног летит снег.
@@ -14,11 +14,11 @@ extends Node3D
 ##  * В руке оторванная рука/нога: ЛКМ — махнуть, как дубинкой (сбивает и разбивает роботов).
 
 const SUIT := preload("res://scenes/player/exo_suit.gd")
-const KEYS := ["jump", "move_forward", "move_back", "move_left", "move_right", "interact", "shake_ice", "sprint"]
 const DIG_TIME := 3.0
 const DIG_REACH := 2.4
 const SWEEP_MAX := 45.0           ## дольше не несёт — заваливает где есть
-const SWING_TIME := 0.38
+const SWING_TIME := 0.56
+var _swing_combo := 0
 
 var p: CharacterBody3D             ## player.gd
 var swept := false
@@ -43,17 +43,15 @@ var _dig_send := 0.0
 var _dig_fx_t := 0.0
 var _swing_t := -1.0
 var _swing_hit := false
-var _jolt := 0.0
 var _vis_k := 0.0                  ## насколько «утонул» в сугробе (для плавности)
 
 var _mound: Node3D
-var _mound_mat: StandardMaterial3D
-var _beacon_mat: StandardMaterial3D
-var _beacon_light: OmniLight3D
+var _mound_mat: ShaderMaterial
 var _label: Label3D
 var _dig_fx: GPUParticles3D
-var _feet_fx: GPUParticles3D
-var _sink := 0.0
+var step_fx: GPUParticles3D
+var _swept_fx: CPUParticles3D
+var powder := 0.0                 ## сопротивление снега под следующим шагом, 0…1
 var shallow := false               ## шаг 137: завалило неглубоко (у края лавины) — можно откопаться самому
 var _dig_hand := -1
 var _screen: ColorRect
@@ -65,58 +63,219 @@ var _swept_vis := 0.0
 
 const SCREEN_SHADER := """
 shader_type canvas_item;
-// Края экрана засыпаны снегом (в сугробе), в потоке — несущаяся по краям снежная пыль.
+// В сугробе — кристаллический налипший снег по кромке шлема; в потоке — несущиеся струи снега и просветы сквозь вихрь.
 uniform float buried = 0.0;
 uniform float swept = 0.0;
 uniform float dig = 0.0;
-uniform float jolt = 0.0;
-uniform float fp = 0.0;            // шаг 69: от 1-го лица в потоке — сплошная снежная пелена
+uniform float fp = 0.0;
 uniform sampler2D noise : repeat_enable, filter_linear;
 uniform sampler2D screen : hint_screen_texture, filter_linear_mipmap;
 void fragment() {
-	vec2 uv = UV + vec2(sin(TIME * 47.0), cos(TIME * 39.0)) * jolt * 0.004;
+	vec2 uv = UV;
 	vec2 c = uv - 0.5;
-	// снег налип по краям и особенно снизу; неровная кромка
-	float edge = max(abs(c.x) * 1.15, 0.0) + max(c.y, 0.0) * 1.35 + max(-c.y, 0.0) * 0.55;
-	float n = texture(noise, uv * vec2(2.2, 1.6) + 0.13).r;
-	float n2 = texture(noise, uv * 6.5 + 0.57).r;
-	float reach = mix(0.75, 0.56, buried) + dig * 0.2;       // откапывают — снег осыпается с краёв
-	float m = smoothstep(reach - 0.04, reach + 0.05, edge + (n - 0.5) * 0.28 + (n2 - 0.5) * 0.08);
-	float shade = 0.9 + 0.1 * n2 - smoothstep(0.0, 0.3, edge - reach) * 0.08;
-	vec3 snow = vec3(0.93, 0.96, 1.0) * shade;
-	// искорки на налипшем снегу
-	vec2 cell = floor(FRAGCOORD.xy / 3.0);
-	float hsh = fract(sin(dot(cell, vec2(12.9898, 78.233))) * 43758.5453);
-	snow += vec3(0.08) * step(0.985, hsh);
-	float a_b = buried * m * 0.95;
-	// поток: по краям несутся струи снега, середина видна
-	float s1 = texture(noise, vec2(uv.x * 2.0, uv.y * 0.35 - TIME * 0.9)).r;
-	float s2 = texture(noise, vec2(uv.x * 4.0 + 0.5, uv.y * 0.6 - TIME * 1.4)).r;
-	float streak = smoothstep(0.45, 0.8, s1) * 0.7 + smoothstep(0.55, 0.85, s2) * 0.5;
-	float ring = smoothstep(0.18, 0.55, length(c * vec2(1.3, 1.0)));
-	float a_s = swept * clamp(ring * (0.3 + 0.3 * streak) + 0.06 * streak, 0.0, 0.6);
-	vec3 col = mix(vec3(0.93, 0.96, 1.0), snow, step(a_s, a_b));
+	float edge = max(abs(c.x) * 1.12, 0.0) + max(c.y, 0.0) * 1.32 + max(-c.y, 0.0) * 0.52;
+	float n = texture(noise, uv * vec2(2.4, 1.8) + 0.13).r;
+	float n2 = texture(noise, uv * 7.2 + 0.57).r;
+	float n3 = texture(noise, uv * 16.0 + 0.21).r;
+	float reach = mix(0.78, 0.56, buried) + dig * 0.22;
+	float rough_edge = edge + (n - 0.5) * 0.3 + (n2 - 0.5) * 0.12 + (n3 - 0.5) * 0.05;
+	float m = smoothstep(reach - 0.09, reach + 0.04, rough_edge);
+	float depth_sh = smoothstep(0.0, 0.28, rough_edge - reach);
+	vec3 frost_c = mix(vec3(0.84, 0.90, 0.98), vec3(0.97, 0.99, 1.0), smoothstep(0.22, 0.78, n2 * 0.65 + n3 * 0.35));
+	frost_c *= mix(1.0, 0.88, depth_sh * 0.6);
+	frost_c += vec3(0.05, 0.06, 0.08) * smoothstep(0.72, 0.94, n3);
+	float a_b = buried * m * 0.88;
+	float s1 = texture(noise, vec2(uv.x * 2.2 - TIME * 0.25, uv.y * 0.45 - TIME * 1.25)).r;
+	float s2 = texture(noise, vec2(uv.x * 4.5 + TIME * 0.2, uv.y * 0.9 - TIME * 2.0)).r;
+	float streak = smoothstep(0.42, 0.82, s1) * 0.72 + smoothstep(0.55, 0.88, s2) * 0.52;
+	float ring = smoothstep(0.18, 0.62, length(c * vec2(1.25, 1.0)));
+	float a_s = swept * clamp(ring * (0.24 + 0.34 * streak) + 0.06 * streak, 0.0, 0.58);
+	vec3 col = mix(vec3(0.94, 0.97, 1.0), frost_c, step(a_s, a_b));
 	float veil = swept * fp;
 	if (veil > 0.001) {
-		// пелена: за ней всё размыто (несколько выборок вокруг) и почти не видно; по ней несутся струи снега
+		float surge = 0.5 + 0.5 * sin(TIME * 4.2 + sin(uv.x * 4.0) * 1.5);
+		float blur_r = 0.008 + 0.012 * surge;
 		vec3 bg = vec3(0.0);
-		for (int k = 0; k < 8; k++) {
-			float a = float(k) * 0.785398 + 0.4;
-			bg += textureLod(screen, SCREEN_UV + vec2(cos(a), sin(a)) * vec2(0.018, 0.032), 2.5).rgb;
+		for (int k = 0; k < 6; k++) {
+			float a = float(k) * 1.047197 + 0.35;
+			bg += textureLod(screen, SCREEN_UV + vec2(cos(a), sin(a)) * vec2(blur_r, blur_r * 1.6), 1.6).rgb;
 		}
-		bg *= 0.125;
-		float w1 = texture(noise, vec2(uv.x * 1.3 + TIME * 0.05, uv.y * 0.5 - TIME * 0.7)).r;
-		float w2 = texture(noise, vec2(uv.x * 3.1 - TIME * 0.08, uv.y * 1.1 - TIME * 1.6)).r;
-		float dens = 0.74 + 0.12 * smoothstep(0.35, 0.8, w1) + 0.08 * smoothstep(0.5, 0.85, w2) + 0.1 * ring;
-		vec3 white = vec3(0.9, 0.94, 1.0) * (0.93 + 0.07 * w2) - vec3(0.06, 0.04, 0.0) * (1.0 - w1) * 0.5;
-		vec3 v = mix(bg, white, clamp(dens, 0.0, 0.97));
-		v = mix(v, snow, a_b);
-		COLOR = vec4(v, veil);
+		bg /= 6.0;
+		float w1 = texture(noise, vec2(uv.x * 1.8 - TIME * 0.28, uv.y * 0.55 - TIME * 1.35)).r;
+		float w2 = texture(noise, vec2(uv.x * 4.2 + TIME * 0.22, uv.y * 1.15 - TIME * 2.15)).r;
+		float w3 = texture(noise, vec2(uv.x * 8.5 + 0.3, uv.y * 2.1 - TIME * 3.1)).r;
+		float blast = smoothstep(0.44, 0.86, w1) * 0.42 + smoothstep(0.56, 0.9, w2) * 0.38 + smoothstep(0.66, 0.94, w3) * 0.28;
+		// Центр экрана не закрыт глухой белой пеленой — сквозь вихрь чётко видны горы, небо и снежный поток
+		float dens = clamp(0.08 + 0.22 * surge * smoothstep(0.32, 0.78, w1) + 0.36 * ring + blast * (0.22 + 0.34 * ring), 0.08, 0.74);
+		vec3 white = mix(vec3(0.78, 0.87, 0.97), vec3(0.97, 0.99, 1.0), clamp(w2 * 0.65 + w3 * 0.35, 0.0, 1.0));
+		vec3 v = mix(bg, white, dens);
+		v = mix(v, frost_c, a_b);
+		COLOR = vec4(v, clamp(veil * max(dens + 0.16, a_b), 0.0, 1.0));
 	} else {
 		COLOR = vec4(col, max(a_b, a_s));
 	}
 }
 """
+
+const DRIFT_SHADER := """
+shader_type spatial;
+uniform sampler2D snow_tex : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2D snow_nrm : filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2D noise : filter_linear_mipmap, repeat_enable;
+varying vec3 wp;
+void vertex() {
+	wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+}
+void fragment() {
+	vec2 uv1 = wp.xz * 0.29;
+	vec2 uv2 = vec2(wp.x * 0.17 - wp.z * 0.12, wp.x * 0.12 + wp.z * 0.17);
+	vec3 tex = mix(texture(snow_tex, uv1).rgb, texture(snow_tex, uv2).rgb, 0.42);
+	float n = texture(noise, wp.xz * 0.14 + 0.37).r;
+	vec3 wn = (INV_VIEW_MATRIX * vec4(NORMAL, 0.0)).xyz;
+	float slope = 1.0 - clamp(wn.y, 0.0, 1.0);
+	vec3 c = mix(vec3(0.94, 0.97, 1.0), vec3(1.0, 1.01, 1.03), n) * mix(vec3(0.88), vec3(1.04), tex);
+	c = mix(c, c * vec3(0.82, 0.88, 0.98), clamp(slope * 1.15, 0.0, 0.36));
+	ALBEDO = c;
+	NORMAL_MAP = mix(texture(snow_nrm, uv1 * 1.25).rgb, texture(snow_nrm, uv2 * 1.4).rgb, 0.4);
+	NORMAL_MAP_DEPTH = 1.15;
+	ROUGHNESS = 0.82;
+	RIM = 0.22;
+	RIM_TINT = 0.45;
+	float g = texture(noise, wp.xz * 2.6 + VIEW.xz * 0.5).r;
+	float glint = smoothstep(0.82, 0.90, g);
+	EMISSION = vec3(0.88, 0.94, 1.0) * glint * 0.7;
+}
+"""
+
+static var _drift_sh: Shader
+static var _drift_mesh: ArrayMesh
+static var _clod_mesh: ArrayMesh
+static var _swept_puff: QuadMesh
+
+
+static func _build_drift_mesh() -> ArrayMesh:
+	if _drift_mesh != null:
+		return _drift_mesh
+	var fn := FastNoiseLite.new()
+	fn.seed = 907
+	fn.frequency = 0.7
+	var r_steps := 10
+	var a_steps := 28
+	var verts := PackedVector3Array()
+	var idx := PackedInt32Array()
+	for ri in r_steps + 1:
+		var u := float(ri) / r_steps
+		for ai in a_steps + 1:
+			var ang := TAU * float(ai) / a_steps
+			var asym := 1.0 + 0.2 * sin(ang * 2.0 + 0.5) + 0.12 * cos(ang * 3.0 - 0.8)
+			var rad := u * 2.15 * asym
+			var px := cos(ang) * rad
+			var pz := sin(ang) * rad
+			var n := fn.get_noise_2d(px + 12.0, pz - 7.0)
+			# кратер в центре под корпусом, рыхлый наст вокруг и плавный спад вровень со слоем снега
+			var rim := sin(smoothstep(0.08, 0.72, u) * PI)
+			var crest := 0.56 * rim * (0.72 + 0.45 * cos(ang - 0.6))
+			var center_dip := -0.18 * (1.0 - smoothstep(0.0, 0.35, u))
+			var skirt := -0.22 * pow(smoothstep(0.65, 1.0, u), 1.4)
+			var py := crest + center_dip + skirt + n * 0.14 * rim * (1.0 - smoothstep(0.75, 1.0, u))
+			verts.append(Vector3(px, py, pz))
+	var row := a_steps + 1
+	for ri in r_steps:
+		for ai in a_steps:
+			var a := ri * row + ai
+			var b := a + 1
+			var c := a + row
+			var d := c + 1
+			idx.append_array(PackedInt32Array([a, c, b, b, c, d]))
+	var arr := []
+	arr.resize(Mesh.ARRAY_MAX)
+	arr[Mesh.ARRAY_VERTEX] = verts
+	arr[Mesh.ARRAY_INDEX] = idx
+	var st := SurfaceTool.new()
+	st.create_from_arrays(arr)
+	st.generate_normals()
+	_drift_mesh = st.commit()
+	return _drift_mesh
+
+
+static func _build_clod_mesh() -> ArrayMesh:
+	if _clod_mesh != null:
+		return _clod_mesh
+	var sm := SphereMesh.new()
+	sm.radius = 0.28
+	sm.height = 0.44
+	sm.radial_segments = 10
+	sm.rings = 5
+	var arr := sm.get_mesh_arrays()
+	var vs: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
+	var fn := FastNoiseLite.new()
+	fn.seed = 331
+	fn.frequency = 3.2
+	for i in vs.size():
+		var v := vs[i]
+		vs[i] = v * (1.0 + fn.get_noise_3dv(v * 3.0) * 0.38)
+	arr[Mesh.ARRAY_VERTEX] = vs
+	var st := SurfaceTool.new()
+	st.create_from_arrays(arr)
+	st.generate_normals()
+	_clod_mesh = st.commit()
+	return _clod_mesh
+
+
+static func _swept_puff_mesh() -> QuadMesh:
+	if _swept_puff != null:
+		return _swept_puff
+	var g := Gradient.new()
+	g.set_color(0, Color(1.0, 1.0, 1.0, 1.0))
+	g.set_color(1, Color(1.0, 1.0, 1.0, 0.0))
+	g.add_point(0.4, Color(1.0, 1.0, 1.0, 0.72))
+	var tex := GradientTexture2D.new()
+	tex.gradient = g
+	tex.fill = GradientTexture2D.FILL_RADIAL
+	tex.fill_from = Vector2(0.5, 0.5)
+	tex.fill_to = Vector2(1.0, 0.5)
+	tex.width = 48
+	tex.height = 48
+	var mat := StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	mat.albedo_texture = tex
+	mat.albedo_color = Color(0.96, 0.98, 1.0, 0.8)
+	mat.vertex_color_use_as_albedo = true
+	mat.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
+	mat.billboard_keep_scale = true
+	_swept_puff = QuadMesh.new()
+	_swept_puff.size = Vector2(1.0, 1.0)
+	_swept_puff.material = mat
+	return _swept_puff
+
+
+func _make_drift_mat() -> ShaderMaterial:
+	if _drift_sh == null:
+		_drift_sh = Shader.new()
+		_drift_sh.code = DRIFT_SHADER
+	var sm := ShaderMaterial.new()
+	sm.shader = _drift_sh
+	var ntex: Texture2D = preload("res://scenes/world/avalanche_flow.gd")._noise_tex()
+	sm.set_shader_parameter("noise", ntex)
+	var ter := get_tree().get_first_node_in_group("terrain")
+	var tm = ter.get("terrain_material") if ter else null
+	if tm is ShaderMaterial:
+		var stex = (tm as ShaderMaterial).get_shader_parameter("snow2_tex")
+		if stex == null:
+			stex = (tm as ShaderMaterial).get_shader_parameter("snow_tex")
+		var snrm = (tm as ShaderMaterial).get_shader_parameter("snow2_nrm")
+		if snrm == null:
+			snrm = (tm as ShaderMaterial).get_shader_parameter("snow_nrm")
+		if stex:
+			sm.set_shader_parameter("snow_tex", stex)
+		if snrm:
+			sm.set_shader_parameter("snow_nrm", snrm)
+	else:
+		sm.set_shader_parameter("snow_tex", ntex)
+	return sm
 
 
 func _ready() -> void:
@@ -124,51 +283,28 @@ func _ready() -> void:
 	_mound = Node3D.new()
 	_mound.visible = false
 	add_child(_mound)
-	_mound_mat = StandardMaterial3D.new()
-	_mound_mat.albedo_color = Color(0.84, 0.89, 0.97)
-	_mound_mat.roughness = 0.95
-	var blobs := [[Vector3(0, 0.1, 0), Vector3(1.2, 0.55, 1.1)], [Vector3(0.6, 0.05, 0.35), Vector3(0.7, 0.4, 0.65)],
-		[Vector3(-0.55, 0.08, -0.3), Vector3(0.75, 0.42, 0.7)], [Vector3(0.1, 0.0, -0.75), Vector3(0.6, 0.35, 0.5)],
-		[Vector3(-0.35, 0.0, 0.7), Vector3(0.55, 0.3, 0.5)]]
-	for bl in blobs:
-		var sm := SphereMesh.new()
-		sm.radius = 1.0
-		sm.height = 2.0
-		sm.radial_segments = 12
-		sm.rings = 6
-		var mi := MeshInstance3D.new()
-		mi.mesh = sm
-		mi.material_override = _mound_mat
-		mi.position = bl[0]
-		mi.scale = bl[1]
-		_mound.add_child(mi)
-	# маячок на антенне — мигает красным
-	_beacon_mat = StandardMaterial3D.new()
-	_beacon_mat.albedo_color = Color(1, 0.2, 0.15)
-	_beacon_mat.emission_enabled = true
-	_beacon_mat.emission = Color(1, 0.15, 0.1)
-	var bs := SphereMesh.new()
-	bs.radius = 0.09
-	bs.height = 0.18
-	var bmi := MeshInstance3D.new()
-	bmi.mesh = bs
-	bmi.material_override = _beacon_mat
-	bmi.position = Vector3(0.25, 1.35, 0.1)
-	_mound.add_child(bmi)
-	var stick := CylinderMesh.new()
-	stick.top_radius = 0.015
-	stick.bottom_radius = 0.015
-	stick.height = 0.7
-	var smi := MeshInstance3D.new()
-	smi.mesh = stick
-	smi.material_override = _beacon_mat
-	smi.position = Vector3(0.25, 1.0, 0.1)
-	_mound.add_child(smi)
-	_beacon_light = OmniLight3D.new()
-	_beacon_light.light_color = Color(1, 0.25, 0.15)
-	_beacon_light.omni_range = 6.0
-	_beacon_light.position = Vector3(0.25, 1.45, 0.1)
-	_mound.add_child(_beacon_light)
+	_mound_mat = _make_drift_mat()
+	var drift := MeshInstance3D.new()
+	drift.mesh = _build_drift_mesh()
+	drift.material_override = _mound_mat
+	_mound.add_child(drift)
+	var cm := _build_clod_mesh()
+	var clod_pts := [
+		[Vector3(0.92, -0.02, 0.62), Vector3(1.15, 0.38, 0.95), 0.4],
+		[Vector3(-0.84, -0.01, 0.54), Vector3(0.98, 0.36, 1.2), -0.7],
+		[Vector3(0.30, -0.02, -0.96), Vector3(1.3, 0.34, 0.9), 1.2],
+		[Vector3(-0.46, -0.02, -0.82), Vector3(0.95, 0.32, 0.95), 2.1],
+		[Vector3(1.18, -0.04, -0.22), Vector3(0.85, 0.30, 0.88), 0.9],
+		[Vector3(-1.08, -0.04, -0.18), Vector3(0.9, 0.32, 0.85), -1.4],
+	]
+	for cl in clod_pts:
+		var cmi := MeshInstance3D.new()
+		cmi.mesh = cm
+		cmi.material_override = _mound_mat
+		cmi.position = cl[0]
+		cmi.scale = cl[1]
+		cmi.rotation.y = float(cl[2])
+		_mound.add_child(cmi)
 	_label = Label3D.new()
 	_label.font_size = 30
 	_label.outline_size = 9
@@ -180,9 +316,30 @@ func _ready() -> void:
 	_dig_fx = FX.particles(Color(0.95, 0.97, 1.0, 0.9), 26, 0.7, 0.07, 2.0, 4.5, Vector3(0, -9, 0), 50.0, true)
 	_dig_fx.position = Vector3(0, 0.5, 0)
 	add_child(_dig_fx)
-	_feet_fx = FX.particles(Color(0.95, 0.97, 1.0, 0.85), 24, 0.6, 0.07, 1.0, 2.6, Vector3(0, -6, 0), 55.0, false)
-	_feet_fx.position = Vector3(0, 0.15, 0)
-	add_child(_feet_fx)
+	step_fx = FX.particles(Color(0.95, 0.97, 1.0, 0.85), 9, 0.26, 0.045, 0.6, 1.7, Vector3(0, -7, 0), 62.0, true)
+	step_fx.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	step_fx.visibility_range_end = 42.0
+	add_child(step_fx)
+	_swept_fx = CPUParticles3D.new()
+	_swept_fx.amount = 30
+	_swept_fx.lifetime = 0.42
+	_swept_fx.emitting = false
+	_swept_fx.local_coords = false
+	_swept_fx.emission_shape = CPUParticles3D.EMISSION_SHAPE_SPHERE
+	_swept_fx.emission_sphere_radius = 1.65
+	_swept_fx.spread = 55.0
+	_swept_fx.initial_velocity_min = 4.0
+	_swept_fx.initial_velocity_max = 9.0
+	_swept_fx.gravity = Vector3(0.0, -5.0, 0.0)
+	_swept_fx.scale_amount_min = 0.6
+	_swept_fx.scale_amount_max = 1.55
+	var sr := Gradient.new()
+	sr.set_color(0, Color(1.0, 1.0, 1.0, 0.0))
+	sr.set_color(1, Color(1.0, 1.0, 1.0, 0.0))
+	sr.add_point(0.25, Color(1.0, 1.0, 1.0, 0.82))
+	_swept_fx.color_ramp = sr
+	_swept_fx.mesh = _swept_puff_mesh()
+	add_child(_swept_fx)
 
 
 func _online() -> bool:
@@ -461,7 +618,7 @@ func bury(shallow_ := false) -> void:
 	if ter:
 		var gp: Vector3 = p.global_position
 		p.global_position = Vector3(gp.x, ter.height_at(gp.x, gp.z) + 0.05, gp.z)
-	p._shake = maxf(p._shake, 0.4)
+	p._shake = 0.0
 	p.suit.emote(SUIT.Mood.DIZZY, 4.0)
 
 
@@ -501,7 +658,6 @@ func _rpc_unbury(push: Vector3) -> void:
 func report_dig(k: float) -> void:
 	if p.is_local:
 		dig_progress = maxf(dig_progress, k)
-		_jolt = 1.0
 	elif _online():
 		_rpc_dig.rpc_id(p.get_multiplayer_authority(), k)
 
@@ -510,7 +666,6 @@ func report_dig(k: float) -> void:
 func _rpc_dig(k: float) -> void:
 	if p.is_local:
 		dig_progress = maxf(dig_progress, k)
-		_jolt = 1.0
 
 
 ## Все в долине завалены слишком долго — вылезаю у начала долины (зовёт хост)
@@ -577,16 +732,12 @@ func locked_process(delta: float) -> void:
 		buried_time += delta
 		p.velocity = Vector3.ZERO
 		p.noise = 0.0
-		for a in KEYS:
-			if p._just(a):
-				_jolt = maxf(_jolt, 0.4)
 		# шаг 137: по грудь — откапываюсь сам: ЛКМ/ПКМ по очереди (~20 гребков); с головой — только друг
 		if shallow and p.controlled and buried_time > 0.8:
 			for hh in 2:
 				if p._just("use_item" if hh == 0 else "use_alt") and hh != _dig_hand:
 					_dig_hand = hh
 					dig_progress = minf(dig_progress + 0.05, 1.0)
-					_jolt = 1.0
 					_dig_fx.restart()
 			if dig_progress >= 1.0:
 				unbury(Vector3.ZERO)
@@ -625,11 +776,12 @@ func pose_visual(delta: float) -> bool:
 	_swept_vis = 0.0
 	if buried or _vis_k > 0.01:
 		var yaw2: float = vis.rotation.y
-		var wig := _jolt * sin(p._time * 40.0) * 0.08
-		# полулежу в снегу: сижу (ноги вперёд, под снегом), откинулся назад, наружу — корпус и голова
-		var b2 := Basis.from_euler(Vector3(0.55 * _vis_k + wig, yaw2, 0.12 * _vis_k + wig * 0.5))
+		# завален в сугроб: неглубоко — грудь и руки снаружи; с головой — ушёл глубже под наст
+		var lean_x := (0.36 if shallow else 0.55) * _vis_k
+		var b2 := Basis.from_euler(Vector3(lean_x, yaw2, 0.1 * _vis_k))
 		var top: float = _surface(p.global_position) - p.global_position.y
-		vis.transform = Transform3D(b2, Vector3(0, (top - 0.45) * _vis_k, 0))
+		var sink_off := 0.56 if shallow else 0.92
+		vis.transform = Transform3D(b2, Vector3(0, (top - sink_off) * _vis_k, 0))
 		return true
 	return false
 
@@ -639,7 +791,6 @@ func pose_visual(delta: float) -> bool:
 # ---------------------------------------------------------------------------
 
 func tick(delta: float) -> void:
-	_jolt = maxf(_jolt - delta * 3.0, 0.0)
 	# копаю
 	if _dig_target != null:
 		var ok: bool = is_instance_valid(_dig_target) and _dig_target.get("snow") != null and _dig_target.snow.buried \
@@ -664,7 +815,6 @@ func tick(delta: float) -> void:
 			if _dig_send <= 0.0:
 				_dig_send = 0.2
 				_dig_target.snow.report_dig(_dig_t / DIG_TIME)
-				_dig_target.snow._jolt = 1.0
 			if _dig_t >= DIG_TIME:
 				var push := to.normalized() * 1.5 if to.length() > 0.1 else Vector3.ZERO
 				_dig_target.snow.request_unbury(push)
@@ -681,17 +831,17 @@ func tick(delta: float) -> void:
 	# машу деталью
 	if _swing_t >= 0.0:
 		_swing_t += delta
-		if not _swing_hit and _swing_t > 0.12:
+		if not _swing_hit and _swing_t > 0.21:
 			_swing_hit = true
 			_swing_strike()
 		if _swing_t > SWING_TIME:
 			_swing_t = -1.0
 	elif p.held_limb != null and p._just("use_item") and not (p.rope and bool(p.rope.get("equipped"))) \
-			and p.held_parcel == null and p._repair_target == null:
+			and p.held_parcel == null and p._repair_target == null and not p.is_tied():
 		_swing_t = 0.0
 		_swing_hit = false
-		p.suit.punch()
-		p.suit.throw_anim()
+		_swing_combo = (_swing_combo + 1) % 3
+		p.play_club_swing(_swing_combo)
 		p._noise_burst += 0.6
 	if held_bot != null and not is_instance_valid(held_bot):
 		held_bot = null
@@ -702,11 +852,15 @@ func _flat_dist(n: Node3D) -> float:
 	return Vector2(d.x, d.z).length()
 
 
-## Удар деталью: роботы перед собой — отлетают (и разбиваются)
+## Удар деталью: роботы перед собой — отлетают (и разбиваются), друзей чуть отталкивает
 func _swing_strike() -> void:
 	var fwd: Vector3 = -p.visual.global_basis.z
 	fwd.y = 0.0
 	fwd = fwd.normalized()
+	if is_instance_valid(p.held_limb):
+		var at := (p.held_limb as Node3D).global_transform * (p.held_limb.get("_end") as Vector3 if p.held_limb.get("_end") is Vector3 else Vector3(0, -0.7, 0))
+		p.sparks.global_position = at
+		p.sparks.restart()
 	for r in get_tree().get_nodes_in_group("snow_robot"):
 		if not is_instance_valid(r) or not r.alive():
 			continue
@@ -714,7 +868,19 @@ func _swing_strike() -> void:
 		to.y = 0.0
 		if to.length() < 2.3 and (to.length() < 0.8 or to.normalized().dot(fwd) > 0.25):
 			r.request_hit(fwd * 9.0 + Vector3.UP * 4.0, int(p.peer_id))
-	p._shake = maxf(p._shake, 0.15)
+	for f in get_tree().get_nodes_in_group("player"):
+		if f == p or f.is_dead:
+			continue
+		var to_f: Vector3 = (f as Node3D).global_position - p.global_position
+		to_f.y = 0.0
+		if to_f.length() < 2.2 and (to_f.length() < 0.7 or to_f.normalized().dot(fwd) > 0.35):
+			if f.get("is_frozen") and f.has_method("_rpc_chip_ice"):
+				if f.is_local:
+					f._break_progress += 0.15
+					f._block_jolt = 1.0
+				else:
+					f._rpc_chip_ice.rpc_id(f.get_multiplayer_authority())
+	p._shake = maxf(p._shake, 0.14)
 
 
 ## Заваленный друг рядом
@@ -826,7 +992,7 @@ func hud_text() -> String:
 
 
 # ---------------------------------------------------------------------------
-#  Вид (у всех копий): сугроб с маячком, когда завален
+#  Вид (у всех копий): плотный снежный сугроб, когда завален
 # ---------------------------------------------------------------------------
 
 func _surface(at: Vector3) -> float:
@@ -860,7 +1026,6 @@ func _update_screen(delta: float) -> void:
 	_screen_mat.set_shader_parameter("buried", _screen_k)
 	_screen_mat.set_shader_parameter("swept", _swept_k)
 	_screen_mat.set_shader_parameter("dig", dig_progress)
-	_screen_mat.set_shader_parameter("jolt", _jolt)
 	_screen_mat.set_shader_parameter("fp", 1.0 if p.fp_view else 0.0)
 
 
@@ -895,20 +1060,20 @@ func _make_screen() -> void:
 func _process(delta: float) -> void:
 	_update_screen(delta)
 	_send_mpose(delta)
-	# рыхлый снег: проваливаюсь по колено, из-под ног летит снег
-	var deep: bool = p.on_deep_snow and not swept and not buried and not p.is_dead and not p.belly and not p.sitting
-	_sink = move_toward(_sink, 0.3 if deep else 0.0, delta * 2.0)
-	var moving: bool = Vector2(p.velocity.x, p.velocity.z).length() > 1.0
-	_feet_fx.emitting = deep and moving
+	if _swept_fx != null:
+		_swept_fx.emitting = swept and not p.is_dead
+		if swept:
+			var sv := Vector3(_sweep_vel.x, 0.0, _sweep_vel.z)
+			var sd := sv.normalized() if sv.length() > 0.5 else Vector3.FORWARD
+			_swept_fx.global_position = p.global_position + Vector3.UP * 0.9 + sd * 1.4
+			_swept_fx.direction = (-sd * 0.85 + Vector3.UP * 0.4).normalized()
 	_mound.visible = buried
 	if not buried:
 		return
 	_mound.global_rotation = Vector3.ZERO
-	_mound.global_position = Vector3(p.global_position.x, _surface(p.global_position) - 0.25, p.global_position.z)
-	var blink := 1.0 if fmod(p._time, 0.8) < 0.4 else 0.15
-	_beacon_mat.emission_energy_multiplier = 3.0 * blink
-	_beacon_light.light_energy = 1.6 * blink
-	_mound.scale = Vector3.ONE * (1.0 - dig_progress * 0.55) + Vector3(0.04, -0.06, 0.04) * _jolt * sin(p._time * 35.0)
+	var in_fp: bool = p == Network.local_player and p.fp_view
+	_mound.global_position = Vector3(p.global_position.x, _surface(p.global_position) - (0.34 if in_fp else 0.12), p.global_position.z)
+	_mound.scale = Vector3.ONE * (1.0 - dig_progress * 0.55)
 	var me = Network.local_player
 	if me == p:
 		_label.text = ""

@@ -94,7 +94,7 @@ const FIX_T := 5.0                 ## варить трос, сек
 const MEND_T := 5.0                ## заколотить пробоину / вправить дверь, сек
 const SLOT_N := 4                  ## шаг 115: что может разрушиться: 0 — правый борт (глухая половина), 1 — левый, 2/3 — двери
 const HAMMER_AT := Vector3(0.0, 1.35, 1.19)   ## шаг 116: молоток висит на щитке у передней жёлтой стойки
-const WELD_BOX := Vector3(0.6, 2.85, 1.85)      ## шаг 117: ящик со сваркой — в переднем конце крыши (подальше от люка)
+const WELD_BOX := Vector3(0.6, 2.804, 1.85)      ## шаг 117: ящик со сваркой — в переднем конце крыши (подальше от люка)
 
 var mtn: Node
 var is_open := false               ## для ботов (coop_gate): дела у канатки бывают всегда
@@ -225,7 +225,7 @@ var _glitch := 0.0
 var _mon_vp: SubViewport           ## монитор пульта: камера на кабину
 var _mon_cam: Camera3D
 var _mon_lost := 0.0
-var _mon_frame := 0
+var _mon_wait := 0.0
 var _mon_pos := Vector3.INF
 var _mon_dir := Vector3.FORWARD
 var _sig_on := {}                  ## сигнал → до какого времени мигает
@@ -288,6 +288,11 @@ var _rock_mesh: Mesh
 var _slots: Array = []             ## шаг 115: борта — {"in","br","bd","col"}
 var _slot_seen := -1
 var _tool_vis := {}
+const LEAD_REACH := 3.75
+const LEAD_PORT := WELD_BOX + Vector3(0.065, 0.15, -0.248)
+const LEAD_STEPS := 16
+var _leads := {}
+var _reels := {}
 var _e_used := {}
 var _mend_t := 0.0
 var _mend_ph := 0.0
@@ -443,11 +448,11 @@ func _mats() -> void:
 			if vv != null:
 				sm.set_shader_parameter(k, vv)
 	_m_rock = sm
-	# шаг 114: скалы препятствий — та же порода со снегом, но фототекстура скалы Poly Haven (cliff_side)
+	# шаг 114: скалы препятствий — та же порода со снегом, но фототекстура скалы Poly Haven (Rock Face 03)
 	var cg := sm.duplicate() as ShaderMaterial
-	if ResourceLoader.exists(RWA + "rocks/textures/cliff_side_diff_1k.jpg"):
-		cg.set_shader_parameter("rock_tex", load(RWA + "rocks/textures/cliff_side_diff_1k.jpg"))
-		cg.set_shader_parameter("rock_nrm", load(RWA + "rocks/textures/cliff_side_nor_gl_1k.jpg"))
+	if ResourceLoader.exists(RWA + "rocks/textures/rock_face_03_diff_2k.jpg"):
+		cg.set_shader_parameter("rock_tex", load(RWA + "rocks/textures/rock_face_03_diff_2k.jpg"))
+		cg.set_shader_parameter("rock_nrm", load(RWA + "rocks/textures/rock_face_03_nor_gl_2k.jpg"))
 		cg.set_shader_parameter("rock_scale", 0.16)
 		cg.set_shader_parameter("normal_strength", 1.6)
 	_m_crag = cg
@@ -935,10 +940,11 @@ func _build_console(st: int, bx: Transform3D) -> Dictionary:
 	var mtx = load(RWA + "panel/metal_albedo.png")
 	if mtx:
 		plate.albedo_texture = mtx
-		plate.albedo_color = Color(0.82, 0.86, 0.86)
+		plate.albedo_color = Color(0.74, 0.756, 0.77)
 		plate.roughness_texture = load(RWA + "panel/metal_rough.png")
 		plate.roughness = 1.0
-		plate.metallic = 0.65
+		plate.metallic = 0.16
+		plate.metallic_specular = 0.19
 		plate.uv1_triplanar = true
 		plate.uv1_scale = Vector3(1.4, 1.4, 1.4)
 	_mesh(face, _bm(Vector3(FACE_W + 0.12, FACE_H + 0.1, 0.06)), Transform3D(Basis.IDENTITY, Vector3(0, 0, -0.03)), plate)
@@ -947,10 +953,8 @@ func _build_console(st: int, bx: Transform3D) -> Dictionary:
 		_mesh(face, _bm(Vector3(0.05, FACE_H + 0.14, 0.12)), Transform3D(Basis.IDENTITY, Vector3(sx * (FACE_W * 0.5 + 0.085), 0, -0.01)), wood)
 	_mesh(face, _bm(Vector3(FACE_W + 0.22, 0.06, 0.14)), Transform3D(Basis.IDENTITY, Vector3(0, -FACE_H * 0.5 - 0.06, 0.0)), wood)
 	var trim := _cmat(Color(0.58, 0.6, 0.57), 0.3, 0.8)
-	for r in [[LEV_X, 0.07, 0.26, 0.72], [SPD_C.x, 0.07, 0.36, 0.72], [MON_C.x, MON_C.y, MON_S.x + 0.1, MON_S.y + 0.1],
-			[MON_C.x, -0.3, MON_S.x + 0.1, 0.17], [0.57, 0.07, 0.44, 0.72], [ST_C.x, 0.07, 0.4, 0.72]]:
-		_frame_rect(face, Vector2(r[0], r[1]), Vector2(r[2], r[3]), trim)
-	var white := Color(0.94, 0.95, 0.92)
+	_part(face, preload("res://assets/ropeway/coach/fascia.res"))
+	var white := Color(1.0, 0.92, 0.76)
 	var amber := Color(1.0, 0.8, 0.35)
 	var grey := Color(0.75, 0.8, 0.8)
 	_pl(face, "СТАНЦИЯ «%s»" % ("ПЛАТО" if st == 0 else "ПЛЕЧО"), Vector2(0.84, -0.35), 0.032, amber)
@@ -966,13 +970,8 @@ func _build_console(st: int, bx: Transform3D) -> Dictionary:
 	face.add_child(lever)
 	lever.position = Vector3(LEV_X, _gear_v(GEAR_N), 0.0)
 	var knob := _cmat(Color(0.9, 0.12, 0.08), 0.3)
-	var la := _lever_asset("lev/Lever13.fbx", face, Vector3(LEV_X, (_gear_v(0) + _gear_v(GEARS.size() - 1)) * 0.5, 0.004), 0.36)
-	if la.is_empty():
-		_mesh(lever, _cyl(0.013, 0.013, 0.14), Transform3D(Basis(Vector3.RIGHT, PI * 0.5), Vector3(0, 0, 0.07)), _m_metal)
-		var ks := SphereMesh.new()
-		ks.radius = 0.045
-		ks.height = 0.09
-		_mesh(lever, ks, Transform3D(Basis.IDENTITY, Vector3(0, 0, 0.15)), knob)
+	var la := {}
+	_part(lever, preload("res://assets/ropeway/coach/throttle.res"))
 	P["lever"] = lever
 	P["lever_a"] = la
 	# --- спидометр до 20 м/с: шкала через 1, красная зона, табло ---
@@ -1003,7 +1002,7 @@ func _build_console(st: int, bx: Transform3D) -> Dictionary:
 	_mesh(nd, _cyl(0.016, 0.016, 0.01, 14), Transform3D(Basis(Vector3.RIGHT, PI * 0.5), Vector3.ZERO), _m_metal)
 	P["spd"] = nd
 	_mesh(face, _bm(Vector3(0.24, 0.06, 0.01)), Transform3D(Basis.IDENTITY, Vector3(SPD_C.x, 0.035, 0.006)), _m_dark)
-	P["spd_d"] = _pl(face, "0.0 м/с", Vector2(SPD_C.x, 0.035), 0.04, Color(0.6, 1.0, 0.7), 0.013)
+	P["spd_d"] = _pl(face, "0.0 м/с", Vector2(SPD_C.x, 0.035), 0.04, Color(1.0, 0.77, 0.39), 0.013)
 	P["odo"] = _pl(face, "ПРОЙДЕНО 000 м", Vector2(SPD_C.x, -0.035), 0.026, white)
 	var red := _glow(Color(0.95, 0.08, 0.05), 0.5)
 	var yel := _cmat(Color(0.95, 0.8, 0.05))
@@ -1011,8 +1010,7 @@ func _build_console(st: int, bx: Transform3D) -> Dictionary:
 	var stop := Node3D.new()
 	face.add_child(stop)
 	stop.position = Vector3(STOP_C.x, STOP_C.y, 0.0)
-	if _asset("ctl/RedButton.glb", stop, Vector3(0, 0, 0.018), _face_up(), 0.165) == null:
-		_mesh(stop, _cyl(0.068, 0.076, 0.05, 20), Transform3D(Basis(Vector3.RIGHT, PI * 0.5), Vector3(0, 0, 0.045)), red)
+	_lens(stop, 0.074, red)
 	P["stop"] = stop
 	_pl(face, "СТОП (пробел)", Vector2(STOP_C.x, -0.33), 0.032, white)
 	# --- монитор ---
@@ -1031,16 +1029,17 @@ func _build_console(st: int, bx: Transform3D) -> Dictionary:
 	P["osd_fork"] = _pl(face, "", Vector2(MON_C.x, MON_C.y + MON_S.y * 0.5 - 0.085), 0.05, Color(0.4, 1.0, 0.5), 0.045)
 	# --- под монитором: камера, развилка, вызов ---
 	var blu := _glow(Color(0.15, 0.45, 1.0), 0.6)
-	P["cam_b"] = _button_n(face, CAM_C, blu, 0.045, "ctl/BlueButton.glb")
+	P["cam_b"] = _button_n(face, CAM_C, blu, 0.045)
 	_pl(face, "КАМЕРА (V)", Vector2(CAM_C.x, CAM_C.y - 0.075), 0.03, white)
 	_build_fork(face, P, trim)
 	var grn := _glow(Color(0.1, 0.75, 0.25), 0.3)
-	P["call"] = _button_n(face, CALL_C, grn, 0.045, "ctl/GreenButton.glb")
+	P["call"] = _button_n(face, CALL_C, grn, 0.045)
+	P["keys"] = {"cam": P["cam_b"], "stop": P["stop"], "swl": P["fork_btns"][0], "swr": P["fork_btns"][1], "call": P["call"]}
 	_pl(face, "ВЫЗОВ (C)", Vector2(CALL_C.x, CALL_C.y - 0.075), 0.03, white)
 	# --- лебёдка: Т-образная рукоять в прорези (вверх — кабина выше) и шкала подвеса ---
 	_pl(face, "ЛЕБЁДКА", Vector2(0.57, 0.47), 0.044, amber)
 	_mesh(face, _bm(Vector3(0.2, 0.055, 0.01)), Transform3D(Basis.IDENTITY, Vector3(HS_X, 0.37, 0.006)), _m_dark)
-	P["hread"] = _pl(face, "12.0 м", Vector2(HS_X, 0.37), 0.04, Color(0.6, 1.0, 0.7), 0.013)
+	P["hread"] = _pl(face, "12.0 м", Vector2(HS_X, 0.37), 0.04, Color(1.0, 0.77, 0.39), 0.013)
 	_mesh(face, _bm(Vector3(0.03, _h_v(H_MIN) - _h_v(H_MAX) + 0.03, 0.012)), Transform3D(Basis.IDENTITY, Vector3(HBAR_X, (_h_v(H_MIN) + _h_v(H_MAX)) * 0.5, 0.006)), _m_dark)
 	for hm in [6, 9, 12, 15, 18]:
 		var hv := _h_v(float(hm))
@@ -1062,10 +1061,13 @@ func _build_console(st: int, bx: Transform3D) -> Dictionary:
 	face.add_child(hs)
 	hs.position = Vector3(HS_X, _h_v(H_DOCK), 0.0)
 	_mesh(hs, _cyl(0.012, 0.012, 0.06, 10), Transform3D(Basis(Vector3.RIGHT, PI * 0.5), Vector3(0, 0, 0.04)), _m_metal)
-	var th := _cmat(Color(0.95, 0.75, 0.1), 0.35)
+	var th := _cmat(Color(0.81, 0.58, 0.29), 0.39, 0.55)
 	_mesh(hs, _cyl(0.02, 0.02, 0.15, 16), Transform3D(Basis(Vector3.BACK, PI * 0.5), Vector3(0, 0, 0.075)), th)
 	for ex in [-0.075, 0.075]:
 		_mesh(hs, _cyl(0.024, 0.024, 0.02, 14), Transform3D(Basis(Vector3.BACK, PI * 0.5), Vector3(ex, 0, 0.075)), _m_dark)
+	for i in range(-6, 7):
+		_mesh(hs, _cyl(0.021, 0.021, 0.003, 14), Transform3D(Basis(Vector3.BACK, PI * 0.5), Vector3(i * 0.01, 0, 0.075)), th)
+	_merge_children(hs, [])
 	P["hw"] = hs
 	_pl(face, "тяни вверх / вниз · R / F", Vector2(0.57, -0.24), 0.026, grey)
 	# --- поворот: штурвал ---
@@ -1075,10 +1077,10 @@ func _build_console(st: int, bx: Transform3D) -> Dictionary:
 	var icon := Node3D.new()
 	face.add_child(icon)
 	icon.position = Vector3(YD_C.x, YD_C.y, 0.03)
-	_mesh(icon, _bm(Vector3(0.045, 0.07, 0.008)), Transform3D.IDENTITY, _glow(Color(0.95, 0.4, 0.15), 0.4))
-	_mesh(icon, _bm(Vector3(0.012, 0.022, 0.01)), Transform3D(Basis.IDENTITY, Vector3(0.025, 0.0, 0.002)), _lamp_on)
+	_mesh(icon, _bm(Vector3(0.007, 0.075, 0.008)), Transform3D(Basis.IDENTITY, Vector3(0, 0.019, 0)), _cmat(Color(0.83, 0.18, 0.06)))
+	_mesh(icon, _bm(Vector3(0.023, 0.023, 0.01)), Transform3D(Basis.IDENTITY, Vector3(0, 0, 0.006)), _m_metal)
 	P["icon"] = icon
-	var stw := _wheel(face, ST_C, Color(0.36, 0.22, 0.12), 4)
+	var stw := _wheel(face, ST_C, Color(0.14, 0.145, 0.16), 4)
 	P["steer"] = stw
 	_pl(face, "крути · A / D", Vector2(ST_C.x, -0.15), 0.03, grey)
 	# --- сигналы из кабины ---
@@ -1097,7 +1099,7 @@ func _build_console(st: int, bx: Transform3D) -> Dictionary:
 		for k4 in 30:
 			_mesh(face, _bm(Vector3(0.012, 0.03, 0.009)), Transform3D(Basis(Vector3.BACK, 0.7), Vector3(-FACE_W * 0.5 + 0.08 + k4 * 0.084, yy2, 0.008)), bk)
 	_mesh(face, _bm(Vector3(0.82, 0.04, 0.01)), Transform3D(Basis.IDENTITY, Vector3(0, FUN_Y + 0.115, 0.012)), _m_dark)
-	_pl(face, "ПРИКОЛЫ ДЛЯ ТЕХ, КТО В КАБИНЕ", Vector2(0, FUN_Y + 0.115), 0.03, Color(1.0, 0.85, 0.3), 0.018)
+	_pl(face, "СПЕЦРЕЖИМЫ    •    1 — 4", Vector2(0, FUN_Y + 0.115), 0.03, Color(1.0, 0.85, 0.3), 0.018)
 	var leds: Array = []
 	for k5 in FUN_NAMES.size():
 		var c5: Vector2 = Vector2(FUN_X[k5], FUN_Y)
@@ -1112,13 +1114,14 @@ func _build_console(st: int, bx: Transform3D) -> Dictionary:
 	cam.keep_aspect = Camera3D.KEEP_WIDTH
 	cam.fov = 74.0
 	cam.near = 0.05
-	cam.far = 30.0
+	cam.far = 2.45
 	add_child(cam)
 	cam.global_transform = Transform3D(fxf.basis, fxf * Vector3(0.0, -0.02, 1.95))
 	P["cam"] = cam
 	var pl := OmniLight3D.new()
 	pl.light_color = Color(1.0, 0.95, 0.85)
-	pl.light_energy = 0.9
+	pl.light_energy = 0.68
+	pl.light_specular = 0.048
 	pl.omni_range = 3.2
 	pl.distance_fade_enabled = true
 	pl.distance_fade_begin = 10.0
@@ -1770,23 +1773,43 @@ func _build_obstacles() -> void:
 # ---------------------------------------------------------------------------
 #  Кабина
 # ---------------------------------------------------------------------------
+var _lid: Node3D
+var _opening := 0.0
+var _rack_hammer: Node3D
+var _rack_torch: Node3D
+var _cabin_signals: Array[MeshInstance3D] = []
+var _arc_meter: MeshInstance3D
+
+# У каждого изделия из Blender один материал и уровни детализации внутри ArrayMesh.
+func _part(parent: Node3D, model: Mesh, pos := Vector3.ZERO) -> MeshInstance3D:
+	var part := MeshInstance3D.new()
+	part.mesh = model
+	part.position = pos
+	if model != preload("res://assets/ropeway/coach/coach.res"):
+		part.visibility_range_end = 72.0
+	part.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	parent.add_child(part)
+	return part
+
+
 func _build_cabin() -> void:
 	_cabin = AnimatableBody3D.new()
 	_cabin.name = "Gondola"
 	_cabin.sync_to_physics = true
 	_cabin.add_to_group("safe_ground")
 	add_child(_cabin)
-	var body := _cmat(Color(0.8, 0.2, 0.1), 0.3, 0.35)
+	_part(_cabin, preload("res://assets/ropeway/coach/coach.res"))
+	var body := _cmat(Color(0.72, 0.155, 0.19), 0.39, 0.24)
 	body.clearcoat_enabled = true
 	body.clearcoat = 0.7
 	var cream := _cmat(Color(0.95, 0.91, 0.82), 0.4)
 	var roof := _cmat(Color(0.18, 0.2, 0.23), 0.45, 0.5)
 	var chrome := _cmat(Color(0.82, 0.84, 0.86), 0.18, 0.95)
-	var panel := _cmat(Color(0.86, 0.8, 0.68), 0.75)
-	var ceil_m := _cmat(Color(0.93, 0.9, 0.84), 0.8)
+	var panel := _cmat(Color(0.57, 0.21, 0.16), 0.54, 0.18)
+	var ceil_m := _cmat(Color(0.56, 0.36, 0.23), 0.72)
 	var wood1 := _cmat(Color(0.47, 0.31, 0.18), 0.65)
 	var wood2 := _cmat(Color(0.39, 0.25, 0.14), 0.7)
-	var fabric := _cmat(Color(0.12, 0.36, 0.38), 0.95)
+	var fabric := _cmat(Color(0.28, 0.15, 0.085), 0.84)
 	var yellow := _cmat(Color(0.95, 0.75, 0.15), 0.4)
 	var glass := _m_glass.duplicate() as StandardMaterial3D
 	glass.cull_mode = BaseMaterial3D.CULL_DISABLED
@@ -1794,7 +1817,7 @@ func _build_cabin() -> void:
 	fglass.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	fglass.metallic_specular = 1.0
 	var strip := _glow(Color(1.0, 0.9, 0.72), 2.2)
-	var head := _glow(Color(1.0, 0.92, 0.7), 3.5)
+	glass.albedo_color = Color(0.57, 0.73, 0.81, 0.16)
 	var hw := CW * 0.5
 	var hl := CL * 0.5
 	# --- снаружи: красный низ с юбкой, кремовый пояс, панорамное стекло, тёмная крыша ---
@@ -1803,7 +1826,7 @@ func _build_cabin() -> void:
 	_mesh(_cabin, _hull_mesh([[0.98, -0.005], [1.04, -0.005]], true, false), Transform3D.IDENTITY, _m_dark)
 	_mesh(_cabin, _hull_mesh([[1.04, 0.0], [2.28, 0.0]], true, false), Transform3D.IDENTITY, glass, false)
 	_mesh(_cabin, _hull_mesh([[2.28, -0.01], [2.42, -0.01]], true, false), Transform3D.IDENTITY, cream)
-	_mesh(_cabin, _hull_mesh([[2.42, -0.01], [2.62, 0.12], [2.8, 0.34]], false, false, 1), Transform3D.IDENTITY, roof)
+	_mesh(_cabin, _hull_mesh([[2.42, -0.01], [2.62, 0.12], [2.8, 0.34]], false, false), Transform3D.IDENTITY, cream)
 	# дно: плита вокруг «колодца» стеклянного пола
 	var bw := hw - 0.26
 	var bl := hl - 0.26
@@ -1816,14 +1839,8 @@ func _build_cabin() -> void:
 	for sx in [-1.0, 1.0]:
 		_cbox(Vector3(0.03, 0.38, GZ * 2.0), Vector3(sx * GX, -0.19, 0), _m_dark, false)
 		_cbox(Vector3(GX * 2.0, 0.38, 0.03), Vector3(0, -0.19, sx * GZ), _m_dark, false)
-	# фары на торцах, номер и надпись на бортах
-	for sz in [-1.0, 1.0]:
-		for fx in [-1.0, 1.0]:
-			_mesh(_cabin, _cyl(0.13, 0.13, 0.05, 16), Transform3D(Basis(Vector3.RIGHT, PI * 0.5), Vector3(fx * 1.05, 0.52, sz * (hl + 0.01))), chrome)
-			_mesh(_cabin, _cyl(0.1, 0.1, 0.06, 16), Transform3D(Basis(Vector3.RIGHT, PI * 0.5), Vector3(fx * 1.05, 0.52, sz * (hl + 0.02))), head)
-		_mesh(_cabin, _bm(Vector3(1.3, 0.06, 0.04)), Transform3D(Basis.IDENTITY, Vector3(0, 0.25, sz * (hl + 0.01))), chrome)
 	for sx2 in [-1.0, 1.0]:
-		var lb := _label(_cabin, "КАНАТКА  № 7", Vector3(sx2 * (hw + 0.012), 0.3, -sx2 * 1.42), 40, Color(0.98, 0.94, 0.84), 0.0045, false)
+		var lb := _label(_cabin, "ЭКСПЕДИЦИЯ «ПИК»\n№ 04   •   ПЛАТО — ПЛЕЧО", Vector3(sx2 * (hw + 0.024), 0.37, -sx2 * 1.42), 40, Color(0.99, 0.86, 0.54), 0.00225, false)
 		lb.rotation.y = sx2 * PI * 0.5
 		lb.outline_size = 0
 		lb.double_sided = false
@@ -1839,9 +1856,9 @@ func _build_cabin() -> void:
 	# --- салон: обшивка, подоконник, потолок со световыми полосами ---
 	_mesh(_cabin, _hull_mesh([[0.0, 0.07], [WIN_Y.x, 0.07], [0.98, 0.07]], true, true), Transform3D.IDENTITY, panel)
 	_mesh(_cabin, _hull_mesh([[0.98, 0.07], [0.98, -0.005]], true, true), Transform3D.IDENTITY, wood1)
-	_mesh(_cabin, _hull_mesh([[2.28, 0.04], [2.42, 0.1], [2.5, 0.3]], false, true, 1), Transform3D.IDENTITY, ceil_m)
+	_mesh(_cabin, _hull_mesh([[2.28, 0.04], [2.42, 0.1], [2.5, 0.3]], false, true), Transform3D.IDENTITY, ceil_m)
 	for sx4 in [-1.0, 1.0]:
-		_cbox(Vector3(0.12, 0.03, CL - 1.4), Vector3(sx4 * 0.72, 2.485, 0), strip, false)
+		_cbox(Vector3(0.12, 0.03, CL - 1.4), Vector3(sx4 * 0.72, 2.456, 0), strip, false)
 	# пол: доски в два тона, посередине — стеклянное окно в пропасть
 	var nst := 16
 	for k in nst:
@@ -1917,32 +1934,29 @@ func _build_cabin() -> void:
 	for hk in [-1.0, 1.0]:
 		_mesh(hb, _bm(Vector3(0.06, 0.03, 0.08)), Transform3D(Basis.IDENTITY, Vector3(0, 0.14 * hk, 0.04)), chrome)
 	var th1 := _hammer_tool()
+	_rack_hammer = th1
 	hb.add_child(th1)
-	th1.transform = Transform3D(Basis(Vector3.RIGHT, -PI * 0.5) * Basis.from_scale(Vector3.ONE * 1.3), Vector3(0, -0.2, 0.07))
-	var hbl := _label(hb, "МОЛОТОК — E", Vector3(0, -0.24, 0.02), 24, Color(1.0, 0.95, 0.8), 0.0032, false)
+	th1.transform = Transform3D(Basis(Vector3.RIGHT, -PI * 0.5) * Basis(Vector3.BACK, PI * 0.5) * Basis.from_scale(Vector3.ONE * 1.14), Vector3(0, -0.14, 0.068))
+	var hbl := _label(hb, "МОЛОТОК — E", Vector3(0, -0.324, 0.042), 24, Color(1.0, 0.95, 0.8), 0.0032, false)
 	hbl.double_sided = false
 	_mesh(hb, _cyl(0.04, 0.04, 0.1, 10), Transform3D(Basis.IDENTITY, Vector3(0, 0, -0.03)), chrome)
-	# шаг 116: сварка — в жёлтом ящике на крыше, рядом с люком
-	var wb := Node3D.new()
-	_cabin.add_child(wb)
-	wb.position = WELD_BOX
-	_mesh(wb, _bm(Vector3(0.56, 0.26, 0.36)), Transform3D(Basis.IDENTITY, Vector3(0, 0.13, 0)), yellow)
-	_mesh(wb, _bm(Vector3(0.58, 0.03, 0.38)), Transform3D(Basis.IDENTITY, Vector3(0, 0.27, 0)), _m_dark)
-	var th2 := _torch_tool()
-	wb.add_child(th2)
-	th2.transform = Transform3D(Basis(Vector3.UP, -PI * 0.5) * Basis(Vector3.RIGHT, PI * 0.5), Vector3(0.1, 0.31, 0.0))
-	var bot2 := _cyl(0.08, 0.08, 0.36, 12)
-	_mesh(wb, bot2, Transform3D(Basis(Vector3.BACK, PI * 0.5), Vector3(-0.05, 0.38, -0.08)), _cmat(Color(0.2, 0.35, 0.75), 0.4))
-	var wbl := _label(wb, "СВАРКА — E", Vector3(0, 0.14, 0.185), 26, Color(0.1, 0.08, 0.05), 0.0032, false)
-	wbl.double_sided = false
-	# люк в потолке (у жёлтой стойки) и на крыше — откинутая крышка
-	_cbox(Vector3(0.82, 0.03, 0.76), Vector3(HATCH.x, HATCH.y - 0.02, HATCH.z), yellow, false)
-	_cbox(Vector3(0.7, 0.035, 0.64), Vector3(HATCH.x, HATCH.y - 0.03, HATCH.z), _m_dark, false)
-	_cbox(Vector3(0.86, 0.08, 0.8), Vector3(HATCH.x, CHT + 0.07, HATCH.z), yellow, false)
-	_cbox(Vector3(0.7, 0.085, 0.64), Vector3(HATCH.x, CHT + 0.075, HATCH.z), _m_dark, false)
-	_mesh(_cabin, _bm(Vector3(0.7, 0.64, 0.04)), Transform3D(Basis(Vector3.RIGHT, 0.3), Vector3(HATCH.x, CHT + 0.42, HATCH.z + 0.43)), roof)
-	var hl3 := _label(_cabin, "ЛЮК НА КРЫШУ\nподпрыгни под ним", Vector3(HATCH.x, 2.28, HATCH.z + 0.42), 26, Color(1.0, 0.85, 0.3), 0.0035, false)
+	_merge_children(hb, [th1])
+	var wb := _part(_cabin, preload("res://assets/ropeway/coach/inverter.res"), WELD_BOX)
+	_rack_torch = _part(wb, preload("res://assets/ropeway/coach/torch.res"), Vector3(0.087, 0.408, -0.124))
+	_rack_torch.rotation.y = -PI * 0.5
+	_arc_meter = _mesh(wb, _bm(Vector3(0.17, 0.008, 0.007)), Transform3D(Basis.IDENTITY, Vector3(-0.109, 0.238, -0.225)), _glow(Color(0.35, 1.0, 0.77), 1.3), false)
+	var wbl := _label(wb, "СВАРКА   [E]", Vector3(0, 0.337, -0.216), 36, Color(1.0, 0.94, 0.8), 0.00155, false)
+	wbl.rotation.y = PI
+	var hl3 := _label(_cabin, "↑   ЛЮК   •   ПРЫЖОК", Vector3(0, 2.39, -1.324), 30, Color(1, 0.87, 0.43), 0.0018, false)
 	hl3.double_sided = false
+	_lid = Node3D.new()
+	_cabin.add_child(_lid)
+	_lid.position = Vector3(0, 2.67, HATCH.z)
+	_mesh(_lid, _bm(Vector3(0.82, 0.26, 0.78)), Transform3D.IDENTITY, roof)
+	for side in [-1.0, 1.0]:
+		_mesh(_lid, _bm(Vector3(0.71, 0.019, 0.68)), Transform3D(Basis.IDENTITY, Vector3(0, 0.136 * side, 0)), wood2 if side < 0 else chrome)
+		_mesh(_lid, _bm(Vector3(0.34, 0.027, 0.042)), Transform3D(Basis.IDENTITY, Vector3(0, 0.158 * side, 0)), yellow)
+	_merge_children(_lid, [])
 	# крепления двух тросов подвеса на крыше
 	for ak in 2:
 		var ap: Vector3 = ANCH[ak]
@@ -1975,15 +1989,6 @@ func _build_cabin() -> void:
 		_cbar(Vector3(ox, 2.1, -1.75), Vector3(ox, 2.1, 1.75), chrome, 0.022)
 		for zz2 in [-1.75, 1.75]:
 			_cbar(Vector3(ox, 2.1, zz2), Vector3(ox, 2.48, zz2), chrome, 0.018)
-		for k3 in 7:
-			var zl2 := -1.35 + k3 * 0.45
-			_cbox(Vector3(0.03, 0.16, 0.012), Vector3(ox, 2.0, zl2), _m_dark, false)
-			var tor := TorusMesh.new()
-			tor.inner_radius = 0.045
-			tor.outer_radius = 0.062
-			tor.rings = 12
-			tor.ring_segments = 6
-			_mesh(_cabin, tor, Transform3D(Basis(Vector3.FORWARD, PI * 0.5), Vector3(ox, 1.88, zl2)), yellow)
 	for sz6 in [-1.0, 1.0]:
 		_cbar(Vector3(0, 0.0, sz6 * 1.25), Vector3(0, 2.5, sz6 * 1.25), yellow, 0.03)
 	# щиток сигналов (под потолком у одного торца) — кнопки 1–9
@@ -1996,9 +2001,10 @@ func _build_cabin() -> void:
 	_cbar(Vector3(-0.6, 2.2, hl - 0.4), Vector3(-0.6, 2.48, hl - 0.4), chrome, 0.015)
 	_cbar(Vector3(0.6, 2.2, hl - 0.4), Vector3(0.6, 2.48, hl - 0.4), chrome, 0.015)
 	for k4 in 9:
-		var lm := _mesh(sigp, _cyl(0.045, 0.045, 0.03, 14), Transform3D(Basis(Vector3.RIGHT, PI * 0.5), Vector3(-0.68 + k4 * 0.17, 0.07, 0.03)), _lamp_on)
+		var lm := _mesh(sigp, _cyl(0.045, 0.045, 0.03, 14), Transform3D(Basis(Vector3.RIGHT, PI * 0.5), Vector3(-0.68 + k4 * 0.17, 0.07, 0.03)), _lamp_off)
+		_cabin_signals.append(lm)
 		lm.name = "Btn%d" % k4
-		var lb2 := _label(sigp, "%d\n%s" % [k4 + 1, SIG_SHORT[k4]], Vector3(-0.68 + k4 * 0.17, -0.1, 0.03), 22, Color.WHITE, 0.0008, false)
+		var lb2 := _label(sigp, "%d\n%s" % [k4 + 1, SIG_SHORT[k4]], Vector3(-0.68 + k4 * 0.17, -0.086, 0.037), 32, Color.WHITE, 0.00125, false)
 		lb2.name = "Lbl%d" % k4
 	_label(sigp, "СИГНАЛЫ ОПЕРАТОРУ — клавиши 1…9", Vector3(0, 0.27, 0.03), 22, Color(1.0, 0.85, 0.4), 0.0008, false)
 	# схема маршрута с огоньком кабины (под потолком у другого торца)
@@ -2045,6 +2051,10 @@ func _build_cabin() -> void:
 		_cabin.add_child(door)
 		door.position = Vector3(sx8 * (hw + 0.035), 0, 0)
 		var dw := DOOR_HZ * 2.0 + 0.06
+		var number := _label(door, "ЭКСПЕДИЦИЯ «ПИК»\n№ 04   •   ПЛАТО — ПЛЕЧО", Vector3(sx8 * 0.032, 0.42, 0), 40, Color(1.0, 0.84, 0.5), 0.00212, false)
+		number.rotation.y = sx8 * PI * 0.5
+		number.double_sided = false
+		number.outline_size = 0
 		_mesh(door, _bm(Vector3(0.05, 0.98, dw)), Transform3D(Basis.IDENTITY, Vector3(0, 0.49, 0)), body)
 		_mesh(door, _bm(Vector3(0.06, 0.12, dw)), Transform3D(Basis.IDENTITY, Vector3(0, 0.92, 0)), cream)
 		_mesh(door, _bm(Vector3(0.012, 0.96, dw - 0.04)), Transform3D(Basis.IDENTITY, Vector3(-sx8 * 0.032, 0.49, 0)), panel)
@@ -2063,7 +2073,8 @@ func _build_cabin() -> void:
 		_cabin.add_child(dc)
 		_door_cols.append(dc)
 	# по мешу на материал (двери, огонёк схемы и мигалка — отдельно: они двигаются/мигают)
-	var keep9: Array = _door_nodes + [_map_dot, beacon, _disco_ball, hb, wb]
+	var keep9: Array = _door_nodes + [_lid, _map_dot, beacon, _disco_ball, hb, wb]
+	keep9.append_array(_cabin_signals)
 	for sl9 in _slots:
 		keep9.append_array([sl9["in"], sl9["br"], sl9["bd"]])
 	_merge_children(_cabin, keep9)
@@ -2129,6 +2140,8 @@ func _merge_children(root: Node3D, keep: Array) -> void:
 		var mi2 := MeshInstance3D.new()
 		mi2.mesh = (groups[k2] as SurfaceTool).commit()
 		mi2.material_override = mats[k2]
+		if mats[k2] is BaseMaterial3D and mats[k2].transparency != BaseMaterial3D.TRANSPARENCY_DISABLED:
+			mi2.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		root.add_child(mi2)
 
 
@@ -3413,7 +3426,7 @@ func _apply_visual(delta: float) -> void:
 	_update_mills(me)
 	_update_cabin_fx(delta, me)
 	_rider_fx(delta, me)
-	_update_tools()
+	_update_tools(delta)
 	# разбитая кабина скрипит и дрожит
 	if _dmg_n() >= 2 and ropes != 0:
 		_dmg_t -= delta
@@ -3498,20 +3511,27 @@ func _build_slot(sx: float, zc: float, wl: float, body: Material, cream: Materia
 	nd.visible = false
 	var bx := sx * (hw - 0.1)
 	var nail := _cmat(Color(0.2, 0.2, 0.21), 0.4, 0.8)
-	var ys := [0.95, 1.3, 1.65, 2.0]
+	var ys := [1.3, 1.65, 0.95, 2.0]
+	var timber := _cmat(Color(1.0, 0.96, 0.93), 0.69)
+	timber.albedo_texture = preload("res://assets/bridge/wood_planks_diff_1k.jpg")
+	timber.normal_enabled = true
+	timber.normal_texture = preload("res://assets/bridge/wood_planks_nor_gl_1k.jpg")
+	timber.normal_scale = 0.58
+	timber.uv1_scale = Vector3(0.94, 0.069, 1.0)
 	for q2 in ys.size():
 		var pl := Node3D.new()
 		nd.add_child(pl)
 		pl.position = Vector3(bx, float(ys[q2]), zc)
 		pl.rotation.x = rng.randf_range(-0.06, 0.06)
-		_mesh(pl, _bm(Vector3(0.035, 0.17, wl + 0.16)), Transform3D.IDENTITY, wood)
+		_mesh(pl, _bm(Vector3(0.035, 0.17, wl + 0.16)), Transform3D.IDENTITY, timber)
 		for ez in [-1.0, 1.0]:
 			_mesh(pl, _cyl(0.012, 0.012, 0.012, 6), Transform3D(Basis(Vector3.BACK, PI * 0.5), Vector3(-sx * 0.02, 0.0, ez * (wl * 0.5 + 0.02))), nail)
 	var dg := Node3D.new()
 	nd.add_child(dg)
 	dg.position = Vector3(bx - sx * 0.04, 1.45, zc)
 	dg.rotation.x = 0.95
-	_mesh(dg, _bm(Vector3(0.035, 0.16, 2.0)), Transform3D.IDENTITY, wood)
+	_mesh(dg, _bm(Vector3(0.035, 0.16, 2.0)), Transform3D.IDENTITY, timber)
+	_mesh(dg, _cyl(0.012, 0.012, 0.012, 8), Transform3D(Basis(Vector3.BACK, PI * 0.5), Vector3(-sx * 0.02, 0, 0)), nail)
 	var col := CollisionShape3D.new()
 	var bs := BoxShape3D.new()
 	bs.size = Vector3(0.12, WIN_Y.y - WIN_Y.x, wl)
@@ -3523,7 +3543,7 @@ func _build_slot(sx: float, zc: float, wl: float, body: Material, cream: Materia
 
 ## Показать состояние бортов (и доски, которые я уже прибил, пока стучу)
 func _update_slots() -> void:
-	var key := dmg | (brd << 8) | ((_mend_k + 1) << 16) | (int(_mend_t / MEND_T * 4.0) << 20)
+	var key := dmg | (brd << 8) | ((_mend_k + 1) << 16) | (int(_mend_t / MEND_T * 5.0) << 20)
 	if key == _slot_seen or _slots.is_empty():
 		return
 	_slot_seen = key
@@ -3538,51 +3558,24 @@ func _update_slots() -> void:
 		nd.visible = bd or part
 		# пока стучу — видна и та доска, которую сейчас прибиваю (порядок: 2-я, 3-я, 1-я, 4-я, косая)
 		var np := int(_mend_t / MEND_T * 5.0) + 1 if part else 99
-		var order := [2, 0, 1, 3, 4]
 		for q in nd.get_child_count():
-			(nd.get_child(q) as Node3D).visible = int(order[q]) < np
+			(nd.get_child(q) as Node3D).visible = q < np
 		(S["col"] as CollisionShape3D).disabled = br
 
 
 ## Молоток: рукоять вдоль +z от кулака, боёк — на конце, ударная сторона к −y, гвоздодёр — к +y
 func _hammer_tool() -> Node3D:
+	return _part_node(preload("res://assets/ropeway/coach/hammer.res"))
+
+
+func _part_node(model: Mesh) -> Node3D:
 	var n := Node3D.new()
-	var woodh := _cmat(Color(0.62, 0.42, 0.22), 0.6)
-	var steel := _cmat(Color(0.55, 0.57, 0.6), 0.3, 0.9)
-	var rub := _cmat(Color(0.08, 0.08, 0.08), 0.9)
-	_mesh(n, _cyl(0.0165, 0.019, 0.36, 10), Transform3D(Basis(Vector3.RIGHT, PI * 0.5), Vector3(0, 0, 0.1)), woodh, false)
-	_mesh(n, _cyl(0.021, 0.021, 0.12, 10), Transform3D(Basis(Vector3.RIGHT, PI * 0.5), Vector3(0, 0, -0.01)), rub, false)
-	_mesh(n, _bm(Vector3(0.032, 0.07, 0.04)), Transform3D(Basis.IDENTITY, Vector3(0, -0.01, 0.285)), steel, false)
-	_mesh(n, _cyl(0.021, 0.021, 0.045, 12), Transform3D(Basis.IDENTITY, Vector3(0, -0.062, 0.285)), steel, false)
-	for cx2 in [-1.0, 1.0]:
-		_mesh(n, _bm(Vector3(0.011, 0.075, 0.03)), Transform3D(Basis(Vector3.RIGHT, -0.45), Vector3(cx2 * 0.009, 0.055, 0.273)), steel, false)
+	_part(n, model)
 	return n
 
 
-## Сварочная горелка: рукоять с вентилями, трубка, сопло на +z; пламя/искры/свет — пока варю
 func _torch_tool() -> Node3D:
-	# шаг 117: сварочный пистолет: чёрная рукоять с курком, корпус, изогнутая стальная шейка, медное сопло, толстый кабель назад
-	var n := Node3D.new()
-	var blk := _cmat(Color(0.08, 0.08, 0.09), 0.6)
-	var orn := _cmat(Color(0.95, 0.45, 0.08), 0.5)
-	var steel := _cmat(Color(0.62, 0.64, 0.68), 0.25, 0.9)
-	var copper := _cmat(Color(0.78, 0.42, 0.22), 0.3, 0.85)
-	# рукоять (в кулаке, вдоль z) с рифлением
-	_mesh(n, _cyl(0.021, 0.019, 0.13, 12), Transform3D(Basis(Vector3.RIGHT, PI * 0.5), Vector3(0, 0, 0.0)), blk, false)
-	for rk in 4:
-		_mesh(n, _cyl(0.0225, 0.0225, 0.008, 12), Transform3D(Basis(Vector3.RIGHT, PI * 0.5), Vector3(0, 0, -0.045 + rk * 0.025)), _m_dark, false)
-	# корпус пистолета спереди с оранжевой вставкой и курок
-	_mesh(n, _bm(Vector3(0.05, 0.06, 0.07)), Transform3D(Basis.IDENTITY, Vector3(0, 0.008, 0.095)), blk, false)
-	_mesh(n, _bm(Vector3(0.052, 0.022, 0.05)), Transform3D(Basis.IDENTITY, Vector3(0, 0.03, 0.095)), orn, false)
-	_mesh(n, _bm(Vector3(0.014, 0.03, 0.016)), Transform3D(Basis(Vector3.RIGHT, 0.3), Vector3(0, -0.03, 0.065)), orn, false)
-	_mesh(n, _bm(Vector3(0.008, 0.008, 0.06)), Transform3D(Basis.IDENTITY, Vector3(0, -0.045, 0.08)), blk, false)
-	# шейка: прямо, потом вниз (две трубки) и сопло
-	_mesh(n, _cyl(0.011, 0.011, 0.09, 10), Transform3D(Basis(Vector3.RIGHT, PI * 0.5), Vector3(0, 0.0, 0.175)), steel, false)
-	_mesh(n, _cyl(0.011, 0.011, 0.08, 10), Transform3D(Basis(Vector3.RIGHT, PI * 0.5 + 0.55), Vector3(0, -0.018, 0.25)), steel, false)
-	_mesh(n, _cyl(0.013, 0.017, 0.045, 12), Transform3D(Basis(Vector3.RIGHT, PI * 0.5 + 0.55), Vector3(0, -0.04, 0.29)), copper, false)
-	# кабель: из рукояти назад и вниз (к ранцу)
-	_mesh(n, _cyl(0.013, 0.013, 0.05, 8), Transform3D(Basis(Vector3.RIGHT, PI * 0.5), Vector3(0, 0, -0.09)), _m_dark, false)
-	_mesh(n, _cyl(0.011, 0.011, 0.3, 8), Transform3D(Basis(Vector3.RIGHT, PI * 0.5 - 0.9), Vector3(0, -0.11, -0.2)), _m_dark, false)
+	var n := _part_node(preload("res://assets/ropeway/coach/torch.res"))
 	var fl := Node3D.new()
 	fl.name = "Flame"
 	n.add_child(fl)
@@ -3602,7 +3595,7 @@ func _torch_tool() -> Node3D:
 	var lt := OmniLight3D.new()
 	lt.name = "Light"
 	lt.light_color = Color(0.7, 0.82, 1.0)
-	lt.omni_range = 4.5
+	lt.omni_range = 1.55
 	lt.light_energy = 3.0
 	lt.position = Vector3(0, 0, 0.09)
 	fl.add_child(lt)
@@ -3613,14 +3606,124 @@ func _torch_tool() -> Node3D:
 	return n
 
 
+func _release_torch(d: Node3D) -> void:
+	var pid := int(d.peer_id)
+	_tool[pid] = 0
+	d.set_meta("rw_tool", 0)
+	_roof_pin.erase(pid)
+	_weld_bi = -1
+	_fix_t = 0.0
+	if int(d.snow.mpose) == 29:
+		d.snow.set_mpose(0)
+	_ask("_req_tool", [pid, 0])
+
+
+func _limit_lead(d: Node3D) -> void:
+	var cx := _cabin.global_transform
+	var lp := cx.affine_inverse() * d.global_position
+	var offset := Vector3(lp.x - WELD_BOX.x, 0, lp.z - WELD_BOX.z)
+	# При падении и телепорте отпускаем инструмент, чтобы не тащить игрока за кабиной.
+	if ropes == 0 or d.is_dead or lp.y < CHT - 0.22 or offset.length() > LEAD_REACH + 1.0:
+		_release_torch(d)
+	elif offset.length() > LEAD_REACH:
+		var axis := offset.normalized()
+		d.global_position = cx * (lp - axis * (offset.length() - LEAD_REACH))
+		var normal := (cx.basis * axis).normalized()
+		var speed: Vector3 = d.velocity
+		d.velocity = speed - normal * maxf(0.0, speed.dot(normal))
+
+
+func _new_lead() -> MultiMeshInstance3D:
+	var line := MultiMeshInstance3D.new()
+	var batch := MultiMesh.new()
+	batch.transform_format = MultiMesh.TRANSFORM_3D
+	batch.mesh = _cyl(0.014, 0.014, 1.0, 7)
+	batch.instance_count = LEAD_STEPS
+	line.multimesh = batch
+	line.material_override = _cmat(Color(0.085, 0.09, 0.105), 0.68)
+	line.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	line.visibility_range_end = 38.0
+	_cabin.add_child(line)
+	return line
+
+
+# Общая система координат крыши и катушки, даже при крене вагона.
+func _draw_lead(pid: int, tip: Vector3) -> void:
+	if not _leads.has(pid):
+		_leads[pid] = _new_lead()
+	var batch: MultiMesh = _leads[pid].multimesh
+	var dist := tip.distance_to(LEAD_PORT)
+	var sag := minf(0.53, dist * 0.32) * (1.0 - smoothstep(2.85, LEAD_REACH, dist))
+	var a := LEAD_PORT
+	for j in LEAD_STEPS:
+		var u := float(j + 1) / LEAD_STEPS
+		var b := LEAD_PORT.lerp(tip, u)
+		var arc := 4.0 * u * (1.0 - u)
+		b.y = maxf(CHT + 0.034, b.y - sag * arc)
+		# Обходим корпус лебёдки поверх крышки.
+		var edge := maxf(absf(b.x) - 0.55, absf(b.z) - 0.75)
+		b.y = maxf(b.y, CHT + 0.034 + 0.41 * (1.0 - smoothstep(0.0, 0.26, edge)))
+		var span := b - a
+		var basis := Basis(Quaternion(Vector3.UP, span.normalized())) if span.length_squared() > 0.0000001 else Basis.IDENTITY
+		basis.y *= span.length() + 0.008
+		batch.set_instance_transform(j, Transform3D(basis, (a + b) * 0.5))
+		a = b
+
+
+func _reel_tools(delta: float) -> void:
+	if _leads.is_empty():
+		return
+	var inv := _cabin.global_transform.affine_inverse()
+	var dock := inv * _rack_torch.global_transform
+	for pid in _leads.keys():
+		var tv: Node3D = _tool_vis.get(pid)
+		if is_instance_valid(tv) and tv.is_inside_tree() and int(tv.get_meta("t")) == 2:
+			_draw_lead(pid, inv * (tv.global_transform * Vector3(0, 0, -0.118)))
+		elif _reels.has(pid):
+			var reel: Dictionary = _reels[pid]
+			var from: Transform3D = reel.start
+			var tool: Node3D = reel.tool
+			reel.u = minf(1.0, reel.u + delta / reel.duration)
+			var u := smoothstep(0.0, 1.0, reel.u)
+			tool.transform = from.interpolate_with(dock, u)
+			tool.position.y += 0.38 * sin(u * PI)
+			_draw_lead(pid, tool.transform * Vector3(0, 0, -0.118))
+			if u >= 1.0:
+				tool.queue_free()
+				_reels.erase(pid)
+				SFX.play(self, _rack_torch.global_position, "latch", -8.0, 1.2)
+		if not _reels.has(pid) and (not is_instance_valid(tv) or int(tv.get_meta("t")) != 2):
+			_leads[pid].queue_free()
+			_leads.erase(pid)
+
+
 ## Инструменты в руках у всех: крепятся к правой кисти; у сварки — пламя, искры и свет, пока варит
-func _update_tools() -> void:
+func _update_tools(delta: float) -> void:
 	var now: float = mtn.now()
+	var held := int(_tool.get(int(Network.local_player.peer_id), 0)) if is_instance_valid(Network.local_player) else 0
+	_rack_hammer.visible = held != 1
+	_arc_meter.scale.x = 0.28 + 0.72 * clampf(_fix_t / FIX_T, 0.0, 1.0) if held == 2 else 1.0
+	var open := false
 	for d in get_tree().get_nodes_in_group("player"):
 		var pid := int(d.peer_id)
+		if d.get("snow") and int(d.snow.mpose) == 53:
+			open = true
 		var t := int(_tool.get(pid, 0))
 		var tv: Node3D = _tool_vis.get(pid)
 		var ok: bool = t != 0 and not bool(d.get("is_dead")) and d.get("suit") != null and d.suit.has_method("hand_node")
+		if d.get("suit") and d.suit.has_method("hand_node"):
+			d.suit.service_tool = t if ok else 0
+		if is_instance_valid(tv) and int(tv.get_meta("t")) == 2 and (not ok or t != 2):
+			var start := _cabin.global_transform.affine_inverse() * tv.global_transform
+			var length := start.origin.distance_to(WELD_BOX)
+			if length < 6.5 and _cabin.visible:
+				tv.get_node("Flame").visible = false
+				tv.get_node("Flame/Sparks").emitting = false
+				tv.reparent(_cabin)
+				_reels[pid] = {"tool": tv, "start": start, "u": 0.0, "duration": 0.31 + length * 0.15}
+				SFX.play(self, _rack_torch.global_position, "ratchet", -8.0, 1.4)
+				_tool_vis.erase(pid)
+				tv = null
 		if not ok:
 			if tv and is_instance_valid(tv):
 				tv.queue_free()
@@ -3629,19 +3732,30 @@ func _update_tools() -> void:
 		if tv == null or not is_instance_valid(tv) or int(tv.get_meta("t", 0)) != t:
 			if tv and is_instance_valid(tv):
 				tv.queue_free()
+			if t == 2:
+				if _reels.has(pid):
+					_reels[pid].tool.queue_free()
+					_reels.erase(pid)
+				if not _leads.has(pid):
+					_leads[pid] = _new_lead()
 			tv = _hammer_tool() if t == 1 else _torch_tool()
 			tv.set_meta("t", t)
 			(d.suit.hand_node(1) as Node3D).add_child(tv)
 			tv.transform = d.suit.grip_local(1)
 			_tool_vis[pid] = tv
+		tv.visible = int(d.snow.mpose) not in [27, 53]
 		if t == 2:
 			var fl: Node3D = tv.get_node("Flame")
 			var on := int(d.snow.mpose) == 29
 			fl.visible = on
 			if on:
-				(fl.get_node("Light") as OmniLight3D).light_energy = 2.4 + 2.6 * absf(sin(now * 37.0)) * randf()
+				(fl.get_node("Light") as OmniLight3D).light_energy = 0.72 + 0.54 * absf(sin(now * 37.0))
 				fl.scale = Vector3.ONE * (0.9 + 0.2 * randf())
 			(fl.get_node("Sparks") as GPUParticles3D).emitting = on
+	_reel_tools(delta)
+	_rack_torch.visible = _leads.is_empty()
+	_opening = move_toward(_opening, 1.0 if open else 0.0, delta * 4.7)
+	_lid.position.x = -0.91 * smoothstep(0.0, 1.0, _opening)
 
 
 ## Шаг 115: огни развилок — гирлянды вдоль троса (по обе стороны) за 60 м до развилки и по 40 м на каждую ветку.
@@ -3817,6 +3931,8 @@ func _rider_fx(delta: float, me: Node3D) -> void:
 
 
 func _update_cab_display() -> void:
+	for i in _cabin_signals.size():
+		_lamp(_cabin_signals[i], float(_sig_on.get(i, -1.0)) > mtn.now())
 	var gtxt: String = GEAR_NAMES[gear]
 	var op := "пульт: никого" if op_pid < 0 else ("пульт: %s" % ("Плато" if op_panel == 0 else "Плечо"))
 	if auto_to >= 0:
@@ -3832,6 +3948,8 @@ func _update_panel(P: Dictionary, delta: float) -> void:
 	var now: float = mtn.now()
 	var mine := op_panel == int(P["st"]) and op_pid >= 0
 	var me_op := mine and _my_panel == int(P["st"])
+	if me_op or P.get("lit", false):
+		_update_keys(P, delta, me_op)
 	var lv: Node3D = P["lever"]
 	if me_op and _drag == "lever":
 		lv.position.y = _lever_v
@@ -3979,6 +4097,8 @@ func try_socket(d: Node3D) -> bool:
 
 func local(d: Node3D, _hp: String, holding: bool, _delta: float) -> void:
 	var pid := int(d.peer_id)
+	if int(_tool.get(pid, 0)) == 2:
+		_limit_lead(d)
 	d.set_meta("rw_tool", int(_tool.get(pid, 0)))
 	var p := d.global_position
 	# временная точка возрождения — у станции
@@ -4020,10 +4140,7 @@ func local(d: Node3D, _hp: String, holding: bool, _delta: float) -> void:
 			return
 		# люк: подпрыгнул под ним — вылез на крышу
 		if not holding and _hatch_cd <= 0.0 and d.velocity.y > 1.5 and lp.y > 0.2 and absf(lp.x - HATCH.x) < 0.5 and absf(lp.z - HATCH.z) < 0.45 and not bool(d.get("is_bot")) and ropes != 0:
-			_hatch_cd = 0.8
-			d.global_position = cx * Vector3(HATCH.x, CHT + 0.15, HATCH.z)
-			d.velocity = Vector3.ZERO
-			SFX.play(self, d.global_position, "latch", -2.0, 0.9)
+			_begin_hatch(d, lp, false)
 			return
 		# шаг 116: молоток на щитке у передней стойки — E: взять / повесить
 		if not holding:
@@ -4105,6 +4222,57 @@ func local(d: Node3D, _hp: String, holding: bool, _delta: float) -> void:
 
 ## Шаг 113: на крыше. E над люком — обратно в салон; держать E — вцепиться (не сдует);
 ## у оборванного крепления держать E — чинить трос (4 с)
+func _begin_hatch(d: Node3D, lp: Vector3, down: bool) -> void:
+	var pid := int(d.peer_id)
+	_roof_pin.erase(pid)
+	_grip.erase(pid)
+	_hatch_cd = 0.45
+	_weld_bi = -1
+	_fix_t = 0.0
+	d.snow.start_scripted(53, self, {"lp": lp, "down": down})
+	d.snow.set_mpose(53, 1.0 if down else 0.0, Vector3.ZERO, Vector3.UP)
+	SFX.play(self, _cabin.global_transform * HATCH, "latch", -5.0, 0.92)
+
+
+# Движение относительно вагона, включая раскачку, поворот и перекос троса.
+func drive(d: Node3D, kind: int, t: float, data: Dictionary, delta: float) -> void:
+	if kind != 53 or ropes == 0 or not _cabin.visible:
+		d.snow.end_scripted()
+		d.snow.set_mpose(0)
+		return
+	var down: bool = data.down
+	var duration := 1.48 if down else 1.68
+	var u := clampf(t / duration, 0.0, 1.0)
+	var k := 1.0 - u if down else u
+	var cx := _cabin.global_transform
+	var lp := Vector3(0, 0.07, HATCH.z)
+	lp.y += 0.58 * smoothstep(0.02, 0.23, k) + 1.02 * smoothstep(0.19, 0.51, k) + 1.23 * smoothstep(0.45, 0.85, k)
+	lp.x = -0.07 * sin(k * PI) + 0.59 * smoothstep(0.67, 1.0, k)
+	lp.y += 0.095 * sin(PI * smoothstep(0.72, 0.99, k))
+	if down:
+		lp.x += 0.43 * (1.0 - smoothstep(0.0, 0.32, k))
+		lp.z += 0.67 * (1.0 - smoothstep(0.0, 0.34, k))
+	lp = (data.lp as Vector3).lerp(lp, smoothstep(0.0, 0.17, u))
+	d.global_position = cx * lp
+	d.velocity = Vector3.ZERO
+	var facing := cx.basis.x
+	var aim := atan2(-facing.x, -facing.z)
+	d.visual.rotation.y = lerp_angle(d.visual.rotation.y, aim, 1.0 - exp(-delta * 13.0))
+	if d == Network.local_player:
+		var pivot: Node3D = d.camera_pivot
+		pivot.rotation.y = lerp_angle(pivot.rotation.y, aim, 1.0 - exp(-delta * 10.0))
+		var pitch := 0.79 - 1.35 * smoothstep(0.18, 0.67, k) + 0.41 * smoothstep(0.76, 1.0, k)
+		pivot.rotation.x = lerpf(pivot.rotation.x, pitch, 1.0 - exp(-delta * 10.0))
+	var vb: Transform3D = d.visual.global_transform
+	var edge := cx * Vector3(0, 3.015, HATCH.z)
+	d.snow.set_mpose(53, k, vb.affine_inverse() * edge, vb.basis.inverse() * cx.basis.z)
+	if u >= 1.0:
+		d.snow.end_scripted()
+		d.snow.set_mpose(0)
+		_hatch_cd = 0.42
+		SFX.play(self, edge, "thunk", -8.0, 0.93)
+
+
 func _roof_local(d: Node3D, lp: Vector3, holding: bool, pressed: bool, delta: float) -> void:
 	var cx := _cabin.global_transform
 	var pid := int(d.peer_id)
@@ -4112,19 +4280,18 @@ func _roof_local(d: Node3D, lp: Vector3, holding: bool, pressed: bool, delta: fl
 	var hz := Vector2(lp.x - HATCH.x, lp.z - HATCH.z).length()
 	# шаг 116: ящик со сваркой на крыше — E: взять / положить
 	if pressed and Vector2(lp.x - WELD_BOX.x, lp.z - WELD_BOX.z).length() < 0.7 and not bool(d.get("is_bot")):
-		var nt2 := 0 if int(_tool.get(pid, 0)) == 2 else 2
-		_tool[pid] = nt2
-		_ask("_req_tool", [pid, nt2])
-		SFX.play(self, cx * WELD_BOX, "clank" if nt2 != 0 else "latch", -6.0, 1.3)
+		if int(_tool.get(pid, 0)) == 2:
+			_release_torch(d)
+		elif not _reels.has(pid):
+			_tool[pid] = 2
+			d.set_meta("rw_tool", 2)
+			_ask("_req_tool", [pid, 2])
+			SFX.play(self, cx * WELD_BOX, "clank", -6.0, 1.3)
 		return
-	if pressed and hz < 0.55 and bi < 0 and _hatch_cd <= 0.0:
-		_hatch_cd = 0.8
-		d.global_position = cx * Vector3(HATCH.x, 0.15, HATCH.z + 0.55)
-		d.velocity = Vector3.ZERO
-		_fix_t = 0.0
-		if int(d.snow.mpose) == 26:
-			d.snow.set_mpose(0)
-		SFX.play(self, d.global_position, "latch", -2.0, 0.9)
+	if pressed and hz < 0.55 and _hatch_cd <= 0.0:
+		if int(_tool.get(pid, 0)) == 2:
+			_release_torch(d)
+		_begin_hatch(d, lp, true)
 		return
 	var lmb: bool = not bool(d.get("is_bot")) and d._held("use_item")
 	var t2 := int(_tool.get(pid, 0))
@@ -4141,7 +4308,7 @@ func _roof_local(d: Node3D, lp: Vector3, holding: bool, pressed: bool, delta: fl
 		if lmb and bi >= 0 and t2 == 2:
 			# шаг 115: на колене варю крепление троса горелкой (шаг 116 — ЛКМ)
 			var aw := cx * (ANCH[bi] as Vector3)
-			# подсел вплотную к креплению (в 0.42 м), с той стороны, откуда подошёл
+			# подсел вплотную к креплению (в 0.55 м), с той стороны, откуда подошёл
 			var al: Vector3 = ANCH[bi]
 			var dl := Vector2(lp.x - al.x, lp.z - al.z)
 			if dl.length() < 0.05:
@@ -4156,8 +4323,12 @@ func _roof_local(d: Node3D, lp: Vector3, holding: bool, pressed: bool, delta: fl
 			to.y = 0.0
 			d.visual.rotation.y = atan2(-to.x, -to.z)
 			var vb := (d.visual as Node3D).global_transform
-			var seam := aw + cx.basis.y * 0.02
-			var bk := (-to.normalized() * 0.45 + cx.basis.y.normalized() * 0.5 + (d.visual as Node3D).global_basis.x.normalized() * 0.65).normalized()
+			var pass_t := clampf(_fix_t / FIX_T, 0.0, 1.0)
+			var lateral: Vector3 = d.visual.global_basis.x
+			var seam := aw + cx.basis.y * (0.058 + 0.008 * sin(_weld_ph * 14.0)) + lateral * lerpf(-0.066, 0.066, pass_t)
+			if _fix_t < 0.54:
+				_look_at_work(d, aw + cx.basis.y * 0.11, delta)
+			var bk := (-to.normalized() * 0.32 + cx.basis.y.normalized() * 0.16 + lateral * 0.9).normalized()
 			d.snow.set_mpose(29, _weld_ph, vb.affine_inverse() * seam, (vb.basis.inverse() * bk).normalized())
 			_weld_ph += delta
 			_fix_t += delta
@@ -4173,6 +4344,7 @@ func _roof_local(d: Node3D, lp: Vector3, holding: bool, pressed: bool, delta: fl
 				_ask("_req_fix", [pid, 1 << bi])
 			return
 		if lmb and t2 == 2:
+			_weld_bi = -1
 			_free_tool(d, 2, delta)
 			return
 	else:
@@ -4202,8 +4374,13 @@ func _free_tool(d: Node3D, t: int, delta: float) -> void:
 			SFX.play(self, hit, "swish" if randf() < 0.5 else "thunk", -10.0, randf_range(0.9, 1.2), 20.0)
 			d.add_shake(0.04)
 	else:
-		var seam := d.global_position + fwd * 0.55 + Vector3.UP * 0.06
-		var bk := (-fwd * 0.45 + Vector3.UP * 0.5 + vb.basis.x.normalized() * 0.65).normalized()
+		var seam := d.global_position + fwd * 0.76 + Vector3.UP * 0.06
+		var bk := (-fwd * 0.54 + Vector3.UP * 0.62 + vb.basis.x.normalized() * 0.73).normalized()
+		if int(d.snow.mpose) != 29:
+			_weld_ph = 0.0
+		if _weld_ph < 0.52 and cam != null and d == Network.local_player:
+			var pivot: Node3D = d.camera_pivot
+			pivot.rotation.x = lerpf(pivot.rotation.x, -1.08, 1.0 - exp(-delta * 7.0))
 		d.snow.set_mpose(29, _weld_ph, vb.affine_inverse() * seam, (vb.basis.inverse() * bk).normalized())
 		_weld_ph += delta
 		_fix_snd -= delta
@@ -4246,7 +4423,7 @@ func _mend_local(d: Node3D, k: int, delta: float) -> void:
 	var tgt := _slot_target(k)
 	var nin: Vector3 = (cx.basis * Vector3(-sx, 0.0, 0.0)).normalized()
 	var lp := cx.affine_inverse() * d.global_position
-	var stand := cx * Vector3(sx * (hw - 0.85), lp.y, zc)
+	var stand := cx * Vector3(sx * (hw - 0.78), lp.y, zc + (sx * 0.24 if k < 2 else 0.0))
 	var np := d.global_position.lerp(stand, clampf(delta * 6.0, 0.0, 1.0))
 	d.global_position = Vector3(np.x, d.global_position.y, np.z)
 	d.velocity.x = 0.0
@@ -4258,19 +4435,26 @@ func _mend_local(d: Node3D, k: int, delta: float) -> void:
 	if k < 2:
 		var q := clampi(int(_mend_t / MEND_T * 5.0), 0, 4)
 		var wl := WIN_Z.y - WIN_Z.x
-		var hy: float = [1.3, 1.65, 0.95, 2.0, 1.45][q]
-		var hz := zc + (sx * (wl * 0.5 - 0.07) if q < 4 else 0.0)
-		hit = cx * Vector3(sx * (hw - 0.135), hy, hz)
-		left_off = (wl - 0.14) if q < 4 else (wl * 0.5 - 0.07)
+		# Координаты гвоздя берём с самой доски, включая случайный наклон и крен кабины.
+		var boards: Node3D = _slots[k]["bd"]
+		var plank := boards.get_child(q) as Node3D
+		var nail_z := sx * (wl * 0.5 + 0.02) if q < 4 else 0.0
+		hit = plank.global_transform * Vector3(-sx * 0.026, 0, nail_z)
+		if q > 0:
+			var prev := boards.get_child(q - 1) as Node3D
+			var from := prev.global_transform * Vector3(-sx * 0.026, 0, sx * (wl * 0.5 + 0.02))
+			hit = from.lerp(hit, smoothstep(0.0, 0.31, _mend_t * 5.0 / MEND_T - q))
+		left_off = (cx.affine_inverse() * hit).z * sx - zc * sx + wl * 0.5 - 0.07
 	# левая держится за раму слева (сколько до неё от гвоздя — в длине mdir сверх 1)
 	# взгляд — на гвоздь, чуть ближе к себе (чтобы в кадре был и боёк в замахе)
-	var mid := cx * Vector3(sx * (hw - 0.135), (cx.affine_inverse() * hit).y, zc)
+	var mid := cx * Vector3(sx * (hw - 0.135), (cx.affine_inverse() * hit).y, zc + (sx * 0.31 if k < 2 else 0.0))
+	_look_at_work(d, mid, delta)
 	var vb := (d.visual as Node3D).global_transform
 	if _mend_k != k:
 		_mend_k = k
-		_mend_ph = 0.0
+		_mend_ph = _mend_t * 5.0 / MEND_T
 	var pph := _mend_ph
-	_mend_ph += delta * 1.25
+	_mend_ph += delta * 5.0 / MEND_T
 	d.snow.set_mpose(28, _mend_ph, vb.affine_inverse() * hit, (vb.basis.inverse() * nin).normalized() * (1.0 + left_off))
 	if fposmod(pph, 1.0) < 0.62 and fposmod(_mend_ph, 1.0) >= 0.62:
 		# удар!
@@ -4282,7 +4466,7 @@ func _mend_local(d: Node3D, k: int, delta: float) -> void:
 		chips.global_position = hit
 		chips.emitting = true
 		get_tree().create_timer(1.0).timeout.connect(chips.queue_free)
-		d.add_shake(0.07)
+		d.add_shake(0.024)
 	_mend_t += delta
 	if _mend_t >= MEND_T:
 		_mend_t = 0.0
@@ -4364,16 +4548,24 @@ func hint(me: Node3D) -> String:
 	var pid := int(me.peer_id)
 	if op_pid == pid:
 		return ""
+	if int(_tool.get(pid, 0)) == 2:
+		var pos := _cabin.global_transform.affine_inverse() * p
+		var left := LEAD_REACH - Vector2(pos.x - WELD_BOX.x, pos.z - WELD_BOX.z).length()
+		var action := "ЛКМ — сварка"
+		if _roof_anchor(pos) >= 0:
+			action = "ЛКМ — варить крепление  %d%%" % int(_fix_t / FIX_T * 100.0)
+		if Vector2(pos.x, pos.z - HATCH.z).length() < 0.55:
+			action = "E — спуститься"
+		var slack := "Кабель натянут" if left < 0.05 else "Запас %.1f м" % left
+		return "%s   ·   %s   ·   X — вернуть горелку" % [action, slack]
 	if _in_gondola(p):
 		var lp := _cabin.global_transform.affine_inverse() * p
 		var tl9 := int(_tool.get(pid, 0))
 		if lp.y > CHT - 0.2:
-			if _roof_anchor(lp) >= 0:
-				if tl9 != 2:
-					return "Оборванный трос! Нужна сварка — она в жёлтом ящике в переднем конце крыши (E у ящика)"
-				return "Держи ЛКМ — варить крепление троса: %d%%" % int(_fix_t / FIX_T * 100.0)
+			if _roof_anchor(lp) >= 0 and Vector2(lp.x - HATCH.x, lp.z - HATCH.z).length() >= 0.55 and Vector2(lp.x - WELD_BOX.x, lp.z - WELD_BOX.z).length() >= 0.7:
+				return "Оборванный трос! Нужна сварка — она на оранжевом аппарате в переднем конце крыши (E у аппарата)"
 			if Vector2(lp.x - WELD_BOX.x, lp.z - WELD_BOX.z).length() < 0.7:
-				return "E — положить сварку" if tl9 == 2 else "E — взять сварку (варить оборванный трос)"
+				return "Кабель сматывается…" if _reels.has(pid) else "E — взять сварку (варить оборванный трос)"
 			if Vector2(lp.x - HATCH.x, lp.z - HATCH.z).length() < 0.55:
 				return "E — спуститься в салон через люк"
 			if ropes == 1 or ropes == 2:
@@ -4393,7 +4585,7 @@ func hint(me: Node3D) -> String:
 		if ropes == 1 or ropes == 2:
 			if uh:
 				return "Подпрыгни (пробел) — вылезти через люк на крышу и починить трос"
-			return "ОБОРВАН ТРОС — кабину перекосило! Почините: под люком у жёлтой стойки подпрыгни, на крыше сварка в жёлтом ящике в переднем конце — держи ЛКМ у крепления"
+			return "ОБОРВАН ТРОС — кабину перекосило! Почините: под люком у жёлтой стойки подпрыгни, на крыше сварка на оранжевом аппарате в переднем конце — держи ЛКМ у крепления"
 		if uh:
 			return "Подпрыгни под люком — вылезти на крышу (осторожно, на ходу сдувает)"
 		if v != 0.0 or docked < 0:
@@ -4427,6 +4619,10 @@ func _input(event: InputEvent) -> void:
 	if ke == null or not ke.pressed or ke.echo:
 		return
 	var k: int = ke.physical_keycode
+	if k == KEY_X and int(_tool.get(int(me.peer_id), 0)) == 2:
+		_release_torch(me)
+		get_viewport().set_input_as_handled()
+		return
 	if k >= KEY_1 and k <= KEY_9 and _cabin != null and _in_gondola(me.global_position):
 		_ask("_req_sig", [int(me.peer_id), k - KEY_1])
 		mtn.say("Сигнал оператору: %s" % SIGNALS[k - KEY_1])
@@ -4454,6 +4650,9 @@ func _panel_input(event: InputEvent) -> void:
 			KEY_SPACE:
 				_ctl(4, 0)
 			KEY_X:
+				var turn := _next_junction()
+				if turn >= 0:
+					_press(_panels[_my_panel]["fork_btns"][0 if sw[turn] else 1])
 				_ctl(10, 0)
 			KEY_V:
 				_next_cam()
@@ -4599,7 +4798,7 @@ func _ctl(what: int, val: int) -> void:
 
 ## Что под мышью на пульте
 func _pick(u: Vector2) -> String:
-	if absf(u.x - LEV_X) < 0.09 and u.y > _gear_v(0) - 0.07 and u.y < _gear_v(GEARS.size() - 1) + 0.07:
+	if u.x > LEV_X - 0.16 and u.x < LEV_X + 0.09 and u.y > _gear_v(0) - 0.07 and u.y < _gear_v(GEARS.size() - 1) + 0.07:
 		return "lever"
 	if absf(u.x - HS_X) < 0.1 and u.y > _h_v(H_MAX) - 0.05 and u.y < _h_v(H_MIN) + 0.05:
 		return "hw"
@@ -4678,8 +4877,10 @@ func _process(delta: float) -> void:
 	_mon_lost = move_toward(_mon_lost, 1.0 if progress() >= MON_LOSE else 0.0, delta * 0.5)
 	if _mon_lost < 0.98:
 		_update_mon(delta)
-		_mon_frame += 1
-		if _mon_frame % 2 == 0:
+		# Вторая камера: 20 Гц у причала, 30 Гц на ходу, не чаще каждого второго кадра.
+		_mon_wait -= delta
+		if _mon_wait <= 0.00001:
+			_mon_wait = maxf(delta * 2.0, 0.05 if docked >= 0 else 1.0 / 30.0)
 			_mon_vp.render_target_update_mode = SubViewport.UPDATE_ONCE
 
 
@@ -4689,7 +4890,7 @@ func _make_ui() -> CanvasLayer:
 	cl.visible = false
 	add_child(cl)
 	var lb := Label.new()
-	lb.text = "Мышью: ручка хода, рукоять лебёдки, штурвал поворота, механизмы приколов (колёсико тоже работает)\nW/S ход · R/F выше/ниже · A/D поворот · X стрелка · V камера · пробел СТОП · C вызвать · 1–4 приколы · E отойти"
+	lb.text = "Перетаскивай рычаги и крути штурвал мышью. Колесо меняет положение регулятора.\nW/S ход · R/F выше/ниже · A/D поворот · X стрелка · V камера · пробел СТОП · C вызвать · 1–4 спецрежимы · E отойти"
 	lb.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	lb.add_theme_font_size_override("font_size", 16)
 	lb.add_theme_color_override("font_color", Color(0.95, 0.95, 0.9))
@@ -4993,6 +5194,7 @@ func _hull_mesh(rings: Array, gap: bool, flip: bool, cap := 0) -> ArrayMesh:
 			for q in [cc, qa, qb, cc, qb, qa]:
 				st.set_normal(nn)
 				st.add_vertex(q)
+	st.index()
 	return st.commit()
 
 
@@ -5162,9 +5364,39 @@ func _drag_lever(y: float) -> void:
 		_ctl(0, best)
 
 
+func _lens(root: Node3D, radius: float, skin: StandardMaterial3D) -> void:
+	var lens := SphereMesh.new()
+	lens.radius = radius
+	lens.height = 0.039
+	lens.radial_segments = 24
+	lens.rings = 8
+	skin.roughness = 0.26
+	skin.metallic = 0.12
+	var depth := 0.047 if radius > 0.06 else 0.033
+	_mesh(root, _cyl(radius * 0.96, radius, depth, 24), Transform3D(Basis(Vector3.RIGHT, PI * 0.5), Vector3(0, 0, depth * 0.5)), skin)
+	_mesh(root, lens, Transform3D(Basis(Vector3.RIGHT, PI * 0.5), Vector3(0, 0, depth)), skin)
+	_merge_children(root, [])
+	root.set_meta("skin", skin)
+	root.set_meta("rest", skin.emission_energy_multiplier)
+	root.set_meta("age", 1.0)
+
+
 func _press(n: Node3D) -> void:
-	n.position.z = -0.02
-	get_tree().create_timer(0.25).timeout.connect(func(): n.position.z = 0.0)
+	n.set_meta("age", 0.0)
+
+
+func _update_keys(P: Dictionary, delta: float, live: bool) -> void:
+	var hover := _pick(_face_uv(get_viewport().get_mouse_position())) if live else ""
+	P["lit"] = live
+	for id in P["keys"]:
+		var key: Node3D = P["keys"][id]
+		var age := minf(1.0, float(key.get_meta("age")) + delta) if live else 1.0
+		key.set_meta("age", age)
+		var k := smoothstep(0.0, 0.05, age) * (1.0 - smoothstep(0.085, 0.21, age))
+		key.position.z = -0.014 * k + sin(PI * clampf((age - 0.21) / 0.07, 0.0, 1.0)) * 0.0015
+		var m: StandardMaterial3D = key.get_meta("skin")
+		var base := float(key.get_meta("rest"))
+		m.emission_energy_multiplier = base + k * 1.45 + (0.44 if hover == id else 0.0)
 
 
 ## Куда на лицевой панели пульта показывает мышь (метры от центра панели)
@@ -5200,8 +5432,9 @@ func _update_mon(delta: float) -> void:
 			look = c + _mon_dir * 5.0 + Vector3.DOWN * 0.3
 			_mon_cam.fov = 64.0
 		1:
-			want = c + Vector3.UP * 17.0 - _mon_dir * 1.5
-			look = c + _mon_dir * 3.0
+			# В стороне от троса и ниже поперечины станции.
+			want = c + Vector3.UP * 8.6 - _mon_dir * 1.2 + lat * 2.7
+			look = c + _mon_dir * 1.35
 			upv = _mon_dir
 			_mon_cam.fov = 58.0
 		2:
@@ -5562,13 +5795,12 @@ func _update_cabin_fx(delta: float, me: Node3D) -> void:
 
 
 
-func _button_n(face: Node3D, c: Vector2, mat: Material, r: float, asset := "") -> Node3D:
+func _button_n(face: Node3D, c: Vector2, mat: Material, r: float) -> Node3D:
 	_mesh(face, _cyl(r + 0.012, r + 0.012, 0.015, 18), Transform3D(Basis(Vector3.RIGHT, PI * 0.5), Vector3(c.x, c.y, 0.008)), _m_metal)
 	var n := Node3D.new()
 	face.add_child(n)
 	n.position = Vector3(c.x, c.y, 0.0)
-	if asset == "" or _asset(asset, n, Vector3(0, 0, 0.014), _face_up(), r * 2.3) == null:
-		_mesh(n, _cyl(r * 0.92, r, 0.035, 18), Transform3D(Basis(Vector3.RIGHT, PI * 0.5), Vector3(0, 0, 0.022)), mat)
+	_lens(n, r, mat)
 	return n
 
 
@@ -5675,14 +5907,13 @@ func _build_fork(face: Node3D, P: Dictionary, trim: Material) -> void:
 	var btns: Array = []
 	for k in 2:
 		var sg := -1.0 if k == 0 else 1.0
-		# шаг 116: круглая жёлтая кнопка (Interactables), над ней — горящая стрелка
+		# шаг 116: круглая жёлтая кнопка, над ней — горящая стрелка
 		var bc := Vector2(c.x + sg * 0.07, c.y - 0.02)
 		_mesh(face, _cyl(0.04, 0.04, 0.012, 20), Transform3D(Basis(Vector3.RIGHT, PI * 0.5), Vector3(bc.x, bc.y, 0.008)), _m_metal)
 		var bn := Node3D.new()
 		root.add_child(bn)
 		bn.position = Vector3(bc.x, bc.y, 0.0)
-		if _asset("ctl/YellowButton.glb", bn, Vector3(0, 0, 0.012), _face_up(), 0.07) == null:
-			_mesh(bn, _cyl(0.03, 0.033, 0.03, 18), Transform3D(Basis(Vector3.RIGHT, PI * 0.5), Vector3(0, 0, 0.022)), _cmat(Color(0.95, 0.8, 0.1), 0.4))
+		_lens(bn, 0.032, _glow(Color(1.0, 0.61, 0.085), 0.42))
 		var cm := _glow(Color(0.25, 0.27, 0.28), 0.1)
 		var ar := PrismMesh.new()
 		ar.size = Vector3(0.036, 0.03, 0.008)
@@ -5766,24 +5997,30 @@ func _build_fun_devices(face: Node3D, P: Dictionary, trim: Material) -> void:
 	nodes.append(br)
 	# ДИСКО: хромированный тумблер и три цветных огонька
 	var c3 := Vector2(FUN_X[3], FUN_Y)
+	_mesh(face, _bm(Vector3(0.157, 0.211, 0.014)), Transform3D(Basis.IDENTITY, Vector3(c3.x, c3.y, 0.007)), _m_dark)
 	_mesh(face, _cyl(0.045, 0.045, 0.014, 6), Transform3D(Basis(Vector3.RIGHT, PI * 0.5), Vector3(c3.x, c3.y, 0.008)), trim)
 	var tg := Node3D.new()
 	face.add_child(tg)
-	tg.position = Vector3(c3.x, c3.y, 0.02)
+	tg.position = Vector3(c3.x, c3.y, 0.047)
 	_mesh(tg, _cyl(0.008, 0.014, 0.075, 10), Transform3D(Basis.IDENTITY, Vector3(0, 0.0375, 0)), _m_metal)
 	var tk := SphereMesh.new()
-	tk.radius = 0.016
-	tk.height = 0.032
-	_mesh(tg, tk, Transform3D(Basis.IDENTITY, Vector3(0, 0.078, 0)), _m_metal)
-	tg.rotation.x = -0.9
+	tk.radius = 0.019
+	tk.height = 0.038
+	tk.radial_segments = 16
+	tk.rings = 7
+	_mesh(tg, tk, Transform3D(Basis.IDENTITY, Vector3(0, 0.078, 0)), _glow(Color(0.89, 0.33, 0.16), 0.24))
+	tg.rotation.x = 0.84
 	P["disco_sw"] = tg
 	nodes.append(tg)
 	var dl: Array = []
 	for k4 in 3:
 		var dm := _glow([Color(1, 0.2, 0.3), Color(0.2, 1, 0.4), Color(0.3, 0.5, 1)][k4], 0.2)
-		var lm2 := _mesh(face, _cyl(0.012, 0.012, 0.014, 8), Transform3D(Basis(Vector3.RIGHT, PI * 0.5), Vector3(c3.x - 0.04 + k4 * 0.04, c3.y - 0.07, 0.012)), dm)
+		# Каждый ряд светодиодов использует один материал и один меш.
+		for j in 3:
+			for side in [-1, 1]:
+				var pin := Vector3(c3.x + 0.065 * side, c3.y + (k4 * 3 + j - 4) * 0.02, 0.018)
+				_mesh(face, _bm(Vector3(0.019, 0.014, 0.008)), Transform3D(Basis.IDENTITY, pin), dm)
 		dl.append(dm)
-		nodes.append(lm2)
 	P["disco_l"] = dl
 	P["fun_nodes"] = nodes
 
@@ -5831,7 +6068,7 @@ func _update_fun_devices(P: Dictionary, delta: float, me_op: bool, now: float) -
 	# ДИСКО: тумблер вниз, пока идёт; огоньки мигают
 	var on := _disco_t > 0.0
 	var sw_n: Node3D = P["disco_sw"]
-	sw_n.rotation.x = move_toward(sw_n.rotation.x, 0.9 if on else -0.9, delta * 10.0)
+	sw_n.rotation.x = move_toward(sw_n.rotation.x, PI - 0.84 if on else 0.84, delta * 12.0)
 	var dl: Array = P["disco_l"]
 	for k2 in 3:
 		var m := dl[k2] as StandardMaterial3D

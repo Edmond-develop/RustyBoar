@@ -41,7 +41,7 @@ func build(terrain: Node, cliff_mat: Material) -> void:
 	_ter = terrain
 	var tm: Material = terrain.get("terrain_material") if terrain else null
 	_mats = [tm if tm else cliff_mat, cliff_mat]
-	_make_meshes()
+	_make_meshes(true)
 	_build_keepout()
 	if _ter:
 		_terrain_walls()
@@ -58,7 +58,7 @@ func build(terrain: Node, cliff_mat: Material) -> void:
 #  Формы глыб: искажённые шумом икосферы (сглаженные), с плоской «полкой» сверху
 # ---------------------------------------------------------------------------
 
-func _make_meshes() -> void:
+func _make_meshes(decor_only := false) -> void:
 	var noise := FastNoiseLite.new()
 	noise.frequency = 0.9
 	noise.fractal_octaves = 2
@@ -71,6 +71,16 @@ func _make_meshes() -> void:
 		for i in verts.size():
 			var p: Vector3 = verts[i]
 			var r := 1.0 + 0.3 * noise.get_noise_3dv(p * 1.3 + Vector3(vi * 3.1, 0, 0)) + 0.1 * noise.get_noise_3dv(p * 3.7)
+			# Только наплывы каньона. Пик и пустошь используют исходный меш для физики.
+			if decor_only:
+				# Две системы наклонных сколов. Обе детализации используют одни плоскости.
+				var tilt := 0.32 if vi == 0 else -0.46
+				var bedding := p.y + tilt * p.x
+				var split := absf(p.x - tilt * p.y + 0.14 * p.z)
+				var facet := maxf(split, maxf(absf(bedding), absf(p.z + 0.23 * p.x)))
+				var limit := (0.82 if vi == 0 else 0.76) / maxf(facet, 0.01)
+				var joint := 1.0 - smoothstep(0.0, 0.15, absf(bedding + 0.16))
+				r = minf(r, limit) * (1.0 - joint * 0.105)
 			p *= r
 			# верх приплюснут — на наплыве лежит снег; задняя сторона (в стену) сплющена
 			if p.y > 0.45:

@@ -28,9 +28,9 @@ const ICE_SHADER := preload("res://shaders/pressure_ice.gdshader")
 const CHECKPOINT := preload("res://scenes/world/checkpoint.gd")
 
 @export var half_width := 225.0
-@export var z_south := 762.0      ## Южный край лабиринта (вход)
-@export var z_north := 562.0      ## Северный край лабиринта (выход на площадку)
-@export var wall_z := 525.0       ## Ледяной вал с воротами
+@export var z_south := 762.0 + IceRiver.SOUTH_SHIFT      ## Южный край лабиринта (вход)
+@export var z_north := 562.0 + IceRiver.SOUTH_SHIFT      ## Северный край лабиринта (выход на площадку)
+@export var wall_z := 525.0 + IceRiver.SOUTH_SHIFT       ## Ледяной вал с воротами
 @export var cell := 10.0
 @export var seed_value := 7311
 @export var slick_chance := 0.1   ## Доля клеток со скользким льдом

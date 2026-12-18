@@ -34,7 +34,12 @@ const LINES := {
 	"repair": ["Держись, прикручу!", "Сейчас как новенький будешь!", "Где тут резьба…", "Крути-верти!"],
 	"buried": ["Меня завалило! Откопайте!", "Темно и холодно…", "Я тут, под снегом!"],
 	"dig": ["Копаю! Держись!", "Сейчас откопаю!", "Где-то тут был…"],
-	"iced": ["Разбей лёд! Жми R рядом!", "Я в глыбе… выручай!", "Брр… постучи по мне!", "Катни меня к жаровне!"],
+	"iced": ["Разбей лёд! Жми R рядом!", "Я в глыбе… выручай!", "Брр… постучи по мне!", "Катни меня к костру!"],
+	"tied_2": ["Эй, развяжи!", "Так просто не удержишь!", "Сейчас вырвусь!"],
+	"tied_1": ["Одной рукой долго возиться…", "Одной рукой узел никак не поддаётся…", "Погодь, медленно идёт…"],
+	"tied_0": ["Без рук не развязаться!! Отпусти!", "Эй, куда ты меня тащишь?!", "Рук нет — совсем не вырваться!"],
+	"freed": ["Фух, отвязался!", "Всё, я свободен!", "Больше не поймаешь!"],
+	"released": ["Наконец-то отвязал.", "Уф, ноги затекли."],
 }
 
 var bot: CharacterBody3D          ## дрон бота (player.gd)
@@ -94,6 +99,15 @@ func on_lifted(_holder: Node) -> void:
 
 
 func on_roped(_owner: Node, _mode: int) -> void:
+	if _owner == null:
+		if _mode == -2:
+			say("freed")
+		elif _mode == -1 and bot.arms_count() <= 1:
+			say("released")
+		return
+	if _mode == bot.rope.M.TETHER:
+		say("tied_%d" % mini(bot.arms_count(), 2))
+		return
 	say("roped")
 
 
@@ -151,6 +165,10 @@ func _physics_process(delta: float) -> void:
 		if command == "freeze" and not bot.is_frozen:
 			command = "follow"
 			say("thanks")
+		return
+	if bot.has_method("is_tied") and bot.is_tied():
+		if _bubble_t <= 0.0:
+			say("tied_%d" % mini(bot.arms_count(), 2))
 		return
 	_phase_t += delta
 	var far: float = _flat(o.global_position, bot.global_position)

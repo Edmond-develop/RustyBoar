@@ -12,16 +12,17 @@ extends Node3D
 
 const BUILDER := preload("res://scenes/world/hummock_builder.gd")
 const ICE_SHADER := preload("res://shaders/pressure_ice.gdshader")
+const S := IceRiver.SOUTH_SHIFT
 
 ## Трасса жёлоба: (x, z, высота над льдом) — с вершины башни к катку
 const PATH := [
-	Vector3(166.0, 880.0, 14.0), Vector3(154.0, 881.0, 13.4), Vector3(141.0, 878.0, 12.6),
-	Vector3(132.0, 869.0, 11.6), Vector3(131.0, 856.0, 10.6), Vector3(124.0, 845.0, 9.6),
-	Vector3(111.0, 840.0, 8.6), Vector3(99.0, 834.0, 7.5), Vector3(93.0, 822.0, 6.3),
-	Vector3(85.0, 810.0, 5.0), Vector3(72.0, 803.0, 3.6), Vector3(58.0, 800.0, 2.2),
-	Vector3(44.0, 799.0, 1.0), Vector3(30.0, 799.0, 0.25), Vector3(20.0, 799.0, 0.05),
+	Vector3(166.0, 880.0 + S, 14.0), Vector3(154.0, 881.0 + S, 13.4), Vector3(141.0, 878.0 + S, 12.6),
+	Vector3(132.0, 869.0 + S, 11.6), Vector3(131.0, 856.0 + S, 10.6), Vector3(124.0, 845.0 + S, 9.6),
+	Vector3(111.0, 840.0 + S, 8.6), Vector3(99.0, 834.0 + S, 7.5), Vector3(93.0, 822.0 + S, 6.3),
+	Vector3(85.0, 810.0 + S, 5.0), Vector3(72.0, 803.0 + S, 3.6), Vector3(58.0, 800.0 + S, 2.2),
+	Vector3(44.0, 799.0 + S, 1.0), Vector3(30.0, 799.0 + S, 0.25), Vector3(20.0, 799.0 + S, 0.05),
 ]
-const TOWER := Vector3(170.0, 0.0, 880.0)
+const TOWER := Vector3(170.0, 0.0, 880.0 + S)
 const TOWER_H := 14.0
 const SPEED_START := 13.0
 const SPEED_END := 25.0
@@ -410,7 +411,7 @@ func _physics_process(delta: float) -> void:
 	if me and not bool(me.get("is_dead")):
 		var p := me.global_position
 		# грубая проверка: рядом ли вообще горка
-		if Vector2(p.x - 100.0, p.z - 840.0).length() < 110.0:
+		if Vector2(p.x - 100.0, p.z - (840.0 + S)).length() < 110.0:
 			var i := _nearest(p)
 			var c := _samples[i]
 			var t := _tangents[i]

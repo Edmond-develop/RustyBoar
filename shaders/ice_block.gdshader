@@ -11,6 +11,8 @@ render_mode blend_mix, depth_draw_always, cull_back, diffuse_burley, specular_sc
 uniform sampler2D screen_tex : hint_screen_texture, filter_linear_mipmap, repeat_disable;
 uniform float cracks : hint_range(0.0, 1.0) = 0.0;
 uniform float crush : hint_range(0.0, 1.0) = 0.0;
+uniform float inner_view : hint_range(0.0, 1.0) = 0.0;
+uniform float grow : hint_range(0.0, 1.0) = 1.0;
 uniform vec3 deep : source_color = vec3(0.22, 0.52, 0.70);
 uniform vec3 shallow : source_color = vec3(0.80, 0.94, 1.0);
 uniform float refract_amount = 0.05;
@@ -95,7 +97,7 @@ void fragment() {
 
 	// внутренние плоскости трещин (видны «в глубине» — смещаем по взгляду)
 	vec3 vdir = normalize((inverse(MODEL_MATRIX) * vec4((INV_VIEW_MATRIX * vec4(VIEW, 0.0)).xyz, 0.0)).xyz);
-	vec3 inner = lp - vdir * 0.22;
+	vec3 inner = lp - vdir * (0.22 * (1.0 - inner_view * 0.4));
 	vec3 c_big = cells(inner * 1.5);
 	float veil = (1.0 - smoothstep(0.0, 0.03, c_big.x)) * step(0.5, c_big.z) * 0.4;
 	veil *= smoothstep(0.42, 0.62, fbm(inner * 1.7 + 5.0));     // трещины-вуали — обрывками, не сеткой
@@ -113,15 +115,24 @@ void fragment() {
 	float crackw = clamp(hit + crushl * 0.8 + veil, 0.0, 1.0);
 
 	// преломление: картинка позади сдвинута гранями
-	vec2 off = n.xy * refract_amount * (0.5 + thick);
-	vec3 bg = textureLod(screen_tex, SCREEN_UV - off, 1.2).rgb;
+	vec2 off = n.xy * refract_amount * (0.5 + thick) * mix(1.0, 0.95, inner_view);
+	vec3 bg = textureLod(screen_tex, clamp(SCREEN_UV - off, vec2(0.002), vec2(0.998)), mix(1.2, 0.12, inner_view)).rgb;
 	vec3 tint = mix(shallow, deep, clamp(thick * 0.85 + crush * 0.2, 0.0, 1.0));
-	vec3 through = bg * tint * 1.25;
+	vec3 inner_tint = mix(vec3(0.56, 0.86, 0.98), vec3(0.22, 0.62, 0.88), clamp(pow(1.0 - ndv, 1.25) + crush * 0.3, 0.0, 1.0));
+	vec3 through = bg * mix(tint * 1.25, inner_tint, inner_view);
 
-	float cover = clamp(rime + crackw * 0.9 + bubbles * 0.8 + fres * 0.35, 0.0, 1.0);
-	vec3 white = vec3(0.9, 0.96, 1.0);
+	// Наращивание кристалла снизу вверх (из-под ног к макушке в виде от 1-го лица)
+	float rise = mix(1.0, smoothstep(-1.15, -0.85, lp.y - (2.35 * grow - 1.1)), inner_view);
+	if (inner_view > 0.5 && rise < 0.02) {
+		discard;
+	}
+	float prism_edge = pow(1.0 - ndv, 1.85) * inner_view;
+	float view_clear = mix(1.0, mix(0.20, 0.78, clamp(prism_edge + hit * 0.85, 0.0, 1.0)), inner_view);
+	float cover = clamp((rime * view_clear + crackw * mix(0.95, 0.92, inner_view) + bubbles * mix(0.85, 0.85, inner_view) + fres * 0.48 + prism_edge * 0.55) * rise, 0.0, 1.0);
+	vec3 white = mix(vec3(0.9, 0.96, 1.0), vec3(0.32, 0.72, 0.92), inner_view * 0.68);
 	ALBEDO = white * cover;
-	EMISSION = through * (1.0 - cover * 0.85) + vec3(hit * 0.25);
+	vec3 inner_glow = mix(vec3(0.03, 0.16, 0.28), vec3(0.36, 0.78, 0.98), clamp(prism_edge * 1.2 + crackw * 0.6, 0.0, 1.0)) * (inner_view * rise);
+	EMISSION = through * (1.0 - cover * mix(0.85, 0.44, inner_view)) + inner_glow + vec3(hit * 0.42);
 	ROUGHNESS = mix(0.03, 0.6, clamp(rime + crackw * 0.3, 0.0, 1.0));
 	SPECULAR = 0.95;
 	METALLIC = 0.0;

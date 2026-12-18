@@ -1,6 +1,8 @@
 shader_type spatial;
 render_mode world_vertex_coords;
 // Шаг 103: скала пропасти — слои породы, трещины, наледь по стокам, снег на полках; вглубь — темнее и синее.
+uniform sampler2D stone : source_color, filter_linear_mipmap, repeat_enable;
+uniform sampler2D stone_nrm : filter_linear_mipmap, repeat_enable;
 uniform float top_y = 0.0;
 uniform vec3 rock_a : source_color = vec3(0.3, 0.285, 0.28);
 uniform vec3 rock_b : source_color = vec3(0.19, 0.185, 0.2);
@@ -42,7 +44,14 @@ void fragment() {
 	float tone = h3(vec3(bid, 3.0, 1.0));
 	vec3 col = mix(rock_a, rock_b, tone);
 	col = mix(col, rock_c, smoothstep(0.75, 0.95, h3(vec3(bid, 9.0, 4.0))));
-	col *= 0.86 + 0.28 * fbm(wp * vec3(0.9, 2.4, 0.9));
+	// Две выборки вместо двух трёхоктавных шумов.
+	float face = step(abs(n.x), abs(n.z));
+	vec2 uv = mix(wp.zy, wp.xy, face) * 0.145 + (big - 0.5) * 0.16;
+	vec3 grain = texture(stone, uv).rgb;
+	float relief = dot(grain, vec3(0.3, 0.5, 0.2));
+	col *= clamp(0.25 + 6.4 * relief, 0.38, 2.15);
+	vec2 slope = texture(stone_nrm, uv).rg * 2.0 - 1.0;
+	vec3 bump = mix(vec3(0.0, slope.y, slope.x), vec3(slope, 0.0), face);
 	// шов между пластами и вертикальные трещины
 	float seam = smoothstep(0.0, 0.06, band) * smoothstep(1.0, 0.94, band);
 	col *= mix(0.55, 1.0, seam);
@@ -54,11 +63,13 @@ void fragment() {
 	float ice = streak * (1.0 - smoothstep(0.2, 0.6, n.y));
 	col = mix(col, ice_col, ice * 0.75);
 	// снег на всём, что смотрит вверх
-	float snow = smoothstep(0.58, 0.82, n.y + (fbm(wp * 1.3) - 0.5) * 0.25);
+	float snow = smoothstep(0.58, 0.82, n.y + (relief - 0.16) * 0.64);
 	col = mix(col, snow_col, snow);
 	// глубина: темнее и синее
 	float dk = clamp((top_y - wp.y) / 55.0, 0.0, 1.0);
 	col = mix(col, deep_col, dk * dk * 0.92);
+	vec3 surface = normalize(n + bump * (1.0 - snow) * (0.9 - 0.6 * ice));
+	NORMAL = normalize(mat3(VIEW_MATRIX) * surface);
 	ALBEDO = col;
 	ROUGHNESS = mix(0.92, 0.25, ice) * (1.0 - snow * 0.1);
 	SPECULAR = mix(0.2, 0.6, ice);

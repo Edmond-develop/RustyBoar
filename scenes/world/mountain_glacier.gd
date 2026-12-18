@@ -80,11 +80,13 @@ func build() -> void:
 	add_to_group("part_sockets")
 	cr = M.gl_cracks()
 	var b: Node3D = mtn.builder
-	_ice_mat = b.mat("ice")
-	if _ice_mat is ShaderMaterial:
-		# в трещине — без свечения толщи: книзу темнеет (цвет вершин)
-		_ice_mat = (_ice_mat as ShaderMaterial).duplicate()
-		(_ice_mat as ShaderMaterial).set_shader_parameter("glow", 0.0)
+	var ice := ShaderMaterial.new()
+	ice.shader = preload("res://shaders/glacier_wall.gdshader")
+	ice.set_shader_parameter("center", Vector2(M.CX, M.CZ))
+	ice.set_shader_parameter("ice", preload("res://assets/peak/tex/ice_color.jpg"))
+	ice.set_shader_parameter("relief", preload("res://assets/peak/tex/ice_normal.png"))
+	ice.set_shader_parameter("frost", preload("res://assets/peak/tex/ice_rough.jpg"))
+	_ice_mat = ice
 	_rope_mesh = CylinderMesh.new()
 	_rope_mesh.top_radius = 0.018
 	_rope_mesh.bottom_radius = 0.018
@@ -98,10 +100,15 @@ func build() -> void:
 	if rsh:
 		_rope_smat = ShaderMaterial.new()
 		_rope_smat.shader = rsh
+		_rope_smat.set_shader_parameter("pitch", 115.0)
+		_rope_smat.set_shader_parameter("bump", 0.55)
+	for j in RSIDES + 1:
+		_ring.append(Vector2.from_angle(TAU * j / RSIDES))
 	_build_surface()
 	_build_walls()
 	_build_pieces()
 	_build_stations(b)
+	_build_markers(b)
 
 	_puff = FX.particles(Color(0.95, 0.97, 1.0, 0.8), 40, 1.2, 0.25, 1.5, 3.5, Vector3(0, -3.0, 0), 50.0, true)
 	add_child(_puff)
@@ -305,6 +312,16 @@ func _vis_off(ci: int, d: float, hw: float, lat: float) -> float:
 	return maxf(_wall_off(d, hw) + lip + jit, 0.0)
 
 
+func _finish_wall(st: SurfaceTool) -> void:
+	st.generate_normals()
+	st.index()
+	var wall := MeshInstance3D.new()
+	wall.mesh = st.commit()
+	wall.material_override = _ice_mat
+	wall.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(wall)
+
+
 func _build_walls() -> void:
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
@@ -396,32 +413,40 @@ func _build_walls() -> void:
 			var hw3 := (sp3.y - sp3.x) * 0.5 - _wall_off(dd, (sp3.y - sp3.x) * 0.5)
 			var ctr3 := W((sp3.x + sp3.y) * 0.5, lt, -dd)
 			_block(deco, ctr3, Vector3(hw3 * 2.0 + 0.2, rng.randf_range(0.5, 1.1), rng.randf_range(0.8, 1.6)), _tang((sp3.x + sp3.y) * 0.5), rng.randf() * 0.5, dfaces)
-	# внешний край ледника — ледяной обрыв (сераки)
+		# Отсекать стенки позади камеры по участкам, не меняя общую коллизию.
+		if ci % 4 == 3 or ci == cr.size() - 1:
+			_finish_wall(st)
+			st = SurfaceTool.new()
+			st.begin(Mesh.PRIMITIVE_TRIANGLES)
+			vfaces.clear()
+	# внешний край ледника — аккуратный ледяной срез, уходящий в склон горы без «висящей синей простыни»
 	var s0 := 0.0
 	while s0 < M.GL_LEN - 0.01:
 		var s1 := minf(s0 + 2.0, M.GL_LEN)
 		var face2 := _out(s0)
-		var j0 := 0.35 * sin(s0 * 1.3)
-		var j1 := 0.35 * sin(s1 * 1.3)
+		var end0 := smoothstep(8.0, 28.0, s0) * smoothstep(M.GL_LEN - 8.0, M.GL_LEN - 28.0, s0)
+		var end1 := smoothstep(8.0, 28.0, s1) * smoothstep(M.GL_LEN - 8.0, M.GL_LEN - 28.0, s1)
+		if end0 < 0.01 and end1 < 0.01:
+			s0 = s1
+			continue
+		var j0 := 0.35 * sin(s0 * 1.3) * end0
+		var j1 := 0.35 * sin(s1 * 1.3) * end1
 		var q0 := W(s0, M.GL_OUT)
 		var q1 := W(s1, M.GL_OUT)
-		var r0 := W(s0, M.GL_OUT + 0.6 + j0, -14.0)
-		var r1 := W(s1, M.GL_OUT + 0.6 + j1, -14.0)
-		_tri_c(st, q0, q1, r1, Color(0.9, 0.95, 1.0), Color(0.9, 0.95, 1.0), Color(0.3, 0.4, 0.5), face2, faces)
-		_tri_c(st, q0, r1, r0, Color(0.9, 0.95, 1.0), Color(0.3, 0.4, 0.5), Color(0.3, 0.4, 0.5), face2, faces)
-		# шаг 96: ледник шире — обрыв глубже, до склона под ним
-		var u0 := W(s0, M.GL_OUT + 2.4 + j0, -48.0)
-		var u1 := W(s1, M.GL_OUT + 2.4 + j1, -48.0)
-		_tri_c(st, r0, r1, u1, Color(0.3, 0.4, 0.5), Color(0.3, 0.4, 0.5), Color(0.16, 0.22, 0.3), face2, faces)
-		_tri_c(st, r0, u1, u0, Color(0.3, 0.4, 0.5), Color(0.16, 0.22, 0.3), Color(0.16, 0.22, 0.3), face2, faces)
+		var r0 := W(s0, M.GL_OUT - 0.4 + j0, -3.5 * end0 - 0.35)
+		var r1 := W(s1, M.GL_OUT - 0.4 + j1, -3.5 * end1 - 0.35)
+		_tri_c(st, q0, q1, r1, Color(0.9, 0.95, 1.0), Color(0.9, 0.95, 1.0), Color(0.62, 0.72, 0.84), face2, faces)
+		_tri_c(st, q0, r1, r0, Color(0.9, 0.95, 1.0), Color(0.62, 0.72, 0.84), Color(0.62, 0.72, 0.84), face2, faces)
+		var g0 := M.ground(q0.x, q0.z, 0.0, 0.0)
+		var g1 := M.ground(q1.x, q1.z, 0.0, 0.0)
+		var d0 := maxf(q0.y - (g0 if not is_nan(g0) else q0.y - 8.0) + 2.5, 4.0) * end0
+		var d1 := maxf(q1.y - (g1 if not is_nan(g1) else q1.y - 8.0) + 2.5, 4.0) * end1
+		var u0 := W(s0, M.GL_OUT - 1.2 + j0, -minf(d0, 10.0))
+		var u1 := W(s1, M.GL_OUT - 1.2 + j1, -minf(d1, 10.0))
+		_tri_c(st, r0, r1, u1, Color(0.62, 0.72, 0.84), Color(0.62, 0.72, 0.84), Color(0.38, 0.48, 0.60), face2, faces)
+		_tri_c(st, r0, u1, u0, Color(0.62, 0.72, 0.84), Color(0.38, 0.48, 0.60), Color(0.38, 0.48, 0.60), face2, faces)
 		s0 = s1
-	st.generate_normals()
-	st.index()
-	var mi := MeshInstance3D.new()
-	mi.mesh = st.commit()
-	mi.material_override = _ice_mat
-	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	add_child(mi)
+	_finish_wall(st)
 	deco.generate_normals()
 	var dmi := MeshInstance3D.new()
 	dmi.mesh = deco.commit()
@@ -445,7 +470,7 @@ func _build_walls() -> void:
 const TINTS := [Color(0.72, 0.9, 1.05), Color(0.55, 0.95, 0.92), Color(0.45, 0.65, 1.1), Color(0.78, 0.82, 0.86)]
 func _depth_col(d: float, tint := 0, ci := 0) -> Color:
 	if d < 0.3:
-		return Color(1.2, 1.22, 1.28)          # снежный край
+		return Color(1.0, 1.0, 1.0, smoothstep(0.06, 0.4, d))
 	var k := pow(clampf((d - 0.3) / 15.0, 0.0, 1.0), 0.8)
 	var base: Color = TINTS[tint % TINTS.size()]
 	var band := 0.88 + 0.14 * sin(d * 3.1 + ci * 1.7)
@@ -573,19 +598,27 @@ func _add_piece(ci: int, la: float, lb: float, kind: String) -> void:
 				hp.append(v0)
 				hp.append(v0 + dn)
 			hulls.append(hp)
-	# торцы куска (видно толщину снега на срезе)
+	# Срезы наста с ломаными ледяными зубцами. Под целым настом их не рисуем.
+	var rims := SurfaceTool.new()
+	rims.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var trim := PackedVector3Array()
 	for side in [0, R]:
 		var er: Array = rows[side]
-		var fc := (W(0.0, lb) - W(0.0, la)).normalized() * (1.0 if side == R else -1.0)
-		for j3 in n:
-			var q0: Vector3 = er[j3]
-			var q1: Vector3 = er[j3 + 1]
-			if kind == "hidden":
-				_tri_n(st, q0, q1, q1 + dn, fc, fc, fc, fc, faces)
-				_tri_n(st, q0, q1 + dn, q0 + dn, fc, fc, fc, fc, faces)
-			else:
-				_tri(st, q0, q1, q1 + dn, fc, faces)
-				_tri(st, q0, q1 + dn, q0 + dn, fc, faces)
+		var fc := _out(float(c[0])) * (1.0 if side == R else -1.0)
+		var last := Vector3.ZERO
+		var bottom := Vector3.ZERO
+		for j in n * 4 + 1:
+			var k := mini(j >> 2, n - 1)
+			var top := (er[k] as Vector3).lerp(er[k + 1], j * 0.25 - k)
+			var chip := sin(top.z * 36.0 + top.x * 17.0)
+			var tip := top + dn * (1.13 + 0.12 * chip) + fc * (0.034 + 0.028 * chip)
+			if j > 0:
+				var white := Color(1, 1, 1, 0)
+				var blue := Color(0.73, 0.89, 0.97, 0.89)
+				_tri_c(rims, last, top, tip, white, white, blue, fc, trim)
+				_tri_c(rims, last, tip, bottom, white, blue, blue, fc, trim)
+			last = top
+			bottom = tip
 	if kind != "hidden":
 		st.generate_normals()
 	var node := Node3D.new()
@@ -595,6 +628,14 @@ func _add_piece(ci: int, la: float, lb: float, kind: String) -> void:
 	mi.material_override = mtn.builder.mat("rock")
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	node.add_child(mi)
+	rims.generate_normals()
+	var rim := MeshInstance3D.new()
+	rim.mesh = rims.commit()
+	rim.material_override = _ice_mat
+	rim.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	rim.visibility_range_end = 48.0
+	rim.visible = kind != "hidden"
+	node.add_child(rim)
 	var body := StaticBody3D.new()
 	node.add_child(body)
 	for hp2: PackedVector3Array in hulls:
@@ -606,7 +647,7 @@ func _add_piece(ci: int, la: float, lb: float, kind: String) -> void:
 	if not _pieces_of.has(ci):
 		_pieces_of[ci] = []
 	(_pieces_of[ci] as Array).append(pieces.size())
-	pieces.append({"ci": ci, "la": la, "lb": lb, "kind": kind, "ok": true, "node": node, "body": body})
+	pieces.append({"ci": ci, "la": la, "lb": lb, "kind": kind, "ok": true, "node": node, "body": body, "rim": rim})
 
 
 ## Кривая граница куска моста на «вбок» l (t — доля поперёк трещины); у концов трещины — прямая
@@ -687,6 +728,52 @@ func _build_stations(b: Node3D) -> void:
 			ax.global_transform = Transform3D(Basis(t.cross(zz).normalized(), t, zz).orthonormalized(), bot + Vector3.UP * 0.02 - zz * 0.0)
 		b.box(Vector3(1.9, 0.08, 0.5), p + Vector3.UP * 0.04 + o * 0.1, bs, "planks")
 		pass                                     # шаг 91: табличку на столбе (висела над землёй) убрал — подсказки у стойки
+
+
+## Старые экспедиционные вешки по краям маршрута. Ритм не связан с тайными мостами.
+## Статичные детали объединяет PeakBuilder, ни коллизий, ни обработки за кадр.
+func _build_markers(b: Node3D) -> void:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 43681
+	for i in 16:
+		var s := 6.0 + i * 25.0
+		var lat := 8.5 if i % 2 == 0 else -11.0
+		for j in 9:
+			if M.gl_crack_at(s, lat, 1.25) < 0:
+				break
+			s += 0.9
+		if M.gl_crack_at(s, lat, 1.25) >= 0:
+			continue
+		var foot := W(s, lat, -0.15)
+		var wind := _out(s)
+		var along := _tang(s)
+		var mast := Vector3.UP + wind * rng.randf_range(-0.15, 0.05)
+		var top := foot + mast * rng.randf_range(1.75, 2.15)
+		b.beam(foot, top, 0.036, "pole_red", 7)
+		for h in [0.46, 0.92, 1.31]:
+			b.beam(foot + mast * h, foot + mast * (h + 0.18), 0.039, "pole_white", 7)
+		b.beam(top - mast * 0.07, top + mast * 0.04, 0.05, "metal", 7)
+		b.sph(0.055, top + mast * 0.055, Basis.IDENTITY, "lamp", 6)
+		# Две ленты разной длины с заломами от ветра.
+		for strand in 2:
+			var a := top - mast * (0.13 + strand * 0.105)
+			for k in (4 - strand):
+				var v := wind * 0.17 + along * sin(k * 2.4 + i) * 0.055 + Vector3.UP * (0.03 * cos(k * 2.1 + strand) - 0.018)
+				var z := v.cross(Vector3.UP).normalized()
+				b.box(Vector3(v.length() + 0.012, 0.084 - 0.012 * k, 0.009), a + v * 0.5,
+					Basis(v.normalized(), z.cross(v).normalized(), z), "flag" if strand == 0 else "pole_red")
+				a += v
+		# Низкие гребни на внутренней стороне, вдали от линии прыжка.
+		for k in 6:
+			var ls := s + rng.randf_range(-6.0, 6.0)
+			var ll := rng.randf_range(-24.0, -18.0)
+			if M.gl_crack_at(ls, ll, 2.2) >= 0:
+				continue
+			var h := rng.randf_range(0.45, 2.2)
+			var yaw := atan2(wind.x, wind.z) + rng.randf_range(-0.38, 0.38)
+			var pt := W(ls, ll, -0.25)
+			b.rock_vis(pt, Vector3(1.15, h, 0.94), yaw, "ice", 1)
+			b.rock_vis(pt + Vector3.UP * h * 0.38, Vector3(1.2, h * 0.7, 0.98), yaw, "rock", 1)
 
 
 func in_field(p: Vector3) -> bool:
@@ -938,8 +1025,11 @@ func local(d: Node3D, _hp: String, _holding: bool, delta: float) -> void:
 		d.set_checkpoint(_start)
 	d.set("impact_soft", true)
 	var g := M.gl_h(clampf(q.x, 0.0, M.GL_LEN), q.y)
-	# шаг 96: наступил на скрытый мост — рушится сразу (хоть бегом): у себя мгновенно, хост — для всех
-	if p.y > g - 0.4 and p.y < g + 0.7:
+	# Проверяем нагрузку на наст, а не попадание ног в объём над ним.
+	# На взлёте и при пролёте над кромкой персонаж ещё не наступил на мост.
+	var grounded: bool = d.is_grounded()
+	var opening := M.gl_crack_at(q.x, q.y, 0.0)
+	if grounded and opening >= 0 and p.y > g - 0.4 and p.y < g + 0.7:
 		# под всей ступнёй (капсула шире точки): соседний кусок тоже рушится — не стою на его краю
 		for off in [Vector2.ZERO, Vector2(0.38, 0.0), Vector2(-0.38, 0.0), Vector2(0.0, 0.38), Vector2(0.0, -0.38)]:
 			var pi := _piece_at(q.x + off.x, q.y + off.y)
@@ -950,13 +1040,14 @@ func local(d: Node3D, _hp: String, _holding: bool, delta: float) -> void:
 				else:
 					_req_collapse.rpc_id(1, pi)
 				_drop[pid] = [int(pieces[pi]["ci"]), 0.0]
-	# шаг 96б: стою над щелью (открытая трещина, рухнувший мост) — сразу вниз, даже бегом и в узкой
-	if not _drop.has(pid) and p.y < g + 0.35 and p.y > g - 0.9:
-		var c0 := M.gl_crack_at(q.x, q.y, 0.0)
-		if c0 >= 0 and _piece_at(q.x, q.y) < 0:
-			var spc := M.gl_span(cr[c0], q.y)
-			if spc.y - spc.x > 0.3:
-				_drop[pid] = [c0, 0.0]
+	# Над открытой щелью позволяем пройти всю дугу прыжка. При недолёте
+	# подхватываем падение только ниже кромки, когда ноги уже пошли вниз.
+	var below_lip: bool = p.y < g - 0.12 and d.velocity.y <= 0.0
+	if not _drop.has(pid) and opening >= 0 and (grounded or below_lip) and p.y > g - 0.9 and p.y < g + 0.35:
+		if _piece_at(q.x, q.y) < 0:
+			var span := M.gl_span(cr[opening], q.y)
+			if span.y - span.x > 0.3:
+				_drop[pid] = [opening, 0.0]
 	if _drop.has(pid):
 		_drop_pull(d, q, delta)
 	var ci := M.gl_crack_at(q.x, q.y, 0.5)
@@ -980,7 +1071,7 @@ func _drop_pull(d: Node3D, q: Vector2, delta: float) -> void:
 	var pid := int(d.peer_id)
 	var e: Array = _drop[pid]
 	e[1] = float(e[1]) + delta
-	if float(e[1]) > 2.0 or d.snow.busy():
+	if float(e[1]) > 2.0 or d.snow.busy() or (not d.is_grounded() and d.velocity.y > 0.0):
 		_drop_end(d)
 		return
 	var sp := M.gl_span(cr[int(e[0])], q.y)
@@ -1131,6 +1222,8 @@ func server(delta: float) -> void:
 		var q := M.gl_local(p.x, p.z)
 		if is_nan(q.x) or q.x < 0.0 or q.x > M.GL_LEN:
 			continue
+		if not d.is_grounded() or d.snow.busy() or M.gl_crack_at(q.x, q.y, 0.0) < 0:
+			continue
 		var pi := _piece_at(q.x, q.y)
 		if pi < 0 or String(pieces[pi]["kind"]) == "strong":
 			continue
@@ -1196,6 +1289,9 @@ func _collapse(pi: int) -> void:
 	if not bool(pc["ok"]):
 		return
 	pc["ok"] = false
+	for j in range(maxi(0, pi - 1), mini(pieces.size(), pi + 2)):
+		if pieces[j]["ci"] == pc["ci"]:
+			(pieces[j]["rim"] as MeshInstance3D).visible = true
 	var node: Node3D = pc["node"]
 	var body: StaticBody3D = pc["body"]
 	body.process_mode = Node.PROCESS_MODE_DISABLED
@@ -1237,7 +1333,7 @@ func _hang_pos(r: Dictionary, depth: float, mode: String) -> Vector3:
 	return W(s, lat, -depth - 1.85)
 
 
-func _drive_out(d: Node3D, t: float, data: Dictionary) -> void:
+func _drive_out(d: Node3D, t: float, data: Dictionary, delta: float) -> void:
 	var k := clampf(t / 1.3, 0.0, 1.0)
 	var from: Vector3 = data["from"]
 	var edge: Vector3 = data["edge"]
@@ -1258,8 +1354,9 @@ func _drive_out(d: Node3D, t: float, data: Dictionary) -> void:
 	d.velocity = Vector3.ZERO
 	d.visual.rotation.y = atan2(-n.x, -n.z)
 	d.snow.set_mpose(19, k, edge, n)
-	if d == Network.local_player:
-		d.set("fp_roll", lerpf(float(d.get("fp_roll")), 0.0, 0.1))
+	if d == Network.local_player and bool(d.get("fp_view")):
+		var aim := 0.22 - 0.84 * smoothstep(0.08, 0.62, k) + 0.38 * smoothstep(0.68, 1.0, k)
+		_fp_look(d, data, d.visual.rotation.y, aim, 0.0, 6.5, delta)
 	if k >= 1.0:
 		d.snow.end_scripted()
 		d.snow.set_mpose(0)
@@ -1357,20 +1454,22 @@ func _hands_of(d: Node3D) -> Vector3:
 	return d.global_position + Vector3.UP * 1.75
 
 
-## Точки ломаной → N+1 точек поровну по длине
+## Распределяем кольца вдоль троса, оставляя узел точно на каждом хвате и на краю.
 func _resample(poly: Array, n: int) -> Array:
-	var lens: Array = [0.0]
+	var total := 0.0
 	for i in poly.size() - 1:
-		lens.append(float(lens[i]) + (poly[i] as Vector3).distance_to(poly[i + 1]))
-	var total := float(lens[lens.size() - 1])
-	var out: Array = []
-	var j := 0
-	for k in n + 1:
-		var at := total * float(k) / n
-		while j < poly.size() - 2 and float(lens[j + 1]) < at:
-			j += 1
-		var seg := maxf(float(lens[j + 1]) - float(lens[j]), 0.0001)
-		out.append((poly[j] as Vector3).lerp(poly[j + 1], clampf((at - float(lens[j])) / seg, 0.0, 1.0)))
+		total += (poly[i] as Vector3).distance_to(poly[i + 1])
+	var out: Array = [poly[0]]
+	var length := 0.0
+	for i in range(1, poly.size()):
+		var a: Vector3 = poly[i - 1]
+		var b: Vector3 = poly[i]
+		length += a.distance_to(b)
+		var last := n - (poly.size() - i - 1)
+		var stop := clampi(roundi(n * length / maxf(total, 0.0001)), out.size(), last)
+		var count := stop - out.size() + 1
+		for j in range(1, count + 1):
+			out.append(a.lerp(b, float(j) / count))
 	return out
 
 
@@ -1487,7 +1586,7 @@ func _fall(d: Node3D, ci: int, q: Vector2) -> void:
 			near = md
 	if near == null:
 		return                                  # все остальные уже в трещине — вниз
-	if not rescue.is_empty():
+	if not rescue.is_empty() and String(rescue["phase"]) != "out":
 		var ph0 := String(rescue["phase"])
 		if not (rescue["team"] as Array).has(pid) or ph0 == "lost" or (rescue["F"] as Dictionary).has(pid):
 			return
@@ -1539,6 +1638,8 @@ func _req_fall(pid: int, ci: int, lat: float, side: float) -> void:
 		(rescue["H"] as Dictionary).erase(pid)
 		_send_rescue(rescue)
 		return
+	# Предыдущее спасение ещё может ждать очистки после выхода на край.
+	_haul_on.clear()
 	var tm := _team_of(pid).duplicate()
 	var sp := M.gl_span(cr[ci], lat)
 	var es := sp.x - 0.05 if side < 0.0 else sp.y + 0.05
@@ -1630,6 +1731,8 @@ func _apply_rescue(r: Dictionary, loud: bool) -> void:
 		var f: Dictionary = F[fp]
 		var key2 := "F:" + String(f["st"])
 		if String(_st_last.get(fp, "")) != key2:
+			if String(f["st"]) == "fall":
+				_climb_last.erase(fp)
 			_st_last[fp] = key2
 			_st_t[fp] = 0.0
 			var fd: Node3D = mtn.drone_by_id(int(fp))
@@ -1987,8 +2090,14 @@ func _rescue_prune() -> void:
 		_send_rescue(rescue)
 
 
+var _rescue_cleanup: Tween
+
+
 func _end_rescue_later() -> void:
+	if _rescue_cleanup and _rescue_cleanup.is_valid():
+		_rescue_cleanup.kill()
 	var tw := create_tween()
+	_rescue_cleanup = tw
 	tw.tween_interval(2.4)
 	tw.tween_callback(func() -> void:
 		if not rescue.is_empty() and String(rescue["phase"]) in ["lost", "out"]:
@@ -2039,7 +2148,7 @@ func drive(d: Node3D, kind: int, t: float, data: Dictionary, delta: float) -> vo
 	elif kind == 13:
 		_drive_holder(d, t, data, delta)
 	elif kind == 14:
-		_drive_out(d, t, data)
+		_drive_out(d, t, data, delta)
 	elif kind == 15:
 		_drive_clip(d, t, data, delta)
 
@@ -2174,8 +2283,7 @@ func _drive_faller(d: Node3D, t: float, data: Dictionary, delta: float) -> void:
 	d.velocity = Vector3.ZERO
 	var yaw := atan2(-face.x, -face.z)
 	if mode == "haul" and fst != "fall":
-		var spin := float(data.get("spin", 0.0)) + delta * 0.55 * sin(t * 0.35 + 1.0)
-		data["spin"] = spin
+		var spin := sin(t * 1.15) * 0.16 * exp(-t * 0.35)
 		yaw += spin
 	d.visual.rotation.y = yaw + sw.y * 0.4
 	# лезу (узкая): ЛКМ/ПКМ по очереди
@@ -2191,8 +2299,8 @@ func _drive_faller(d: Node3D, t: float, data: Dictionary, delta: float) -> void:
 		if bool(d.get("is_bot")) and fposmod(t, 0.55) < delta:
 			_climb_last[pid] = [1 - maxi(int(cl[0]), 0), now]
 			cl = _climb_last[pid]
-	var stroke := clampf((now - float(cl[1])) / 0.4, 0.0, 0.99)
-	var k22 := float(maxi(int(cl[0]), 0)) + stroke
+	var stroke := clampf((now - float(cl[1])) / 0.30, 0.0, 0.999)
+	var k22 := float(int(cl[0])) + stroke if int(cl[0]) >= 0 else 1.999
 	if fst == "fall":
 		k22 = 2.0 + clampf(t / 0.7, 0.0, 0.6)
 	elif ph == "drag" or ph == "fall":
@@ -2205,10 +2313,9 @@ func _drive_faller(d: Node3D, t: float, data: Dictionary, delta: float) -> void:
 		k22 = 3.0 + hcm
 	d.snow.set_mpose(22, k22, W(sp.x if side < 0.0 else sp.y, lat), face)
 	if d == Network.local_player and bool(d.get("fp_view")):
-		if t < 1.0 and fst == "fall" or t < 1.0 and ph == "drag":
-			_fp_look(d, data, d.visual.rotation.y, 0.85, 0.08 * sin(t * 9.0), 7.0, delta)
-		else:
-			d.set("fp_roll", lerpf(float(d.get("fp_roll")), 0.0, clampf(delta * 4.0, 0.0, 1.0)))
+		# Взгляд с места срыва опускается к хвату, мышь остаётся свободной.
+		var aim := lerpf(0.54, 0.19, smoothstep(0.12, 0.72, t))
+		_fp_look(d, data, yaw, aim, sw.y * 0.06, 6.5, delta)
 	if fst == "out":
 		var es := (sp.x - 0.7) if side < 0.0 else (sp.y + 0.7)
 		d.snow.end_scripted()
@@ -2418,6 +2525,7 @@ func visual(delta: float) -> void:
 const RN := 30                     ## точек верёвки
 const RR := 0.0105                 ## радиус (динамическая 10.5 мм)
 const RSIDES := 8
+var _ring := PackedVector2Array()
 
 
 ## Карабин на обвязке спереди (лежит — у груди)
@@ -2437,8 +2545,8 @@ func _rope_end(d: Node3D) -> Vector3:
 func _rope_taut(a: Node3D, b: Node3D) -> Array:
 	var fa := _F(int(a.peer_id))
 	var fb := _F(int(b.peer_id))
-	var hang_a := not fa.is_empty() and String(fa["st"]) in ["fall", "hang"]
-	var hang_b := not fb.is_empty() and String(fb["st"]) in ["fall", "hang"]
+	var hang_a := not fa.is_empty() and (String(fa["st"]) in ["fall", "hang"] or int(a.snow.climb) == 14)
+	var hang_b := not fb.is_empty() and (String(fb["st"]) in ["fall", "hang"] or int(b.snow.climb) == 14)
 	var ph := String(rescue.get("phase", ""))
 	if (hang_a != hang_b) and ph != "lost":
 		# натянута через край: кто наверху (обвязка → кулак правой) → край → кулаки упавшего → его обвязка
@@ -2450,13 +2558,20 @@ func _rope_taut(a: Node3D, b: Node3D) -> Array:
 		poly.append(sd.global_position + (Vector3.UP * 0.2 if lying else Vector3.UP * 0.95))
 		if lying and int(sd.snow.mpose) == 21 and float(sd.snow.mpose_k) >= 0.7:
 			poly.append(_fist(sd, 1, sd.snow.mpose_dir as Vector3))
-		poly.append((f["edge"] as Vector3) + Vector3.UP * 0.06)
-		if String(f["st"]) != "fall":
+		if String(f["st"]) != "out" or float(fd.snow.mpose_k) < 0.52:
+			poly.append((f["edge"] as Vector3) + Vector3.UP * 0.06)
+		if String(f["st"]) == "hang":
 			var f0 := _fist(fd, 0, fd.global_position + Vector3.UP * 1.7)
 			var f1 := _fist(fd, 1, fd.global_position + Vector3.UP * 1.5)
-			poly.append(f0 if f0.y >= f1.y else f1)
-			poly.append(f1 if f0.y >= f1.y else f0)
-		poly.append(fd.global_position + Vector3.UP * 1.0)
+			# В момент перехвата свободная ладонь проходит сбоку от натянутой верёвки.
+			var stroke := float(fd.snow.mpose_k)
+			var open := int(stroke) if stroke < 2.0 and fmod(stroke, 1.0) > 0.045 and fmod(stroke, 1.0) < 0.45 else -1
+			if open >= 0:
+				poly.append(f1 if open == 0 else f0)
+			else:
+				poly.append(f0 if f0.y >= f1.y else f1)
+				poly.append(f1 if f0.y >= f1.y else f0)
+		poly.append(_rope_end(fd))
 		if hang_b:
 			poly.reverse()
 		return poly
@@ -2580,7 +2695,7 @@ func _rope_draw(key: String, a: Node3D, b: Node3D, delta: float) -> void:
 	r["P"] = P2
 	r["O"] = O2
 	if mi2.visible:
-		_rope_mesh_build(r, P2)
+		_rope_mesh_build(r, P2, not taut.is_empty())
 	# карабины на обвязках
 	for k in 2:
 		var kn2: MeshInstance3D = r["k0" if k == 0 else "k1"]
@@ -2594,17 +2709,21 @@ func _rope_draw(key: String, a: Node3D, b: Node3D, delta: float) -> void:
 
 
 ## Трубка по точкам (сглажено Катмулл-Ромом вдвое), швы — кольца; длина в UV — метры (оплётка не тянется)
-func _rope_mesh_build(r: Dictionary, P: PackedVector3Array) -> void:
-	var C := PackedVector3Array()
-	var n := P.size()
-	for i in n - 1:
-		var p0 := P[maxi(i - 1, 0)]
-		var p1 := P[i]
-		var p2 := P[i + 1]
-		var p3 := P[mini(i + 2, n - 1)]
-		C.append(p1)
-		C.append(0.5 * (p1 + p2) + 0.0625 * ((p1 - p0) - (p3 - p2)) * 1.0)
-	C.append(P[n - 1])
+func _rope_mesh_build(r: Dictionary, P: PackedVector3Array, taut: bool) -> void:
+	# На натянутом тросе точки уже на прямых участках между хватами.
+	# Сглаживание нужно только для свободно провисающей верёвки.
+	var C := P
+	if not taut:
+		C = PackedVector3Array()
+		var n := P.size()
+		for i in n - 1:
+			var p0 := P[maxi(i - 1, 0)]
+			var p1 := P[i]
+			var p2 := P[i + 1]
+			var p3 := P[mini(i + 2, n - 1)]
+			C.append(p1)
+			C.append(0.5 * (p1 + p2) + 0.0625 * ((p1 - p0) - (p3 - p2)) * 1.0)
+		C.append(P[n - 1])
 	var m := C.size()
 	var V := PackedVector3Array()
 	var N := PackedVector3Array()
@@ -2627,13 +2746,13 @@ func _rope_mesh_build(r: Dictionary, P: PackedVector3Array) -> void:
 			nrm = nrm.normalized() if nrm.length() > 0.0001 else tg.cross(Vector3.RIGHT).normalized()
 		var bn := tg.cross(nrm)
 		for j in RSIDES + 1:
-			var ang := TAU * float(j) / RSIDES
-			var dir := nrm * cos(ang) + bn * sin(ang)
+			var axis := _ring[j]
+			var dir := nrm * axis.x + bn * axis.y
 			var k := i * (RSIDES + 1) + j
 			V[k] = C[i] + dir * RR
 			N[k] = dir
 			U[k] = Vector2(float(j) / RSIDES, along)
-			var tv := -nrm * sin(ang) + bn * cos(ang)
+			var tv := -nrm * axis.y + bn * axis.x
 			T[k * 4] = tv.x
 			T[k * 4 + 1] = tv.y
 			T[k * 4 + 2] = tv.z

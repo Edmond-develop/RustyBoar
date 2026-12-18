@@ -13,7 +13,10 @@ uniform sampler2D wood_nrm : hint_normal, filter_linear_mipmap, repeat_enable;
 uniform float use_tex = 0.0;
 varying float v_state;
 varying vec3 v_loc;
-varying float v_seed;
+varying vec3 finish;
+varying float metal;
+varying vec2 plank_uv;
+varying float tint_var;
 
 float h1(float n) {
 	return fract(sin(n * 12.9898) * 43758.5453);
@@ -25,17 +28,15 @@ void vertex() {
 	float fill = clamp(c.z, 0.0, 1.0);
 	float sd0 = c.w;
 	bool old = st < 1.5;
-	float width = half_w * 2.0 + mix(-0.12, 0.06, h1(sd0));
-	float len = plank_len * mix(0.74, 0.86, h1(sd0 + 1.7));
-	float yaw = old ? mix(-0.05, 0.05, h1(sd0 + 3.1)) : 0.0;
-	float rl = old ? mix(-0.04, 0.04, h1(sd0 + 5.3)) : 0.0;
-	float xo = old ? mix(-0.03, 0.03, h1(sd0 + 7.9)) : 0.0;
+	float width = old ? mix(0.963, 1.035, h1(sd0)) : 1.0;
+	float len = (old ? mix(0.82, 0.91, h1(sd0 + 1.7)) : 0.946) * plank_len;
+	float yaw = old ? mix(-0.022, 0.022, h1(sd0 + 3.1)) : 0.0;
+	float rl = old ? mix(-0.014, 0.014, h1(sd0 + 5.3)) : 0.0;
 	vec3 v = VERTEX;
-	float lx = v.x * width;
-	float lz = v.z * len * max(fill, 0.001);
-	float lx2 = lx * cos(yaw) - lz * sin(yaw) + xo;
-	float lz2 = lx * sin(yaw) + lz * cos(yaw);
-	float ly = v.y * 0.06 - 0.03 + lx2 * rl + (1.0 - fill) * 0.4;
+	float lx2 = v.x * width - v.z * yaw;
+	float lz2 = v.z * len / 0.443 + v.x * yaw;
+	float lift = 1.0 - smoothstep(0.0, 1.0, fill);
+	float ly = v.y + lx2 * rl + lift * (0.068 + 0.062 * lx2) - 0.009 * sin(PI * fill);
 	vec3 o;
 	vec3 sd;
 	vec3 up;
@@ -47,36 +48,35 @@ void vertex() {
 		VERTEX = o + sd * lx2 + up * ly;
 	}
 	NORMAL = normalize(sd * NORMAL.x + up * NORMAL.y + tg * NORMAL.z);
-	TANGENT = normalize(sd * TANGENT.x + up * TANGENT.y + tg * TANGENT.z);
-	BINORMAL = normalize(sd * BINORMAL.x + up * BINORMAL.y + tg * BINORMAL.z);
+	TANGENT = normalize(abs(dot(NORMAL,sd)) < 0.92 ? sd - dot(sd,NORMAL)*NORMAL : tg - dot(tg,NORMAL)*NORMAL);
+	BINORMAL = normalize(cross(TANGENT, NORMAL));
 	v_state = st;
 	v_loc = v;
-	v_seed = sd0;
+	metal = UV.x;
+	finish = COLOR.rgb;
+	float stripe = floor(h1(sd0 + 4.4) * 9.0);
+	plank_uv = vec2(v.x * 0.33 + h1(sd0 + 6.6), (stripe + 0.5 + v.z * 1.78 + v.y * 0.65) / 9.0);
+	tint_var = 0.88 + 0.21 * h1(sd0 + 11.0);
 }
 
 void fragment() {
 	vec3 col = v_state > 1.5 ? new_col : old_col;
-	col *= 0.9 + 0.1 * h1(v_seed + 11.0);
-	if (use_tex > 0.5) {
-		float stripe = floor(h1(v_seed + 4.4) * 9.0);
-		vec2 uv = vec2(v_loc.x * 0.37 + h1(v_seed + 6.6), (stripe + 0.5 + v_loc.z * 0.8) / 9.0);
-		vec3 tx = texture(wood_tex, uv).rgb;
-		vec3 tint = v_state > 1.5 ? vec3(1.25, 1.12, 1.0) : vec3(0.78, 0.74, 0.7);
-		col = tx * tint * (0.92 + 0.12 * h1(v_seed + 11.0));
+	if (metal > 0.3) {
+		float head = 1.0 - smoothstep(0.018, 0.024, length(abs(v_loc.xz) - vec2(0.706,0.106)));
+		col = mix(finish,vec3(0.42,0.39,0.35),head);
+	} else if (use_tex > 0.5) {
+		vec3 tx = texture(wood_tex, plank_uv).rgb;
+		vec3 tint = v_state > 1.5 ? vec3(1.38, 1.08, 0.85) : vec3(0.84, 0.79, 0.74);
+		col = tx * tint * tint_var;
 		if (v_state < 1.5) {
-			col = mix(col, vec3(dot(col, vec3(0.33))), 0.35);     // старые — выцветшие, серые
+			col = mix(col, vec3(dot(col, vec3(0.33))), 0.42);
+			float frost = smoothstep(0.69, 0.94, abs(v_loc.x)+tx.r*0.37) * smoothstep(-0.018, -0.003, v_loc.y);
+			col = mix(col, vec3(0.65, 0.73, 0.82), frost * 0.58);
 		}
-		NORMAL_MAP = texture(wood_nrm, uv).rgb;
-	} else {
-	// волокна поперёк моста (вдоль доски) и годовые кольца на торцах
-	float grain = 0.9 + 0.07 * sin(v_loc.z * 38.0 + sin(v_loc.x * 4.0 + v_seed) * 1.6 + v_seed * 7.0) + 0.03 * sin(v_loc.z * 140.0 + v_seed * 3.0);
-	float knot = smoothstep(0.06, 0.0, length(vec2(v_loc.x - (h1(v_seed + 2.0) - 0.5) * 0.7, v_loc.z * 0.3)));
-	col *= grain * (1.0 - 0.35 * knot);
-	if (v_state < 1.5) {
-		col *= 0.85 + 0.15 * h1(floor(v_loc.x * 7.0) + v_seed);   // старые — потемневшие пятнами
-	}
+		NORMAL_MAP = texture(wood_nrm, plank_uv).rgb;
 	}
 	ALBEDO = col;
-	ROUGHNESS = v_state > 1.5 ? 0.8 : 0.95;
+	METALLIC = metal;
+	ROUGHNESS = metal > 0.3 ? 0.42 : (v_state > 1.5 ? 0.78 : 0.93);
 	SPECULAR = 0.25;
 }

@@ -31,6 +31,9 @@ var _base_glow := true
 var _env: Environment
 var _sun: DirectionalLight3D
 var _part_base := {}
+var _particles_cache: Array[GPUParticles3D] = []
+var _omnis_cache: Array[OmniLight3D] = []
+var _nodes_scanned := false
 
 
 func _ready() -> void:
@@ -203,6 +206,33 @@ func _say(t: String) -> void:
 	_refresh_buttons()
 
 
+func _scan_once() -> void:
+	if _nodes_scanned:
+		return
+	_nodes_scanned = true
+	var stack: Array = [get_tree().root]
+	while not stack.is_empty():
+		var n: Node = stack.pop_back()
+		for ch in n.get_children():
+			stack.append(ch)
+		if _env == null and n is WorldEnvironment:
+			_env = (n as WorldEnvironment).environment
+			if _env:
+				_base_ssao = _env.ssao_enabled
+				_base_glow = _env.glow_enabled
+		elif _sun == null and n is DirectionalLight3D:
+			_sun = n as DirectionalLight3D
+		elif n is GPUParticles3D:
+			var gp := n as GPUParticles3D
+			if not gp.one_shot:
+				_particles_cache.append(gp)
+		elif n is OmniLight3D:
+			var ol := n as OmniLight3D
+			if not ol.has_meta("g_shadow"):
+				ol.set_meta("g_shadow", ol.shadow_enabled)
+			_omnis_cache.append(ol)
+
+
 func _apply() -> void:
 	var vp := get_viewport()
 	var compat := String(ProjectSettings.get_setting("rendering/renderer/rendering_method", "forward_plus")) == "gl_compatibility" \
@@ -210,35 +240,23 @@ func _apply() -> void:
 	vp.scaling_3d_scale = SCALE[level]
 	vp.scaling_3d_mode = Viewport.SCALING_3D_MODE_BILINEAR if compat or level == 2 else Viewport.SCALING_3D_MODE_FSR
 	vp.mesh_lod_threshold = LOD_T[level]
-	var we := get_tree().root.find_children("*", "WorldEnvironment", true, false)
-	if not we.is_empty() and _env == null:
-		_env = (we[0] as WorldEnvironment).environment
-		if _env:
-			_base_ssao = _env.ssao_enabled
-			_base_glow = _env.glow_enabled
+	_scan_once()
 	if _env:
 		_env.ssao_enabled = _base_ssao and level == 2
 		_env.glow_enabled = _base_glow and level >= 1
-	if _sun == null:
-		for n in get_tree().root.find_children("*", "DirectionalLight3D", true, false):
-			_sun = n as DirectionalLight3D
-			break
 	if _sun:
 		_sun.directional_shadow_max_distance = SHADOW[level]
-		_sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS if level == 2 else DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
-	RenderingServer.directional_shadow_atlas_set_size(4096 if level == 2 else 2048, true)
-	# постоянные частицы (снег, дым, пар) — поменьше на слабом
-	for p in get_tree().root.find_children("*", "GPUParticles3D", true, false):
-		var gp := p as GPUParticles3D
-		if gp.one_shot:
-			continue
-		gp.amount_ratio = PARTS[level]
+		_sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
+	RenderingServer.directional_shadow_atlas_set_size(2048, true)
+	# постоянные частицы (снег, дым, пар) — поменьше на слабом (кэшируем список без повторных обходов дерева)
+	var p_ratio: float = PARTS[level]
+	for gp in _particles_cache:
+		if is_instance_valid(gp):
+			gp.amount_ratio = p_ratio
 	# точечные лампы без теней на низком
-	for l in get_tree().root.find_children("*", "OmniLight3D", true, false):
-		var ol := l as OmniLight3D
-		if not ol.has_meta("g_shadow"):
-			ol.set_meta("g_shadow", ol.shadow_enabled)
-		ol.shadow_enabled = bool(ol.get_meta("g_shadow")) and level >= 1
+	for ol in _omnis_cache:
+		if is_instance_valid(ol):
+			ol.shadow_enabled = bool(ol.get_meta("g_shadow")) and level >= 1
 	# шаг 84: кто сам упрощает себя (выступы пропасти)
 	get_tree().call_group("gfx_listeners", "set_gfx_level", level)
 	_refresh_buttons()

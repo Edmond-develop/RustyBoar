@@ -14,10 +14,12 @@ extends Node3D
 const PLANT_SHADER := preload("res://shaders/alien_plant.gdshader")
 const CELL := 24.0
 
-@export var area_min := Vector2(-74.0, 968.0)   ## (x, z) — северо-западный угол луга
-@export var area_max := Vector2(74.0, 1212.0)    ## (x, z) — юго-восточный угол
-@export var fade_from_z := 980.0                ## Севернее — растений нет (снег)
-@export var full_from_z := 1055.0                ## Южнее — луг в полную силу
+const S := IceRiver.SOUTH_SHIFT
+
+@export var area_min := Vector2(-74.0, 968.0 + S)   ## (x, z) — северо-западный угол луга
+@export var area_max := Vector2(74.0, 1212.0 + S)    ## (x, z) — юго-восточный угол
+@export var fade_from_z := 980.0 + S                ## Севернее — растений нет (снег)
+@export var full_from_z := 1055.0 + S                ## Южнее — луг в полную силу
 @export var seed_value := 5150
 
 var _terrain: Node

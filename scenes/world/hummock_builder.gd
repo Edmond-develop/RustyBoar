@@ -23,7 +23,7 @@ extends RefCounted
 ## — потом finish(узел).
 
 const ICE_SHADER := preload("res://shaders/pressure_ice.gdshader")
-const CHUNK := 80.0
+const CHUNK := 200.0
 const FORMS := 5
 const ROCK_DIR := "res://assets/models/ice_rocks/"
 ## Наборы моделей: круглые, острые/высокие, плоские/широкие, мелкие
@@ -310,7 +310,7 @@ func finish(parent: Node3D) -> void:
 			var mmi := MultiMeshInstance3D.new()
 			mmi.multimesh = mm
 			mmi.material_override = _mats[pal]
-			mmi.visibility_range_end = 200.0
+			mmi.visibility_range_end = 260.0
 			parent.add_child(mmi)
 		var drifts: Array = c["drifts"]
 		if not drifts.is_empty():
@@ -323,7 +323,7 @@ func finish(parent: Node3D) -> void:
 			var dmi := MultiMeshInstance3D.new()
 			dmi.multimesh = dm
 			dmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-			dmi.visibility_range_end = 200.0
+			dmi.visibility_range_end = 260.0
 			parent.add_child(dmi)
 		var boxes: Array = c["boxes"]
 		if not boxes.is_empty():

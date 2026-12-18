@@ -1,0 +1,4 @@
+Campfire with logs — Innerscene
+https://www.innerscene.com/tools/library/3d-parts/campfire-with-logs-7411b4a4
+CC0 1.0 Universal https://creativecommons.org/publicdomain/zero/1.0/
+Converted from GLB to Godot PackedScene, textures downsampled to 512 px and compressed with mipmaps.

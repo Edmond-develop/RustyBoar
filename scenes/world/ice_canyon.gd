@@ -1150,7 +1150,7 @@ func _checkpoints() -> void:
 	lift_sign.position = Vector3(L.PLATFORMS["L1"][0] - 5.0, L.PLATFORMS["L1"][1] + 4.5, L.PLATFORMS["L1"][2] + 4.0)
 	add_child(lift_sign)
 	var lake_sign := Label3D.new()
-	lake_sign.text = "Глубокое озеро\nтри печати ворот — где-то на дне (E — взять под водой)\nвода ледяная: грейся у жаровни"
+	lake_sign.text = "Глубокое озеро\nтри печати ворот — где-то на дне (E — взять под водой)\nвода ледяная: грейся у костра"
 	lake_sign.font_size = 38
 	lake_sign.outline_size = 12
 	lake_sign.modulate = Color(0.7, 0.9, 1.0)

@@ -276,7 +276,14 @@ func _track_safe_position(delta: float) -> void:
 
 
 func _check_lost() -> void:
-	if global_position.y <= lost_y:
+	var min_y := lost_y
+	var ter := get_tree().get_first_node_in_group("terrain")
+	if ter and ter.has_method("height_at"):
+		var gx := global_position.x
+		var gz := global_position.z
+		if gz < 170.0 and gz > -40.0:
+			min_y = minf(lost_y, float(ter.height_at(gx, gz)) - 8.0)
+	if global_position.y <= min_y:
 		server_return_to_path()
 
 

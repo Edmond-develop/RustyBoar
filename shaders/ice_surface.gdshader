@@ -15,7 +15,7 @@ uniform float base_alpha = 0.86;
 uniform float snow_edge_z = 495.0;   // южный край льда: там лёд присыпан снегом
 // Слабые участки (x, z, радиус) — их задаёт ice_river.gd. Едва заметны:
 // лёд там тоньше — темнее, прозрачнее, без инея, с тонкой паутинкой трещинок.
-uniform vec4 weak_spots[64];
+uniform vec4 weak_spots[96];
 // Карта глубины воды (0 — 2 м, 1 — 12 м), её строит ice_river.gd.
 // Над глубиной лёд почти чёрный, на мелководье светлее и сквозь него видно дно.
 uniform sampler2D depth_map : filter_linear, repeat_disable, hint_default_black;
@@ -106,7 +106,7 @@ void fragment() {
 
 	// Слабый лёд: тоньше — сквозь него сильнее видна тёмная вода
 	float weak = 0.0;
-	for (int i = 0; i < 64; i++) {
+	for (int i = 0; i < 96; i++) {
 		vec4 w = weak_spots[i];
 		if (w.z <= 0.0) {
 			continue;
@@ -132,13 +132,16 @@ void fragment() {
 		col = mix(vec3(0.05, 0.13, 0.17), vec3(0.2, 0.32, 0.36), deep1 * 0.6 + bub * 0.3);
 		frost = 0.0;
 	}
+	// Отражение неба только на прочной поверхности. На слабом льду сохраняем исходный контраст.
+	float fresnel = pow(1.0 - clamp(dot(NORMAL, VIEW), 0.0, 1.0), 4.0);
+	float intact = FRONT_FACING ? (1.0 - weak) * (1.0 - frost) : 0.0;
+	col = mix(col, vec3(0.42, 0.68, 0.83), intact * fresnel * 0.23);
 	ALBEDO = col;
-	ROUGHNESS = mix(0.07, 0.75, frost);
+	ROUGHNESS = mix(0.07 + intact * (0.06 * milky + 0.08 * bed), 0.75, frost);
 	SPECULAR = 0.45;
 	// Искорки на изморози
-	float glint = step(0.996, hash1(floor(wpos.xz * 9.0))) * frost;
+	float glint = smoothstep(0.73, 0.96, bed) * frost * fresnel * 0.32;
 	EMISSION = vec3(glint * 1.5);
-	float fresnel = pow(1.0 - clamp(dot(NORMAL, VIEW), 0.0, 1.0), 4.0);
 	ALPHA = clamp(base_alpha + fresnel * 0.12 + frost * 0.3 - weak * 0.08, 0.0, 0.98);
 	if (!FRONT_FACING) {
 		ALPHA = 0.97;

@@ -40,7 +40,8 @@ var _flash_e := 0.0
 
 func setup(visual: Node3D, end: Vector3) -> void:
 	add_to_group("limb_part")
-	process_physics_priority = 10      # после дронов: уже знаю, где их руки в этом кадре
+	process_physics_priority = 70      # после игрока, костюма и FPView (phys_cam уже обновлён)
+	process_priority = 70              # после FPView._process: фиксируем деталь без дрожания при движении камеры
 	_end = end
 	add_child(visual)
 	mass = 5.0
@@ -64,9 +65,9 @@ func setup(visual: Node3D, end: Vector3) -> void:
 	var b := Basis(Quaternion(Vector3.UP, dir)) if dir.dot(Vector3.UP) > -0.999 else Basis(Vector3.RIGHT, PI)
 	cs.transform = Transform3D(b, end * 0.5)
 	add_child(cs)
-	_spark = FX.particles(Color(1.0, 0.78, 0.35, 1.0), 10, 0.3, 0.012, 1.0, 2.4, Vector3(0, -9, 0), 70.0, true, true)
+	_spark = FX.limb_particles(FX.LimbFX.SPARK)
 	add_child(_spark)
-	_drip = FX.particles(Color(0.32, 0.18, 0.05, 0.9), 6, 0.8, 0.014, 0.0, 0.3, Vector3(0, -6, 0), 15.0, false)
+	_drip = FX.limb_particles(FX.LimbFX.DRIP)
 	add_child(_drip)
 	_drip.emitting = true
 	get_tree().create_timer(12.0).timeout.connect(func():
@@ -75,7 +76,10 @@ func setup(visual: Node3D, end: Vector3) -> void:
 	_ax = end.normalized() if end.length() > 0.01 else Vector3.DOWN
 	_au = _ax.cross(Vector3.FORWARD if absf(_ax.z) < 0.9 else Vector3.RIGHT).normalized()
 	_av = _ax.cross(_au).normalized()
-	# болты (появляются, когда чиню)
+
+
+# До первого ремонта ни геометрия крепежа, ни свет разряда не нужны.
+func _build_repair_fx() -> void:
 	var steel := StandardMaterial3D.new()
 	steel.albedo_color = Color(0.74, 0.74, 0.78)
 	steel.metallic = 0.95
@@ -156,11 +160,13 @@ func _physics_process(delta: float) -> void:
 	if _spark_t <= 0.0:
 		_spark_t = randf_range(0.8, 2.5)
 		_spark.restart()
-	_flash_e = maxf(_flash_e - delta * 12.0, 0.0)
-	_flash.light_energy = _flash_e
+	if _flash:
+		_flash_e = maxf(_flash_e - delta * 12.0, 0.0)
+		_flash.light_energy = _flash_e
 	if holder != null and is_instance_valid(holder):
 		freeze = true
 		collision_layer = 0
+		collision_mask = 0
 		var who: Node3D = holder.get("act_target")
 		var fixing: bool = int(holder.get("act_mode")) == 1 and holder.get("held_limb") == self \
 			and who != null and is_instance_valid(who)
@@ -186,14 +192,27 @@ func _physics_process(delta: float) -> void:
 			var fp := bool(holder.get("fp_view")) if holder.get("fp_view") != null else false
 			# от 1-го лица: долетела до кулака — дальше держится в нём намертво (иначе на бегу «плавает» перед глазами)
 			_fp_settle = _fp_settle + delta if fp else 0.0
-			var k := 1.0 if _fp_settle > 0.3 else clampf(delta * 16.0, 0.0, 1.0)
+			var k := 1.0 if _fp_settle > 0.25 else clampf(delta * 18.0, 0.0, 1.0)
 			global_transform = ht * cur_l.interpolate_with(tgt_l, k)
+			var fpv: Node = holder.get_node_or_null("FPView")
+			if fp and bool(holder.get("controlled")) and fpv != null and fpv.get("phys_cam") != null:
+				var pc: Transform3D = fpv.get("phys_cam")
+				if pc != Transform3D.IDENTITY:
+					_fp_cam_rel = pc.affine_inverse() * global_transform.orthonormalized()
+					_fp_cam_ok = true
+				else:
+					_fp_cam_ok = false
+			else:
+				_fp_cam_ok = false
 		return
+	_fp_settle = 0.0
+	_fp_cam_ok = false
 	if _rep_on:
 		_rep_end()
-	if freeze:
+	if freeze or collision_layer == 0 or collision_mask == 0:
 		freeze = false
 		collision_layer = 1
+		collision_mask = 1
 	if _lake == null:
 		_lake = get_tree().get_first_node_in_group("ice_lake")
 	# на воде держится (внутри — воздух), чуть покачивается
@@ -204,14 +223,36 @@ func _physics_process(delta: float) -> void:
 			linear_velocity *= 0.97
 			angular_velocity *= 0.96
 	if global_position.y < -40.0:
-		# упала совсем вниз — найдётся у места возрождения хозяина
+		# упала совсем вниз — найдётся у хозяина (или у локального игрока), строго над землёй
 		var o = Network.find_player(owner_id)
-		global_position = (o.get("_spawn_position") if o else Vector3.ZERO) + Vector3.UP * 1.5
+		var base: Vector3 = o.global_position if o != null and is_instance_valid(o) and (o as Node3D).is_inside_tree() else (o.get("_spawn_position") if o else Vector3.ZERO)
+		if base.y < -40.0 and Network.local_player != null:
+			base = Network.local_player.global_position
+		var space := get_world_3d().direct_space_state
+		var top := base + Vector3.UP * 8.0
+		var q := PhysicsRayQueryParameters3D.create(top, base + Vector3.DOWN * 20.0, 1)
+		q.exclude = [get_rid()]
+		var hit := space.intersect_ray(q) if space != null else {}
+		global_position = ((hit["position"] as Vector3) if not hit.is_empty() else base) + Vector3.UP * 0.6
 		linear_velocity = Vector3.ZERO
+		angular_velocity = Vector3.ZERO
 
 
 ## Запасной хват: в кулаке, как дубинка (когда на плечо нельзя — плыву и т.п.)
 var _fp_settle := 0.0
+var _fp_cam_rel := Transform3D.IDENTITY
+var _fp_cam_ok := false
+
+
+func _process(_delta: float) -> void:
+	if _fp_cam_ok and _fp_settle > 0.25 and holder != null and is_instance_valid(holder) \
+			and bool(holder.get("fp_view")) and bool(holder.get("controlled")) and int(holder.get("act_mode")) != 1:
+		var fpv: Node = holder.get_node_or_null("FPView")
+		if fpv != null:
+			return   # обновляется синхронно с камерой и кистью из FPView._process()
+		var cam := holder.get("camera") as Camera3D
+		if cam != null:
+			global_transform = cam.global_transform.orthonormalized() * _fp_cam_rel
 
 
 func _hold_xform() -> Transform3D:
@@ -219,7 +260,7 @@ func _hold_xform() -> Transform3D:
 	var idx: int = 1 if bool(h.suit.has_limb("arm_r")) else 0
 	var hand: Transform3D = (h.suit.hand_xform(idx) as Transform3D).orthonormalized()
 	var s := -1.0 if idx == 0 else 1.0
-	return hand * Transform3D(Basis(Vector3.RIGHT, PI * 0.55), Vector3(-s * 0.04, -0.1, 0.0))
+	return hand * Transform3D(Basis(Vector3.RIGHT, -PI * 0.45), Vector3(-s * 0.07, -0.09, -0.15))
 
 
 # ---------------------------------------------------------------------------
@@ -255,6 +296,8 @@ func bolt_local(j: int, k: float) -> Vector3:
 
 
 func _rep_begin(who: Node3D) -> void:
+	if _collar == null:
+		_build_repair_fx()
 	_rep_on = true
 	_rep_from = global_transform.orthonormalized()
 	_rep_prev = 0.0

@@ -8,12 +8,13 @@ extends Node3D
 ## Облака не мешают игре: без столкновений.
 
 const ATLAS := "res://assets/avalanche/cloud_atlas.png"
-const CENTER := Vector3(0.0, 0.0, -3060.0)
+const CENTER := Vector3(0.0, 0.0, -5360.0)
 const LAYERS := [[228.0, 0.97, 0.0], [242.0, 0.9, 37.0], [262.0, 0.82, 71.0], [290.0, 0.72, 113.0]]   ## высота, плотность, зерно
 ## шаг 148: нижний слой почти сплошной и непрозрачный — сквозь него сверху ничего не видно
-const PUFFS := 320
+const PUFFS := 180
 
 var _rng := RandomNumberGenerator.new()
+var _vis_t := 0.0
 
 const DECK_SHADER := """
 shader_type spatial;
@@ -27,6 +28,7 @@ uniform float max_alpha = 1.0;
 uniform vec3 light_col : source_color = vec3(0.96, 0.97, 1.0);
 uniform vec3 shade_col : source_color = vec3(0.5, 0.55, 0.65);
 varying vec3 wp;
+varying vec2 luv;
 
 float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 float vn(vec2 p) {
@@ -58,6 +60,7 @@ float lin_depth(vec2 suv, mat4 inv_proj) {
 }
 void vertex() {
 	wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	luv = UV;
 }
 void fragment() {
 	vec2 p = wp.xz * scale + wind * TIME + vec2(seed);
@@ -73,8 +76,9 @@ void fragment() {
 	float scene = lin_depth(SCREEN_UV, INV_PROJECTION_MATRIX);
 	float me = -VERTEX.z;
 	float soft = clamp((scene - me) / 6.0, 0.0, 1.0);
+	float edge = smoothstep(0.0, 0.22, min(min(luv.x, 1.0 - luv.x), min(luv.y, 1.0 - luv.y)));
 	// (шаг 148: раньше гасил облако ближе 80 м — прямо над головой оно было полупрозрачным)
-	ALPHA = clamp(a * max_alpha * soft * smoothstep(1.0, 8.0, me), 0.0, 1.0);
+	ALPHA = clamp(a * max_alpha * soft * edge * smoothstep(1.0, 8.0, me), 0.0, 1.0);
 }
 """
 
@@ -133,15 +137,27 @@ func _ready() -> void:
 		m.set_shader_parameter("wind", Vector2(0.0035, 0.0012) * (1.0 + float(L[2]) * 0.004))
 		m.render_priority = -1
 		var pm := PlaneMesh.new()
-		pm.size = Vector2(3000.0, 3000.0)
+		pm.size = Vector2(2600.0, 2200.0)
 		var mi := MeshInstance3D.new()
 		mi.mesh = pm
 		mi.material_override = m
 		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		mi.visibility_range_end = 2100.0
+		mi.visibility_range_end_margin = 80.0
 		mi.name = "CloudDeck"
 		add_child(mi)
 		mi.global_position = Vector3(CENTER.x, float(L[0]), CENTER.z)
 	_puffs()
+	visible = false
+
+
+func _process(delta: float) -> void:
+	_vis_t -= delta
+	if _vis_t > 0.0:
+		return
+	_vis_t = 0.2
+	var cam := get_viewport().get_camera_3d()
+	visible = cam != null and (cam.global_position.z < -3920.0 or cam.global_position.y > 165.0)
 
 
 ## Клубы: в толще слоя, гуще — над тропой и у горы
@@ -162,7 +178,7 @@ func _puffs() -> void:
 	mm.instance_count = PUFFS
 	for i in PUFFS:
 		var a := _rng.randf() * TAU
-		var r := sqrt(_rng.randf()) * 1100.0
+		var r := sqrt(_rng.randf()) * 980.0
 		var p := CENTER + Vector3(cos(a) * r, _rng.randf_range(222.0, 300.0), sin(a) * r)
 		var w := _rng.randf_range(70.0, 150.0)
 		var b := Basis.from_scale(Vector3(w, w * _rng.randf_range(0.45, 0.7), 1.0))
@@ -173,5 +189,7 @@ func _puffs() -> void:
 	mi.multimesh = mm
 	mi.material_override = m
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mi.visibility_range_end = 1950.0
+	mi.visibility_range_end_margin = 60.0
 	mi.name = "CloudPuffs"
 	add_child(mi)

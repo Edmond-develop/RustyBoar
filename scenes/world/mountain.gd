@@ -616,7 +616,7 @@ func _build_lip() -> void:
 
 
 ## Шаг 74: много одинаковых предметов — MultiMesh кусками по клеткам (рисуются только те, что в кадре и ближе vis)
-static func multi_chunks(parent: Node3D, mesh: Mesh, xfs: Array, vis: float, cell := 90.0, mat: Material = null, shadow := false, vis_begin := 0.0) -> void:
+static func multi_chunks(parent: Node3D, mesh: Mesh, xfs: Array, vis: float, cell := 240.0, mat: Material = null, shadow := false, vis_begin := 0.0) -> void:
 	var cells := {}
 	for x in xfs:
 		var o: Vector3 = (x as Transform3D).origin
@@ -748,6 +748,8 @@ func _make_hut(c: Vector3, door_dir: Vector3, title: String, sub: String, cp: bo
 	h.set_script(HUT)
 	h.name = "Hut%d" % huts.size()
 	h.setup_hut(title, sub)
+	if is_equal_approx(c.y, M.SH_Y):
+		h.roof_kit = preload("res://assets/peak/plecho/shelter.res")
 	h.set("with_checkpoint", cp)
 	builder.add_child(h)
 	# build ставит избу на 4 м «против двери» от середины двора — сдвигаю середину вперёд
@@ -927,8 +929,12 @@ func _far_hide(delta: float) -> void:
 		return
 	_far_t = 1.0
 	if _far_nodes.is_empty():
+		var sc := get_tree().current_scene
+		if sc == null:
+			_far_t = 10.0
+			return
 		for nm in ["LakeBed"]:
-			var n := get_tree().current_scene.find_child(nm, true, false)
+			var n := sc.find_child(nm, true, false)
 			if n is Node3D:
 				_far_nodes.append(n as Node3D)
 		if _far_nodes.is_empty():
@@ -937,7 +943,7 @@ func _far_hide(delta: float) -> void:
 	var cam := get_viewport().get_camera_3d()
 	if cam == null:
 		return
-	var far := cam.global_position.z < -2300.0
+	var far := cam.global_position.z < -4000.0
 	for n in _far_nodes:
 		if is_instance_valid(n) and n.visible == far:
 			n.visible = not far

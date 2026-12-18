@@ -10,6 +10,7 @@ extends Node3D
 ## бот ждёт у моста и перебегает, когда мост опущен.
 
 const W := preload("res://scenes/world/avalanche_layout.gd")
+const SFX := preload("res://scripts/sfx.gd")
 
 const UP_DEG := 78.0               ## поднят
 const LOWER_TIME := 3.0            ## за сколько опускается целиком
@@ -19,6 +20,7 @@ const CRANK_R := 1.7               ## на каком расстоянии от 
 
 var is_open := false               ## для мозга ботов (coop_gate): мост не «открывается» навсегда
 var angle := UP_DEG
+var _applied_angle := -999.0
 var _net_angle := UP_DEG
 var _send_t := 0.0
 var _remote := {}                  ## хост: id дрона → номер лебёдки (кто крутит у других)
@@ -36,6 +38,12 @@ var _handles: Array = []           ## ручки лебёдок (крутятс�
 var _stand: Array[Vector3] = []    ## где стоять, чтобы крутить (0 — этот берег, 1 — тот)
 var head := Vector3.ZERO           ## начало моста на этом берегу (на оси)
 var land := Vector3.ZERO           ## куда сходить на том берегу
+var _drums: Array[Node3D] = []
+var _grips: Array[Node3D] = []
+var _braces: Array[Node3D] = []
+var _labels: Array[Label3D] = []
+var _turn := [0.0, 0.0]
+var _effort := [0.0, 0.0]
 var _cranking := [false, false]
 var _ter: Node
 var _creak: AudioStreamPlayer3D
@@ -67,6 +75,7 @@ func _ready() -> void:
 	land.y = _gy(land.x, land.z) + 0.6
 	_build(yf, yn, s_far, s_near)
 	_apply()
+	Network.player_left.connect(_on_player_left)
 
 
 func _gy(x: float, z: float) -> float:
@@ -85,13 +94,15 @@ func _mat(col: Color, rough := 0.85, metal := 0.0) -> StandardMaterial3D:
 	return m
 
 
-func _box(parent: Node3D, size: Vector3, pos: Vector3, mat: Material, basis := Basis.IDENTITY) -> MeshInstance3D:
+func _box(parent: Node3D, size: Vector3, pos: Vector3, mat: Material, basis := Basis.IDENTITY, shad := false) -> MeshInstance3D:
 	var mi := MeshInstance3D.new()
 	var bm := BoxMesh.new()
 	bm.size = size
 	bm.material = mat
 	mi.mesh = bm
 	mi.transform = Transform3D(basis, pos)
+	if not shad:
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	parent.add_child(mi)
 	return mi
 
@@ -168,22 +179,49 @@ func _build(yf: float, yn: float, _s_far: float, _s_near: float) -> void:
 		cm.radial_segments = 6
 		cm.material = iron
 		mi.mesh = cm
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		mi.top_level = true
 		add_child(mi)
 		_chains.append([mi, top, Vector3(sx * (DECK_W * 0.5 - 0.1), 0.0, _len - 0.4)])
+	var timber := _mat(Color(0.8, 0.69, 0.55))
+	timber.albedo_texture = preload("res://assets/bridge/wood_planks_diff_1k.jpg")
+	timber.normal_enabled = true
+	timber.normal_texture = preload("res://assets/bridge/wood_planks_nor_gl_1k.jpg")
+	timber.uv1_triplanar = true
+	timber.uv1_scale = Vector3.ONE * 0.58
 	# лебёдки: на этом берегу слева от моста, на том — справа
 	var wa := (W.path_point(W.RIFT_S) - _fwd * (W.RIFT_HW + 5.5) * _k) - _lat * 4.2
 	var wb := (W.path_point(W.RIFT_S) + _fwd * (W.RIFT_HW + 5.5) * _k) + _lat * 4.2
 	for wi in 2:
 		var p: Vector3 = wa if wi == 0 else wb
 		p.y = _gy(p.x, p.z)
-		_winch(p, wi == 0, wood_dark, iron, yellow)
+		_winch(p, wi == 0, timber, yellow)
 	_creak = AudioStreamPlayer3D.new()
+	_creak.stream = SFX.stream("creak")
+	_creak.unit_size = 5.0
+	_creak.volume_db = -8.0
 	_creak.max_distance = 40.0
 	add_child(_creak)
 
 
-func _winch(p: Vector3, near: bool, wood: Material, iron: Material, yellow: Material) -> void:
+func _shaft(parent: Node3D, at: Vector3, radius: float, length: float, mat: Material, lateral := false) -> MeshInstance3D:
+	var mesh := CylinderMesh.new()
+	mesh.top_radius = radius
+	mesh.bottom_radius = radius
+	mesh.height = length
+	mesh.radial_segments = 24
+	mesh.rings = 1
+	mesh.material = mat
+	var mi := MeshInstance3D.new()
+	mi.mesh = mesh
+	mi.transform = Transform3D(Basis(Vector3.BACK if lateral else Vector3.RIGHT, PI * 0.5), at)
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mi.visibility_range_end = 100.0
+	parent.add_child(mi)
+	return mi
+
+
+func _winch(p: Vector3, near: bool, wood: Material, yellow: Material) -> void:
 	var w := Node3D.new()
 	w.top_level = true
 	add_child(w)
@@ -194,29 +232,73 @@ func _winch(p: Vector3, near: bool, wood: Material, iron: Material, yellow: Mate
 	for sx in [-1.0, 1.0]:
 		_box(w, Vector3(0.18, 1.3, 0.9), Vector3(sx * 0.65, 0.65, 0.0), wood)
 	_box(w, Vector3(1.6, 0.15, 1.1), Vector3(0.0, 0.07, 0.0), wood)
-	var drum := MeshInstance3D.new()
-	var cm := CylinderMesh.new()
-	cm.top_radius = 0.32
-	cm.bottom_radius = 0.32
-	cm.height = 1.1
-	cm.material = iron
-	drum.mesh = cm
-	drum.position = Vector3(0.0, 1.0, 0.0)
-	drum.rotation.z = PI * 0.5
-	w.add_child(drum)
-	# ручка-кривошип сбоку
+	var steel := _mat(Color(1.55, 1.61, 1.68), 0.88, 0.32)
+	steel.albedo_texture = preload("res://assets/ropeway/panel/metal_albedo.png")
+	steel.roughness_texture = preload("res://assets/ropeway/panel/metal_rough.png")
+	steel.uv1_triplanar = true
+	steel.uv1_scale = Vector3.ONE * 1.5
+	var iron := steel.duplicate() as StandardMaterial3D
+	iron.albedo_color = Color(0.76, 0.81, 0.87)
+	iron.roughness = 0.95
+	var rope := _mat(Color(0.46, 0.40, 0.34), 0.92)
+	rope.albedo_texture = preload("res://assets/bridge/wood_planks_diff_1k.jpg")
+	rope.uv1_scale = Vector3(3.0, 0.09, 1.0)
+	var drum := _shaft(w, Vector3(0, 1, 0), 0.26, 1.14, iron, true)
+	drum.visibility_range_end = 0.0
+	_drums.append(drum)
+	for sign_x in [-1, 1]:
+		_shaft(w, Vector3(0.51 * sign_x, 1, 0), 0.32, 0.045, steel, true)
+		_box(w, Vector3(0.195, 0.075, 0.91), Vector3(0.65 * sign_x, 1.26, 0), iron)
+	# Намотка и метка на барабане видны поверх передней передачи.
+	var coil := TorusMesh.new()
+	coil.inner_radius = 0.208
+	coil.outer_radius = 0.301
+	coil.rings = 32
+	coil.ring_segments = 8
+	coil.material = rope
+	var coils := MultiMesh.new()
+	coils.transform_format = MultiMesh.TRANSFORM_3D
+	coils.mesh = coil
+	coils.instance_count = 10
+	for k in 10:
+		coils.set_instance_transform(k, Transform3D(Basis.IDENTITY, Vector3(0, -0.396 + k * 0.088, 0)))
+	var winding := MultiMeshInstance3D.new()
+	winding.multimesh = coils
+	winding.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	winding.visibility_range_end = 62.0
+	drum.add_child(winding)
+	_box(drum, Vector3(0.04, 0.095, 0.035), Vector3(0, 0.44, 0.26), yellow)
+	_box(w, Vector3(1.34, 0.185, 0.10), Vector3(0, 1.205, 0.335), wood)
+	# Левая ладонь опирается на неподвижную скобу, правая вращает кривошип.
+	for x in [-0.46, -0.18]:
+		_shaft(w, Vector3(x, 1.23, 0.46), 0.034, 0.17, steel)
+	_braces.append(_shaft(w, Vector3(-0.32, 1.23, 0.545), 0.035, 0.34, iron, true))
+	_shaft(w, Vector3(0.215, 1.235, 0.393), 0.135, 0.06, iron)
+	_shaft(w, Vector3(0.215, 1.235, 0.431), 0.089, 0.035, steel)
 	var hub := Node3D.new()
-	hub.position = Vector3(0.82, 1.0, 0.0)
+	hub.position = Vector3(0.215, 1.235, 0.477)
 	w.add_child(hub)
-	_box(hub, Vector3(0.08, 0.6, 0.08), Vector3(0.0, 0.3, 0.0), iron)
-	_box(hub, Vector3(0.35, 0.09, 0.09), Vector3(0.17, 0.6, 0.0), yellow)
+	_box(hub, Vector3(0.048, 0.208, 0.039), Vector3(0, 0.084, 0), iron)
+	_shaft(hub, Vector3(0, 0, 0.014), 0.043, 0.055, yellow)
+	var nut := _shaft(hub, Vector3(0, 0, 0.043), 0.029, 0.018, steel)
+	nut.mesh.radial_segments = 6
+	_shaft(hub, Vector3(0, 0.18, 0.02), 0.043, 0.082, steel)
+	_grips.append(_shaft(hub, Vector3(0, 0.18, 0.136), 0.033, 0.166, yellow))
+	_shaft(hub, Vector3(0, 0.18, 0.226), 0.039, 0.022, iron)
 	_handles.append(hub)
+	for part in w.get_children():
+		if part is MeshInstance3D and part != drum and part.position.y > 1.1:
+			part.visibility_range_end = 75.0
+	for part in hub.get_children():
+		part.visibility_range_end = 75.0
 	var lb := Label3D.new()
 	lb.text = "ЛЕБЁДКА МОСТА\nдержи E — крутить"
-	lb.font_size = 30
+	lb.font_size = 24
+	lb.visibility_range_end = 48.0
 	lb.outline_size = 8
 	lb.billboard = BaseMaterial3D.BILLBOARD_FIXED_Y
 	lb.position = Vector3(0.0, 2.1, 0.0)
+	_labels.append(lb)
 	w.add_child(lb)
 	var st := p + face * 1.1
 	st.y = _gy(st.x, st.z)
@@ -229,9 +311,10 @@ func _winch(p: Vector3, near: bool, wood: Material, iron: Material, yellow: Mate
 
 func _physics_process(delta: float) -> void:
 	_scan_local()
+	var prev_angle := angle
 	var any := false
-	_cranking = [false, false]
 	if multiplayer.is_server():
+		_cranking = [false, false]
 		for k in _mine:
 			_cranking[int(_mine[k])] = true
 		for k2 in _remote:
@@ -248,16 +331,35 @@ func _physics_process(delta: float) -> void:
 			_sync_angle.rpc(angle, _cranking[0], _cranking[1])
 	else:
 		angle = move_toward(angle, _net_angle, UP_DEG / RAISE_TIME * 1.3 * delta)
-	_apply()
-	for i in _handles.size():
-		if _cranking[i]:
-			(_handles[i] as Node3D).rotation.x -= 7.0 * delta
+	if absf(angle - _applied_angle) > 0.0005:
+		_apply()
+	if _creak and absf(angle - prev_angle) > 0.005 and not _creak.playing:
+		_creak.pitch_scale = 0.9 if angle < prev_angle else 1.25
+		_creak.play()
 	_prompt()
+
+
+# Обновляем до FPView. На нижнем упоре держим натяжение, без холостого вращения.
+func _process(delta: float) -> void:
+	for i in _handles.size():
+		var engaged: bool = _cranking[i] or (not multiplayer.is_server() and _mine.find_key(i) != null)
+		if _labels[i].visible == engaged:
+			_labels[i].visible = not engaged
+		if _effort[i] <= 0.0 and (not engaged or angle < 0.01):
+			continue
+		var moving := engaged and angle > 0.01
+		_effort[i] = move_toward(_effort[i], 1.0 if moving else 0.0, delta * (2.2 if moving else 5.0))
+		var drive := smoothstep(0.58, 1.0, _effort[i])
+		var speed := 4.78 * drive * (1.0 - 0.23 * cos(_turn[i] - 0.45))
+		_turn[i] = fposmod(_turn[i] + delta * speed, TAU)
+		_handles[i].rotation.z = -_turn[i]
+		_drums[i].rotate_object_local(Vector3.UP, delta * speed * 0.54)
 
 
 func _apply() -> void:
 	if _body == null:
 		return
+	_applied_angle = angle
 	var b := _deck_basis(deg_to_rad(angle))
 	_body.global_transform = Transform3D(b, _hinge)
 	for ch in _chains:
@@ -284,6 +386,8 @@ func _scan_local() -> void:
 		var w := crank_of(d)
 		if w >= 0 and d._held("interact"):
 			now[int(d.peer_id)] = w
+			if d.controlled and d.fp_view:
+				d.get_node("FPView").track_winch(_grips[w], _braces[w])
 	if multiplayer.is_server():
 		_mine = now
 		return
@@ -308,6 +412,10 @@ func crank_of(d: Node3D) -> int:
 	return -1
 
 
+func _on_player_left(id: int) -> void:
+	_remote.erase(id)
+
+
 @rpc("any_peer", "call_remote", "reliable")
 func _report(id: int, w: int) -> void:
 	if w < 0:
@@ -328,7 +436,9 @@ func _prompt() -> void:
 		return
 	var av := get_parent()
 	if crank_of(me) >= 0:
-		if me._held("interact"):
+		if me._held("interact") and angle < 0.01:
+			av.call("_shelter_say", "Мост опущен — держи E, пока товарищ переходит")
+		elif me._held("interact"):
 			av.call("_shelter_say", "Крутишь лебёдку — мост опускается. Отпустишь — поднимется!")
 		else:
 			av.call("_shelter_say", "Держи E — крутить лебёдку (мост опускается, пока крутишь)")

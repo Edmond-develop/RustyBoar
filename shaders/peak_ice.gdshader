@@ -1,5 +1,5 @@
 shader_type spatial;
-// Шаг 122: лёд на ночной дороге — фототекстура льда (TextureCan Ice 0002), блеск, радужный перелив под углом, искорки
+// Лёд Пика: рассеяние на светлых включениях, холодный блик под углом.
 render_mode cull_disabled;
 
 uniform sampler2D tex_color : source_color, filter_linear_mipmap, repeat_enable;
@@ -17,10 +17,6 @@ void vertex() {
 	wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 }
 
-float hash(vec2 p) {
-	return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
-}
-
 void fragment() {
 	vec2 uv = (wall_uv ? wpos.xy : wpos.xz) * uv_scale;
 	vec3 c = texture(tex_color, uv).rgb;
@@ -29,21 +25,16 @@ void fragment() {
 	NORMAL_MAP = texture(tex_normal, uv).rgb;
 	NORMAL_MAP_DEPTH = 0.9;
 	float r = texture(tex_rough, uv).r;
-	ROUGHNESS = mix(0.03, 0.22, r);
-	METALLIC = 0.0;
-	SPECULAR = 0.9;
-	CLEARCOAT = 1.0;
-	CLEARCOAT_ROUGHNESS = 0.03;
-	ALBEDO = c * tint.rgb * 0.8;
-	// под углом — радужный перелив (как на тонком льду), медленно «течёт»
-	float fres = pow(1.0 - clamp(dot(NORMAL, VIEW), 0.0, 1.0), 4.0);
-	float ph = fres * 3.0 + TIME * 0.25 + dot(wall_uv ? wpos.xy : wpos.xz, vec2(0.045, 0.07)) + c.b * 1.5;
-	vec3 irid = 0.5 + 0.5 * cos(6.2831 * (vec3(0.0, 0.33, 0.67) + ph));
-	// искорки: мелкие кристаллы вспыхивают, когда смотришь под нужным углом
-	vec2 g = floor((wall_uv ? wpos.xy : wpos.xz) * 14.0);
-	float h = hash(g);
-	float tw = step(0.975, h) * pow(max(0.0, sin(TIME * 2.5 + h * 50.0 + dot(VIEW, vec3(9.0, 6.0, 4.0)))), 10.0);
-	// перелив — лёгкий, с голубым уклоном (не «бензиновая лужа»)
-	vec3 sheen = mix(vec3(0.55, 0.85, 1.0), irid, 0.35);
-	EMISSION = tint.rgb * glow * (0.35 + 0.65 * c.b) + sheen * fres * 0.18 + vec3(0.8, 0.95, 1.0) * tw * sparkle;
+	// Светлые включения рассеивают свет, чистые участки отражают небо.
+	float frost = smoothstep(0.30, 0.67, c.r * 0.75 + r * 0.25);
+	float fres = 1.0 - clamp(dot(NORMAL, VIEW), 0.0, 1.0);
+	fres *= fres;
+	vec3 body = c * tint.rgb * mix(vec3(0.48, 0.78, 0.94), vec3(1.0), frost);
+	ALBEDO = mix(body, vec3(0.57, 0.78, 0.88), frost * 0.46);
+	ROUGHNESS = mix(0.08 + 0.13 * r, 0.56, frost);
+	SPECULAR = 0.62;
+	CLEARCOAT = 0.52 * (1.0 - frost);
+	CLEARCOAT_ROUGHNESS = 0.14;
+	float glint = smoothstep(0.52, 0.78, c2.r) * fres * sparkle * 0.13;
+	EMISSION = tint.rgb * glow * (0.35 + 0.65 * c.b) + vec3(0.52, 0.88, 1.0) * (fres * 0.14 + glint);
 }

@@ -11,8 +11,8 @@ extends Node3D
 
 @export var ambient_snow := false
 @export var spawn_point := Vector3(0, 1, 0)
-@export var snow_stop_from_z := 960.0   ## Южнее снегопад слабеет (база)…
-@export var snow_stop_to_z := 1020.0     ## …и здесь стихает совсем
+@export var snow_stop_from_z := 960.0 + IceRiver.SOUTH_SHIFT   ## Южнее снегопад слабеет (база)…
+@export var snow_stop_to_z := 1020.0 + IceRiver.SOUTH_SHIFT     ## …и здесь стихает совсем
 @export var objective := "Донеси посылку с корабля на вершину Пика — на севере, за Лавинной долиной"
 @export var player_scene: PackedScene = preload("res://scenes/player/player.tscn")
 
@@ -20,6 +20,7 @@ const TEST_TOOLS := preload("res://scenes/levels/test_tools.gd")
 const PERF_TUNER := preload("res://scripts/perf/perf_tuner.gd")
 const GRAPHICS := preload("res://scripts/perf/graphics.gd")
 
+@onready var controls_label: Label = get_node_or_null("LevelHUD/Controls")
 @onready var objective_label: Label = get_node_or_null("LevelHUD/Top/Objective")
 @onready var info_label: Label = get_node_or_null("LevelHUD/Top/Info")
 @onready var banner_label: Label = get_node_or_null("LevelHUD/Banner")
@@ -138,6 +139,16 @@ func _level_state(new_elapsed: float) -> void:
 
 func _update_hud() -> void:
 	if player == null or objective_label == null:
+		return
+	# На спуске оставляем скорость, расстояние до глыбы и подсказки самой трассы.
+	var rider = Network.local_player
+	var riding: bool = is_instance_valid(rider) and rider.snow.climb in [51, 52]
+	if controls_label:
+		controls_label.visible = not riding
+	objective_label.visible = not riding
+	if info_label:
+		info_label.visible = not riding
+	if riding:
 		return
 	objective_label.text = objective
 	var p: Vector3 = player.global_position

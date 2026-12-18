@@ -66,7 +66,7 @@ func _physics_process(delta: float) -> void:
 	alt = p.y
 	var st := _strength(p) if on else 0.0
 	intensity = move_toward(intensity, st, 0.35 * delta)
-	var g: Array = gust_at(t, p.z)
+	var g: Array = gust_at(t, p.z, true)
 	var live := intensity > 0.3 and not calm and on
 	gust_phase = int(g[0]) if live else 0
 	var gs: float = float(g[1]) if live else 0.0
@@ -185,9 +185,9 @@ func _apply_air() -> void:
 	var cy := cam.global_position.y if cam else p.y
 	_ak = move_toward(_ak, smoothstep(80.0, 520.0, cy) if on else 0.0, dt * 0.5)
 	# у Пика воздух чище, чем в долине: гору видно издалека
-	_rk = move_toward(_rk, smoothstep(-2600.0, -2700.0, p.z), dt * 0.3)
+	_rk = move_toward(_rk, smoothstep(-4300.0, -4400.0, p.z), dt * 0.3)
 	if _env and (_fk > 0.001 or _nk > 0.001 or _ak > 0.001 or _rk > 0.001 or _fog_active):
-		var base := _base_fog * lerpf(1.0, 0.42, _rk) * lerpf(1.0, 0.3, _ak)
+		var base := _base_fog * lerpf(1.0, 0.24, _rk) * lerpf(1.0, 0.3, _ak)
 		var dens := lerpf(base, M_FOG if sk <= 0.0 else NIGHT_FOG, _fk) + GUST_FOG * gust * _fk
 		_env.fog_density = dens
 		var fc := _base_fog_color.lerp(Color(0.66, 0.71, 0.78), clampf(_fk * 1.3, 0.0, 1.0))

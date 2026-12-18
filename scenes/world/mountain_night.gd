@@ -44,6 +44,8 @@ func build() -> void:
 	_build_poles()
 	_build_ice()
 	_build_ledge_lights()
+	var outcrops := preload("res://scenes/world/summit_rocks.gd").new()
+	outcrops.trail(self, mtn)
 	mtn.sign_at(Vector3(M.BX - 6.0, M.SH_Y, M.SH_ZN + 2.0), "НОЧНАЯ ДОРОГА К СТЕНЕ — 240 м\nИди по вешкам с огоньками.\nФонарь — T. Голубой лёд — обходи:\nнаступишь — укатишься вниз!\nE — слепить снежок, Q — бросить.\nR — сорвать фонарь другу.", Color(0.95, 0.85, 0.5))
 	GATE.make(self, Vector3(M.BX, M.SH_Y, (M.SH_ZS + M.SH_ZN) * 0.5))
 	var L := M.road_len()
@@ -114,6 +116,8 @@ func _build_poles() -> void:
 	bnd.height = 0.22
 	bnd.radial_segments = 6
 	bnd.rings = 1
+	var flags := SurfaceTool.new()
+	flags.begin(Mesh.PRIMITIVE_TRIANGLES)
 	var xr: Array = []
 	var xb: Array = []
 	var xg: Array = []
@@ -124,8 +128,15 @@ func _build_poles() -> void:
 		var dir := M.road_dir(s)
 		var lat := Vector3(-dir.z, 0.0, dir.x).normalized()
 		var side := 1.0 if k % 2 == 0 else -1.0
-		var p := c + lat * side * (M.ROAD_HALF + 0.25)
+		var p := c + lat * side * (M.ROAD_HALF - 0.38)
 		p.y = mtn._gy(p.x, p.z)
+		# Вымпелы с отражающей полосой отмечают границу тропы в снегу.
+		for panel in 7:
+			for corner in [Vector2(0,0), Vector2(1,0), Vector2(0,1), Vector2(0,1), Vector2(1,0), Vector2(1,1)]:
+				var u: float = (panel + corner.x) / 7.0
+				flags.set_uv(Vector2(u, corner.y))
+				flags.set_normal(Vector3.BACK)
+				flags.add_vertex(p + Vector3(-u * 0.94, 1.45 + (corner.y - 0.5) * (0.36 - 0.29 * u), -u * 0.24))
 		xr.append(p + Vector3.UP * 0.85)
 		xb.append(p + Vector3.UP * 1.25)
 		xg.append(p + Vector3.UP * 1.78)
@@ -133,6 +144,14 @@ func _build_poles() -> void:
 			_omni(p + Vector3.UP * 1.8, Color(1.0, 0.65, 0.3), 0.9, 7.0)
 		k += 1
 		s += POLE_STEP
+	var strips := MeshInstance3D.new()
+	strips.mesh = flags.commit()
+	var cloth := ShaderMaterial.new()
+	cloth.shader = preload("res://shaders/peak_pennants.gdshader")
+	strips.material_override = cloth
+	strips.visibility_range_end = 145.0
+	strips.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(strips)
 	_mm(cyl, rod, xr, 120.0)
 	_mm(bnd, band, xb, 120.0)
 	_mm(sph, _glow(Color(1.0, 0.6, 0.15), 3.0), xg, 400.0)
@@ -171,6 +190,8 @@ func _build_ledge_lights() -> void:
 func _build_ice() -> void:
 	var sm := ShaderMaterial.new()
 	sm.shader = load("res://shaders/peak_ice.gdshader")
+	sm.set_shader_parameter("tint", Color(0.48, 0.83, 0.98))
+	sm.set_shader_parameter("glow", 0.105)
 	for kv in [["tex_color", "ice_color.jpg"], ["tex_normal", "ice_normal.png"], ["tex_rough", "ice_rough.jpg"]]:
 		var p: String = PK + "tex/" + String(kv[1])
 		if ResourceLoader.exists(p):
@@ -184,13 +205,12 @@ func _build_ice() -> void:
 		var ctr := float(r[2])
 		var prev: Array = []
 		var s := s0
-		while s <= s1 + 0.01:
+		while true:
 			var c := M.road_at(s)
 			var dir := M.road_dir(s)
 			var lat := Vector3(-dir.z, 0.0, dir.x).normalized()
 			# край неровный, к концам пятно сужается (лёд «натёк» языками)
-			var ends := smoothstep(0.0, 3.0, s - s0) * smoothstep(0.0, 3.0, s1 - s)
-			var hw := float(r[3]) * (0.55 + 0.45 * ends) * (1.0 + 0.07 * sin(s * 1.3) + 0.04 * sin(s * 3.7))
+			var hw := M.ice_width(r, s)
 			var row: Array = []
 			for k in 5:
 				var q := c + lat * (ctr - hw + 2.0 * hw * k / 4.0)
@@ -203,8 +223,11 @@ func _build_ice() -> void:
 						st.set_uv(Vector2((q2 as Vector3).x, (q2 as Vector3).z) * 0.22)
 						st.add_vertex(q2)
 			prev = row
-			s += 1.5
+			if s >= s1:
+				break
+			s = minf(s + 0.64, s1)
 	st.generate_tangents()
+	st.index()
 	var mi := MeshInstance3D.new()
 	mi.mesh = st.commit()
 	mi.material_override = sm
@@ -637,7 +660,7 @@ func hint(me: Node3D) -> String:
 	if has_ball.has(int(me.peer_id)):
 		return "Снежок в руке — Q: бросить (целься камерой)"
 	if M.on_road(p, 1.0):
-		var rn := M.road_near(p.x, p.z, 6.0)
+		var rn := M.road_near(p.x, p.z, M.ROAD_HALF + 1.0)
 		if M.ice_at(p.x, p.z):
 			return "ЛЁД! Не удержаться — качусь вниз"
 		if rn.x != INF and M.road_icy(rn.z + 6.0):

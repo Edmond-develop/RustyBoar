@@ -63,6 +63,7 @@ var _trail: GPUParticles3D
 var _burst: GPUParticles3D
 var _ice_burst: GPUParticles3D
 var _light: OmniLight3D
+var _eye_light: OmniLight3D
 
 
 func _ready() -> void:
@@ -88,6 +89,10 @@ func _ready() -> void:
 #  Вид
 # ---------------------------------------------------------------------------
 
+static var _shared_mats := {}
+static var _sph_cache := {}
+static var _cyl_cache := {}
+
 func _mat(c: Color, rough := 0.85, emit := Color.BLACK, e := 0.0) -> StandardMaterial3D:
 	var m := StandardMaterial3D.new()
 	m.albedo_color = c
@@ -99,45 +104,64 @@ func _mat(c: Color, rough := 0.85, emit := Color.BLACK, e := 0.0) -> StandardMat
 	return m
 
 
+func _shared_mat(key: String, c: Color, rough := 0.85, metal := 0.0, emit := Color.BLACK, e := 0.0) -> StandardMaterial3D:
+	if _shared_mats.has(key):
+		return _shared_mats[key]
+	var m := _mat(c, rough, emit, e)
+	m.metallic = metal
+	_shared_mats[key] = m
+	return m
+
+
 func _sph(parent: Node3D, r: float, pos: Vector3, m: Material, sc := Vector3.ONE) -> MeshInstance3D:
-	var s := SphereMesh.new()
-	s.radius = r
-	s.height = r * 2.0
-	s.radial_segments = 12
-	s.rings = 6
+	var rk := roundi(r * 1000.0)
+	var s: SphereMesh = _sph_cache.get(rk)
+	if s == null:
+		s = SphereMesh.new()
+		s.radius = r
+		s.height = r * 2.0
+		s.radial_segments = 10
+		s.rings = 5
+		_sph_cache[rk] = s
 	var mi := MeshInstance3D.new()
 	mi.mesh = s
 	mi.material_override = m
 	mi.position = pos
 	mi.scale = sc
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mi.visibility_range_end = 135.0
 	parent.add_child(mi)
 	return mi
 
 
 func _cyl(parent: Node3D, rt: float, rb: float, h: float, pos: Vector3, m: Material, rot := Vector3.ZERO) -> MeshInstance3D:
-	var c := CylinderMesh.new()
-	c.top_radius = rt
-	c.bottom_radius = rb
-	c.height = h
-	c.radial_segments = 8
-	c.rings = 1
+	var ck := Vector3i(roundi(rt * 1000.0), roundi(rb * 1000.0), roundi(h * 1000.0))
+	var c: CylinderMesh = _cyl_cache.get(ck)
+	if c == null:
+		c = CylinderMesh.new()
+		c.top_radius = rt
+		c.bottom_radius = rb
+		c.height = h
+		c.radial_segments = 8
+		c.rings = 1
+		_cyl_cache[ck] = c
 	var mi := MeshInstance3D.new()
 	mi.mesh = c
 	mi.material_override = m
 	mi.position = pos
 	mi.rotation = rot
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mi.visibility_range_end = 135.0
 	parent.add_child(mi)
 	return mi
 
 
 func _build() -> void:
 	# тёмный металлический каркас, облепленный слежавшимся снегом и льдом — хорошо видно на белом
-	var snow := _mat(Color(0.86, 0.91, 0.98), 0.95)
-	var metal := _mat(Color(0.2, 0.23, 0.28), 0.4)
-	metal.metallic = 0.75
-	var ice := _mat(Color(0.45, 0.75, 0.98), 0.12, Color(0.15, 0.45, 0.85), 0.6)
-	var rust := _mat(Color(0.5, 0.27, 0.14), 0.7)
-	rust.metallic = 0.6
+	var snow := _shared_mat("snow", Color(0.86, 0.91, 0.98), 0.95)
+	var metal := _shared_mat("metal", Color(0.2, 0.23, 0.28), 0.4, 0.75)
+	var ice := _shared_mat("ice", Color(0.45, 0.75, 0.98), 0.12, 0.0, Color(0.15, 0.45, 0.85), 0.6)
+	var rust := _shared_mat("rust", Color(0.5, 0.27, 0.14), 0.7, 0.6)
 	_eye_mat = _mat(Color(0.4, 0.95, 1.0), 0.3, Color(0.3, 0.9, 1.0), 6.0)
 	_core_mat = _mat(Color(0.3, 0.7, 1.0), 0.2, Color(0.2, 0.6, 1.0), 3.0)
 	_vis = Node3D.new()
@@ -195,6 +219,9 @@ func _build() -> void:
 	_light.light_color = Color(0.4, 0.85, 1.0)
 	_light.light_energy = 0.6
 	_light.omni_range = 3.0
+	_light.distance_fade_enabled = true
+	_light.distance_fade_begin = 24.0
+	_light.distance_fade_length = 8.0
 	_light.position = Vector3(0, 1.1, -0.3)
 	_vis.add_child(_light)
 	# гнездо: сугроб, из которого светятся глаза
@@ -214,12 +241,15 @@ func _build() -> void:
 	var ant_m := _mat(Color(0.2, 0.23, 0.28), 0.4)
 	_cyl(_nest, 0.015, 0.015, 0.6, Vector3(0.35, 0.95, 0.1), ant_m, Vector3(0, 0, -0.3))
 	_sph(_nest, 0.05, Vector3(0.44, 1.25, 0.1), _core_mat)
-	var eye_l := OmniLight3D.new()
-	eye_l.light_color = Color(0.4, 0.9, 1.0)
-	eye_l.light_energy = 1.2
-	eye_l.omni_range = 2.5
-	eye_l.position = Vector3(0, 0.45, -1.3)
-	_nest.add_child(eye_l)
+	_eye_light = OmniLight3D.new()
+	_eye_light.light_color = Color(0.4, 0.9, 1.0)
+	_eye_light.light_energy = 1.2
+	_eye_light.omni_range = 2.5
+	_eye_light.distance_fade_enabled = true
+	_eye_light.distance_fade_begin = 22.0
+	_eye_light.distance_fade_length = 8.0
+	_eye_light.position = Vector3(0, 0.45, -1.3)
+	_nest.add_child(_eye_light)
 	_trail = FX.particles(Color(0.95, 0.97, 1.0, 0.7), 16, 0.6, 0.08, 0.3, 1.0, Vector3(0, -2, 0), 60.0, false)
 	add_child(_trail)
 	_burst = FX.particles(Color(0.95, 0.97, 1.0, 0.95), 60, 1.1, 0.16, 2.5, 7.0, Vector3(0, -9, 0), 180.0, true)
@@ -336,6 +366,8 @@ func _srv_hit(vel: Vector3, by: int, dmg: int) -> void:
 # ---------------------------------------------------------------------------
 
 func _physics_process(delta: float) -> void:
+	if dormant:
+		return
 	_t += delta
 	_st_t += delta
 	if multiplayer.is_server():
@@ -351,7 +383,9 @@ func _physics_process(delta: float) -> void:
 			global_position = global_position.lerp(_net_pos, clampf(delta * 12.0, 0.0, 1.0)) \
 				if global_position.distance_to(_net_pos) < 6.0 else _net_pos
 			_vis.rotation.y = lerp_angle(_vis.rotation.y, _net_yaw, clampf(delta * 10.0, 0.0, 1.0))
-	_animate(delta)
+	var cam := get_viewport().get_camera_3d()
+	if cam != null and cam.global_position.distance_squared_to(global_position) < 5625.0 and (_vis.visible or _nest.visible):
+		_animate(delta)
 
 
 @rpc("authority", "call_remote", "unreliable_ordered")
@@ -575,12 +609,17 @@ func _set_state(s: int, tid: int, _aux: int) -> void:
 
 func set_dormant(v: bool) -> void:
 	dormant = v
+	set_physics_process(not v)
 	_apply_state_visual()
 
 
 func _apply_state_visual() -> void:
 	_vis.visible = state not in [S.NEST, S.DEAD]
 	_nest.visible = state in [S.NEST, S.EMERGE] and not dormant
+	if _light:
+		_light.visible = _vis.visible
+	if _eye_light:
+		_eye_light.visible = _nest.visible
 	_nest.global_position = home + Vector3.UP * 0.2
 	# глаза смотрят на тропу
 	var to_path := Vector3(AvalancheLayout.center_x(AvalancheLayout.s_of(home.z)) - home.x, 0.0, 0.0)

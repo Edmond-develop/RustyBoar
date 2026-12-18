@@ -5,20 +5,18 @@ extends Node3D
 ##    потом повороты. На поворотах — тур из камней и указатель со стрелкой.
 ##    В самой густой метели вешки соединены леером — за него можно держаться.
 ##  * Метель (waste_storm.gd) крепчает к середине: видно на пару вешек вперёд, ветер сносит,
-##    порывы уносят назад и вбок. Спасает: присесть, держаться за вешку/леер, укрыться за скалой,
-##    держаться вместе (рядом с другом или в связке верёвкой).
-##  * Вне тропы под снегом — трещины (crevasse_lid.gd): шагнул на пласт — провалился.
+##    порывы уносят назад и вбок. В порыв нужно укрыться в лагере или за скалой.
+##  * Вне тропы открытые овраги. Снизу товарища вытягивают верёвкой.
 ##  * У тропы — скалы-укрытия; посередине — брошенный лагерь экспедиции (контрольная точка,
 ##    жаровня, вездеход, радиомачта с огнём, стена из снежных блоков); ближе к концу — метеобудка.
 ##  * Вокруг — ледяные монолиты, валуны, следы прошлой экспедиции (нарты, бочки, замёрзший дрон…).
-## План (тропа, трещины, укрытия, лагерь) — в waste_layout.gd, одинаковый у всех игроков.
+## План (тропа, овраги, укрытия, лагерь) — в waste_layout.gd, одинаковый у всех игроков.
 
 const W := preload("res://scenes/world/waste_layout.gd")
 const ICE_SHADER := preload("res://shaders/pressure_ice.gdshader")
 const ROCKS := preload("res://scenes/world/canyon_rocks.gd")
-const LID := preload("res://scenes/world/crevasse_lid.gd")
 const CHECKPOINT := preload("res://scenes/world/checkpoint.gd")
-const HEATER := preload("res://scenes/world/heat_source.gd")
+const HEATER := preload("res://scenes/world/waste_fire.gd")
 const STORM := preload("res://scenes/world/waste_storm.gd")
 const FALSE_LIGHTS := preload("res://scenes/world/false_lights.gd")
 const CABIN := preload("res://scenes/world/camp_cabin.gd")
@@ -27,7 +25,6 @@ const BAND := 160.0                ## куски по z (для отсечени
 var poles := PackedVector3Array()  ## основания вешек
 var ropes: Array = []              ## леер: [a, b] (точки на высоте рук)
 var storm: Node
-var lids: Array = []
 var camp_pos := Vector3.ZERO
 var cabin: Node3D                  ## camp_cabin.gd — избушка и двор
 var hut_pos := Vector3.ZERO
@@ -41,6 +38,7 @@ var _shelter_body: StaticBody3D
 var _rock_meshes: Array = []
 var _blinks: Array = []            ## [материал, фаза]
 var _spinners: Array = []          ## [узел, скорость]
+var _last_signal := -1
 var _t := 0.0
 
 
@@ -60,10 +58,12 @@ func _ready() -> void:
 	_poles()
 	_turn_marks()
 	_shelters()
-	_cracks()
+	_ravine_rims()
 	_warm_points()
 	_camp()
 	_hut()
+	# Исходное состояние генератора декора. Число укрытий не должно двигать валуны и обломки.
+	_rng.state = -4471584517437059894
 	_monoliths()
 	_boulders()
 	_rime_trees()
@@ -84,6 +84,17 @@ func _ready() -> void:
 
 func _process(delta: float) -> void:
 	_t += delta
+	# Все метки используют один материал. Цвет меняется только при смене фазы.
+	if storm and storm.signal_phase != _last_signal:
+		_last_signal = storm.signal_phase
+		var marker := mat("shelter") as StandardMaterial3D
+		var color := Color(0.005, 0.98, 0.34)
+		if _last_signal == 1:
+			color = Color(1.0, 0.36, 0.002)
+		elif _last_signal >= 2:
+			color = Color(1.0, 0.01, 0.002)
+		marker.albedo_color = color
+		marker.emission = color
 	for b in _blinks:
 		var m: StandardMaterial3D = b[0]
 		m.emission_energy_multiplier = 0.4 + 5.0 * maxf(sin(_t * 2.4 + float(b[1])), 0.0)
@@ -134,6 +145,7 @@ func mat(key: String) -> Material:
 		_:
 			var s := StandardMaterial3D.new()
 			var spec: Array = {
+				"shelter": [Color(0.08, 0.94, 0.74), 0.4, 0.0, Color(0.005, 0.98, 0.34), 1.65],
 				"pole_red": [Color(0.85, 0.12, 0.1), 0.5, 0.1, Color(0, 0, 0), 0.0],
 				"pole_white": [Color(0.92, 0.92, 0.9), 0.5, 0.1, Color(0, 0, 0), 0.0],
 				"lamp": [Color(1.0, 0.6, 0.2), 0.3, 0.0, Color(1.0, 0.5, 0.12), 3.2],
@@ -167,6 +179,18 @@ func mat(key: String) -> Material:
 				"bone": [Color(0.85, 0.83, 0.76), 0.7, 0.0, Color(0, 0, 0), 0.0],
 				"drone": [Color(0.75, 0.48, 0.12), 0.5, 0.5, Color(0, 0, 0), 0.0],
 			}.get(key, [Color(0.6, 0.6, 0.6), 0.7, 0.0, Color(0, 0, 0), 0.0])
+			if key == "shelter":
+				# Цвет не вымывается белым туманом вблизи, вдали метки исчезают.
+				s.disable_fog = true
+				s.distance_fade_mode = BaseMaterial3D.DISTANCE_FADE_PIXEL_DITHER
+				s.distance_fade_min_distance = 55.0
+				s.distance_fade_max_distance = 28.0
+			if key == "shelter":
+				# Цвет не вымывается белым туманом вблизи, вдали метки исчезают.
+				s.disable_fog = true
+				s.distance_fade_mode = BaseMaterial3D.DISTANCE_FADE_PIXEL_DITHER
+				s.distance_fade_min_distance = 55.0
+				s.distance_fade_max_distance = 28.0
 			s.albedo_color = spec[0]
 			s.roughness = spec[1]
 			s.metallic = spec[2]
@@ -403,67 +427,73 @@ func _turn_marks() -> void:
 #  Скалы-укрытия у тропы
 # ---------------------------------------------------------------------------
 
+var shelter_spots := PackedVector3Array()
+
+
 func _shelters() -> void:
 	for sh in W.shelters():
 		var c: Vector2 = sh[0]
 		var r: float = sh[1]
+		var spot: Vector2 = sh[2]
 		var base := _v3(c, -0.6)
-		var yaw := _rng.randf() * TAU
+		var wd := (spot - c).normalized()
+		var yaw := atan2(wd.x, wd.y) + _rng.randf_range(-0.2, 0.2)
 		rock(base + Vector3(0, r * 0.55, 0), Vector3(r, r * 1.25, r * 0.85), yaw, "rock", _shelter_body)
-		for k in _rng.randi_range(2, 3):
-			var a := yaw + _rng.randf_range(-1.6, 1.6)
-			var rr := r * _rng.randf_range(0.4, 0.65)
-			var q := c + Vector2(cos(a), sin(a)) * (r * 0.9 + rr * 0.6)
+		# Осыпи с внешнего края, чтобы подход к безопасной стороне оставался свободным.
+		var outer := (spot - W.point_at(sh[3])).normalized()
+		for k in 2:
+			var rr := r * _rng.randf_range(0.4, 0.62)
+			var q := c + outer.rotated(-0.55 if k == 0 else 0.55) * (r + rr * 0.42)
 			rock(_v3(q, -0.3) + Vector3(0, rr * 0.4, 0), Vector3(rr, rr * 0.9, rr), _rng.randf() * TAU, "rock", _shelter_body)
+		shelter_spots.append(_v3(spot))
+		# Парные световозвращающие полосы видны в метели. Общая геометрия, без ламп и коллизий.
+		var stake := _v3(spot - wd * 1.25)
+		cyl(0.075, 0.09, 2.7, stake + Vector3.UP * 1.25, Basis(), "dark", 6)
+		for y in [2.0, 2.44]:
+			cyl(0.16, 0.16, 0.3, stake + Vector3.UP * y, Basis(), "shelter", 8)
 
 
-## Костры у скал на полпути между огнями (лагерем и будкой) — отогреться от мороза
+## Костёр сбоку от места ожидания: можно оттаивать во время порыва.
 var warm_spots := PackedVector3Array()
 
 func _warm_points() -> void:
-	for s in [W.length() * 0.3, W.length() * 0.665]:
+	for s in [0.19, 0.30, 0.40, 0.515, 0.665, 0.78, 0.91]:
 		var best: Array = []
-		var bd := 1e9
+		var bd := INF
 		for sh in W.shelters():
-			var d: float = absf(W.path_s(sh[0].x, sh[0].y) - s)
+			var d := absf(float(sh[3]) - W.length() * s)
 			if d < bd:
 				bd = d
 				best = sh
 		if best.is_empty():
 			continue
-		var c: Vector2 = best[0]
-		var wd := W.wind_dir(c.y)
-		var q := c + wd * (float(best[1]) + 1.8)          # с подветренной стороны скалы
-		var pos := _v3(q, 0.0)
-		var hs := Node3D.new()
-		hs.set_script(HEATER)
+		var spot: Vector2 = best[2]
+		var side := (spot - (best[0] as Vector2)).normalized().orthogonal()
+		if side.dot(spot - W.point_at(best[3])) < 0.0:
+			side = -side
+		var pos := _v3(spot + side * 2.45)
+		var hs := HEATER.new()
 		hs.name = "WasteFire%d" % warm_spots.size()
 		hs.position = pos
 		add_child(hs)
 		warm_spots.append(pos)
-		# дрова и обломок нарты вокруг
-		for k in 3:
-			var a := TAU * k / 3.0 + 0.5
-			beam(pos + Vector3(cos(a) * 0.9, 0.08, sin(a) * 0.9), pos + Vector3(cos(a + 0.6) * 1.3, 0.12, sin(a + 0.6) * 1.3), 0.07, "wood_dark", 5)
 
 
-# ---------------------------------------------------------------------------
-#  Скрытые трещины
-# ---------------------------------------------------------------------------
-
-func _cracks() -> void:
-	var i := 0
-	for cr in W.cracks():
-		var lid := StaticBody3D.new()
-		lid.set_script(LID)
-		lid.name = "Crevasse%d" % i
-		lid.set("a", cr[0])
-		lid.set("b", cr[1])
-		lid.set("half_width", cr[2])
-		lid.set("top_y", cr[3])
-		add_child(lid)
-		lids.append(lid)
-		i += 1
+## Вкрапления голубого льда у кромки, в существующих пакетах декора, без коллизий.
+func _ravine_rims() -> void:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 78331
+	for cut in W.ravines():
+		var a: Vector2 = cut[0]
+		var b: Vector2 = cut[1]
+		var side := (b - a).normalized().orthogonal()
+		for sign_side in [-1.0, 1.0]:
+			for k in 4:
+				var t := (k + rng.randf_range(0.15, 0.85)) / 4.0
+				var q: Vector2 = a.lerp(b, t) + side * sign_side * (float(cut[2]) + rng.randf_range(0.25, 1.15))
+				var basis := yaw_b(side.angle() * -1.0 + rng.randf_range(-0.3, 0.3))
+				var sc := Vector3(0.64, rng.randf_range(0.34, 0.86), rng.randf_range(0.72, 1.8))
+				put(_rock_meshes[1], Transform3D(basis * Basis.from_scale(sc), _v3(q, -0.17)), "rock" if k % 3 != 0 else "ice")
 
 
 # ---------------------------------------------------------------------------
@@ -603,6 +633,7 @@ func _hut() -> void:
 	hs.set_script(HEATER)
 	hs.name = "HutHeater"
 	hs.position = c + b * Vector3(0, 0, 2.6)
+	hs.position.y = ground(hs.position.x, hs.position.z)
 	add_child(hs)
 	var cp := Area3D.new()
 	cp.set_script(CHECKPOINT)
@@ -632,7 +663,7 @@ func _free_spot(min_path: float, max_path: float, clear: float) -> Vector2:
 		var pd := W.path_dist(q.x, q.y)
 		if pd < min_path or pd > max_path:
 			continue
-		if W.crack_dist(q.x, q.y) < clear:
+		if W.ravine_dist(q.x, q.y) < clear:
 			continue
 		if q.distance_to(W.camp()) < 24.0 + clear or q.distance_to(W.hut()) < 16.0 + clear:
 			continue
@@ -740,7 +771,7 @@ func _relics() -> void:
 		var sd := W.side_at(s)
 		var sgn := 1.0 if kind % 2 == 0 else -1.0
 		var q := p + sd * sgn * _rng.randf_range(5.5, 8.0)
-		if W.crack_dist(q.x, q.y) > 4.0 and q.distance_to(W.camp()) > 26.0 and q.distance_to(W.hut()) > 14.0:
+		if W.ravine_dist(q.x, q.y) > 4.0 and q.distance_to(W.camp()) > 26.0 and q.distance_to(W.hut()) > 14.0:
 			var g := _v3(q)
 			var yaw := _rng.randf() * TAU
 			match kind % 6:

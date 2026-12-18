@@ -8,8 +8,8 @@ render_mode blend_mix, depth_draw_never, cull_disabled, unshaded, shadows_disabl
 //  * вглубь трещина тускнеет и голубеет — её «видно сквозь толщу льда».
 // Цвет экземпляра: .a — насколько трещина заметна (растёт с уровнем), .r — случайный узор.
 
-uniform vec3 silver : source_color = vec3(0.88, 0.95, 1.0);
-uniform vec3 deep_tint : source_color = vec3(0.3, 0.55, 0.8);
+uniform vec3 silver : source_color = vec3(0.78, 0.90, 0.98);
+uniform vec3 deep_tint : source_color = vec3(0.24, 0.48, 0.72);
 
 float hash1(vec2 p) {
 	return fract(sin(dot(p, vec2(41.3, 289.1))) * 15731.743);
@@ -35,11 +35,11 @@ void fragment() {
 	float fine = vnoise(vec2(u * 140.0 + v * 9.0, v * 5.0 + seed));
 	// вглубь — тусклее
 	float depth_fade = pow(1.0 - clamp(v, 0.0, 1.0), 0.9);
-	// блик: вдоль трещины ярко, сверху — пелена
+	// блик: вдоль трещины умеренно, без резкого мерцания
 	float facing = abs(dot(NORMAL, VIEW));
 	float glint = pow(1.0 - facing, 3.0);
-	float a = (0.28 + 0.55 * feather + 0.15 * fine) * depth_fade + glint * 0.8 * (1.0 - v * 0.6);
+	float a = (0.28 + 0.52 * feather + 0.15 * fine) * depth_fade + glint * 0.32 * (1.0 - v * 0.6);
 	a *= ends * COLOR.a;
-	ALBEDO = mix(deep_tint, silver, clamp(1.0 - v * 0.85 + feather * 0.25 + glint * 0.3, 0.0, 1.0));
+	ALBEDO = mix(deep_tint, silver, clamp(0.85 - v * 0.72 + feather * 0.22 + glint * 0.15, 0.0, 1.0));
 	ALPHA = clamp(a, 0.0, 0.95);
 }

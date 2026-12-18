@@ -6,8 +6,8 @@ extends Control
 ##    чертой 70%; в глыбе по ней бежит золотая дуга — сколько льда откололи;
 ##  * когда несёшь груз, справа появляется тонкий уровень с пузырьком — УСТОЙЧИВОСТЬ.
 ## Когда всё в порядке, значок почти прозрачный; меняется что-то — вспыхивает.
-## Шаг 108: рисуется в свою текстуру (SubViewport) и перерисовывается, только когда что-то изменилось —
-## раньше сотни мелких дуг рисовались заново каждый кадр (~200 вызовов отрисовки), теперь — одна картинка.
+## Дуги и свечение рисуются одним проходом SDF-шейдера (без SubViewport — без просадок на D3D12),
+## поверх при необходимости дорисовываются текст, иконки и полоска устойчивости.
 
 var player: Node
 
@@ -18,6 +18,137 @@ const R_ST := 43.0
 const R_FR := 35.0
 const A0 := PI * 0.75          ## дуги начинаются слева внизу …
 const SWEEP := PI * 1.5        ## … и идут по часовой на 270°
+
+const GAUGE_SHADER := """
+shader_type canvas_item;
+
+uniform vec2 panel_size = vec2(240.0, 128.0);
+uniform vec2 center = vec2(62.0, 64.0);
+uniform float alpha = 0.4;
+uniform float hp = 1.0;
+uniform float st = 1.0;
+uniform float fr = 0.0;
+uniform float br = 0.0;
+uniform float frozen = 0.0;
+uniform float doom_frost = 0.7;
+uniform vec3 hc = vec3(0.45, 1.0, 0.6);
+uniform vec3 sc = vec3(1.0, 0.86, 0.55);
+uniform vec3 fc = vec3(0.55, 0.85, 1.0);
+
+const float A0 = 2.35619449;
+const float SWEEP = 4.71238898;
+const float R_HP = 52.0;
+const float R_ST = 43.0;
+const float R_FR = 35.0;
+
+vec4 blend_over(vec4 dst, vec4 src) {
+	vec3 pm = src.rgb * src.a;
+	return vec4(pm + dst.rgb * (1.0 - src.a), src.a + dst.a * (1.0 - src.a));
+}
+
+vec2 arc_dist(vec2 d, float r, float v0, float v1) {
+	float mid = A0 + 0.5 * (v0 + v1) * SWEEP;
+	float half_a = 0.5 * (v1 - v0) * SWEEP;
+	float cm = cos(mid);
+	float sm = sin(mid);
+	vec2 q = vec2(d.x * cm + d.y * sm, abs(-d.x * sm + d.y * cm));
+	float ang = atan(q.y, q.x);
+	float dr = abs(length(d) - r);
+	float da = (ang - half_a) * r;
+	return vec2(dr, da);
+}
+
+vec4 stroke_arc(vec4 dst, vec2 d, float r, float v0, float v1, float w, vec4 col) {
+	if (v1 <= v0 + 0.001 || col.a <= 0.001) return dst;
+	vec2 ad = arc_dist(d, r, v0, v1);
+	float sd = max(ad.x - w * 0.5, ad.y);
+	float cov = 1.0 - smoothstep(-0.6, 0.6, sd);
+	return cov > 0.001 ? blend_over(dst, vec4(col.rgb, col.a * cov)) : dst;
+}
+
+vec4 glow_arc(vec4 dst, vec2 d, float r, float v0, float v1, float w, vec4 col) {
+	if (v1 <= v0 + 0.001 || col.a <= 0.001) return dst;
+	vec2 ad = arc_dist(d, r, v0, v1);
+	float sd_g2 = max(ad.x - (w + 6.0) * 0.5, ad.y - 2.0);
+	float sd_g1 = max(ad.x - (w + 2.5) * 0.5, ad.y - 0.8);
+	float sd_c = max(ad.x - w * 0.5, ad.y);
+	float c2 = 1.0 - smoothstep(-0.7, 0.7, sd_g2);
+	float c1 = 1.0 - smoothstep(-0.6, 0.6, sd_g1);
+	float c0 = 1.0 - smoothstep(-0.55, 0.55, sd_c);
+	if (c2 > 0.001) dst = blend_over(dst, vec4(col.rgb, col.a * 0.18 * c2));
+	if (c1 > 0.001) dst = blend_over(dst, vec4(col.rgb, col.a * 0.35 * c1));
+	if (c0 > 0.001) dst = blend_over(dst, vec4(col.rgb, col.a * c0));
+	return dst;
+}
+
+vec4 draw_tick(vec4 dst, vec2 d, float r, float v, float len, float w, vec4 col) {
+	float a = A0 + clamp(v, 0.0, 1.0) * SWEEP;
+	float ca = cos(a);
+	float sa = sin(a);
+	vec2 q = vec2(d.x * ca + d.y * sa - r, abs(-d.x * sa + d.y * ca));
+	float sd = max(abs(q.x) - len * 0.5, q.y - w * 0.5);
+	float cov = 1.0 - smoothstep(-0.55, 0.55, sd);
+	return cov > 0.001 ? blend_over(dst, vec4(col.rgb, col.a * cov)) : dst;
+}
+
+void fragment() {
+	vec2 p = UV * panel_size;
+	vec2 d = p - center;
+	float dist = length(d);
+	if (dist > R_HP + 14.0 || alpha <= 0.002) {
+		COLOR = vec4(0.0);
+	} else {
+		vec4 out_pm = vec4(0.0);
+		vec3 bg = vec3(0.02, 0.03, 0.05);
+		out_pm = blend_over(out_pm, vec4(bg, 0.22 * alpha * (1.0 - smoothstep(R_HP + 9.4, R_HP + 10.6, dist))));
+		out_pm = blend_over(out_pm, vec4(bg, 0.30 * alpha * (1.0 - smoothstep(R_HP + 6.4, R_HP + 7.6, dist))));
+		out_pm = blend_over(out_pm, vec4(bg, 0.35 * alpha * (1.0 - smoothstep(R_FR - 6.6, R_FR - 5.4, dist))));
+		float ring = 1.0 - smoothstep(-0.6, 0.6, abs(dist - (R_HP + 7.5)) - 0.5);
+		if (ring > 0.001) out_pm = blend_over(out_pm, vec4(1.0, 1.0, 1.0, 0.1 * alpha * ring));
+
+		vec4 track = vec4(1.0, 1.0, 1.0, 0.12 * alpha);
+		out_pm = stroke_arc(out_pm, d, R_HP, 0.0, 1.0, 5.0, track);
+		out_pm = stroke_arc(out_pm, d, R_ST, 0.0, 1.0, 3.0, track);
+		out_pm = stroke_arc(out_pm, d, R_FR, 0.0, 1.0, 3.0, track);
+
+		// HP segments (20) — проверяем только 3 ближайших по углу сегмента
+		if (hp > 0.001 && abs(dist - R_HP) < 8.0) {
+			float mid0 = A0 + 0.5 * SWEEP;
+			vec2 q0 = vec2(d.x * cos(mid0) + d.y * sin(mid0), -d.x * sin(mid0) + d.y * cos(mid0));
+			float ang0 = atan(q0.y, q0.x);
+			float u = (ang0 + 0.5 * SWEEP) / SWEEP;
+			int kc = clamp(int(floor(u * 20.0)), 0, 19);
+			for (int off = -1; off <= 1; off++) {
+				int k = kc + off;
+				if (k < 0 || k >= 20) continue;
+				float v0 = float(k) / 20.0 + 0.006;
+				float v1 = min(float(k + 1) / 20.0 - 0.006, hp);
+				out_pm = glow_arc(out_pm, d, R_HP, v0, v1, 5.0, vec4(hc, alpha));
+			}
+		}
+
+		if (st > 0.001 && abs(dist - R_ST) < 6.0) {
+			out_pm = glow_arc(out_pm, d, R_ST, 0.0, st, 3.0, vec4(sc, alpha));
+		}
+		if (fr > 0.001 && abs(dist - R_FR) < 6.0) {
+			out_pm = glow_arc(out_pm, d, R_FR, 0.0, fr, 3.0, vec4(fc, alpha));
+		}
+		if (frozen > 0.5 && br > 0.001 && abs(dist - R_FR) < 6.0) {
+			out_pm = glow_arc(out_pm, d, R_FR, 0.0, br, 3.0, vec4(1.0, 0.8, 0.3, alpha));
+		}
+		if (abs(dist - R_FR) < 6.0) {
+			vec4 tk = vec4(0.85, 0.95, 1.0, 0.55 * alpha);
+			out_pm = draw_tick(out_pm, d, R_FR, 0.25, 7.0, 1.4, tk);
+			out_pm = draw_tick(out_pm, d, R_FR, 0.50, 7.0, 1.4, tk);
+			out_pm = draw_tick(out_pm, d, R_FR, 0.75, 7.0, 1.4, tk);
+			out_pm = draw_tick(out_pm, d, R_FR, doom_frost, 9.0, 2.2, vec4(1.0, 0.3, 0.25, 0.9 * alpha));
+		}
+		COLOR = vec4(out_pm.rgb / max(out_pm.a, 1e-4), out_pm.a);
+	}
+}
+"""
+
+static var _shader: Shader
 
 var _t := 0.0
 var _hp := 1.0
@@ -31,7 +162,8 @@ var _alpha := 0.4
 var _lvl := 0.0
 var _bubble := 0.0
 var _font: Font
-var _vp: SubViewport
+var _rings: ColorRect
+var _ring_mat: ShaderMaterial
 var _painter: Control
 var _sig := ""
 
@@ -53,25 +185,40 @@ func _ready() -> void:
 	offset_top = -SZ.y - 12.0
 	offset_bottom = -12.0
 	_font = ThemeDB.fallback_font
-	var box := SubViewportContainer.new()
-	box.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	box.stretch = true
-	box.set_anchors_preset(Control.PRESET_FULL_RECT)
-	var pm := CanvasItemMaterial.new()
-	pm.blend_mode = CanvasItemMaterial.BLEND_MODE_PREMULT_ALPHA
-	box.material = pm
-	add_child(box)
-	_vp = SubViewport.new()
-	_vp.transparent_bg = true
-	_vp.size = Vector2i(SZ)
-	_vp.render_target_update_mode = SubViewport.UPDATE_ONCE
-	_vp.disable_3d = true
-	box.add_child(_vp)
+	if _shader == null:
+		_shader = Shader.new()
+		_shader.code = GAUGE_SHADER
+	_ring_mat = ShaderMaterial.new()
+	_ring_mat.shader = _shader
+	_ring_mat.set_shader_parameter("panel_size", SZ)
+	_ring_mat.set_shader_parameter("center", C)
+	_rings = ColorRect.new()
+	_rings.size = SZ
+	_rings.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_rings.color = Color.WHITE
+	_rings.material = _ring_mat
+	add_child(_rings)
 	_painter = Painter.new()
 	_painter.owner_gauge = self
 	_painter.size = SZ
 	_painter.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_vp.add_child(_painter)
+	add_child(_painter)
+
+
+func _colors(frozen: bool) -> Array:
+	var hp := _hp
+	var hc := Color(1.0, 0.25, 0.2).lerp(Color(1.0, 0.78, 0.25), clampf(hp * 2.0, 0.0, 1.0)).lerp(Color(0.45, 1.0, 0.6), clampf(hp * 2.0 - 1.0, 0.0, 1.0))
+	if hp < 0.25 and fmod(_t, 0.5) < 0.25:
+		hc = hc.lightened(0.4)
+	hc = hc.lerp(Color(1, 1, 1), _hit * 0.6)
+	var exhausted := float(player._exhausted_timer) > 0.0
+	var sc := Color(1.0, 0.86, 0.55)
+	if exhausted:
+		sc = Color(1.0, 0.3, 0.25) if fmod(_t, 0.4) < 0.2 else Color(1.0, 0.55, 0.4)
+	var fc := Color(0.55, 0.85, 1.0)
+	if bool(player.doomed) and fmod(_t, 0.35) < 0.17:
+		fc = Color(0.9, 0.95, 1.0)
+	return [hc, sc, fc, exhausted, frozen]
 
 
 func _process(delta: float) -> void:
@@ -110,48 +257,52 @@ func _process(delta: float) -> void:
 	var wob := clampf(sin(_t * 1.7) * 1.4 + sin(_t * 4.3) * 0.3, -1.0, 1.0)
 	_bubble = lerpf(_bubble, clampf(inst * wob * 1.15, -1.0, 1.0), clampf(delta * 6.0, 0.0, 1.0))
 	visible = not bool(player.is_dead)
-	# перерисовать, только если на картинке что-то поменяется
+	if not visible:
+		return
+
+	var cols := _colors(frozen)
+	var hc: Color = cols[0]
+	var sc: Color = cols[1]
+	var fc: Color = cols[2]
+	if _ring_mat != null:
+		_ring_mat.set_shader_parameter("alpha", _alpha)
+		_ring_mat.set_shader_parameter("hp", _hp)
+		_ring_mat.set_shader_parameter("st", _st)
+		_ring_mat.set_shader_parameter("fr", _fr)
+		_ring_mat.set_shader_parameter("br", _br)
+		_ring_mat.set_shader_parameter("frozen", 1.0 if frozen else 0.0)
+		_ring_mat.set_shader_parameter("doom_frost", float(player.doom_frost))
+		_ring_mat.set_shader_parameter("hc", Vector3(hc.r, hc.g, hc.b))
+		_ring_mat.set_shader_parameter("sc", Vector3(sc.r, sc.g, sc.b))
+		_ring_mat.set_shader_parameter("fc", Vector3(fc.r, fc.g, fc.b))
+	if _hit > 0.01:
+		var jit := Vector2(randf_range(-1, 1), randf_range(-1, 1)) * _hit * 3.0
+		_rings.position = jit
+		_painter.position = jit
+	elif _rings.position != Vector2.ZERO:
+		_rings.position = Vector2.ZERO
+		_painter.position = Vector2.ZERO
+
+	# Текст, иконки и уровень устойчивости перерисовываются только при реальном изменении (никаких дуг/SubViewport)
 	var blink := ""
 	if _hp < 0.25:
 		blink += "h%d" % int(fmod(_t, 0.5) < 0.25)
-	if float(player._exhausted_timer) > 0.0:
+	if bool(cols[3]):
 		blink += "e%d" % int(fmod(_t, 0.4) < 0.2)
 	if bool(player.doomed):
 		blink += "d%d" % int(fmod(_t, 0.35) < 0.17)
-	var sig := "%d|%d|%d|%d|%d|%d|%d|%s|%d|%d" % [roundi(_hp * 300.0), roundi(_st * 300.0), roundi(_fr * 300.0), roundi(_br * 100.0),
-		roundi(_alpha * 120.0), roundi(_lvl * 100.0), roundi(_bubble * 100.0), blink, roundi(float(player.doom_frost) * 100.0), int(frozen)]
-	if _hit > 0.0:
-		sig += "#%d" % Engine.get_process_frames()
-	if sig != _sig and _vp != null:
+	var sig := "%d|%d|%d|%d|%s|%d|%d" % [roundi(_hp * 100.0), roundi(_alpha * 40.0),
+		roundi(_lvl * 40.0), roundi(_bubble * 60.0), blink, int(bool(cols[3])), int(bool(player.doomed))]
+	if carrying:
+		sig += "|%d" % roundi(float(player.instability) * 30.0)
+	if _hit > 0.01:
+		sig += "#%d" % roundi(_hit * 20.0)
+	if sig != _sig:
 		_sig = sig
 		_painter.queue_redraw()
-		_vp.render_target_update_mode = SubViewport.UPDATE_ONCE
-
-
-func _a(v: float) -> float:
-	return A0 + clampf(v, 0.0, 1.0) * SWEEP
 
 
 var ci: CanvasItem
-
-
-func _arc(r: float, v0: float, v1: float, col: Color, w: float) -> void:
-	if v1 - v0 <= 0.001:
-		return
-	var n := maxi(int((v1 - v0) * 48.0), 3)
-	ci.draw_arc(C, r, _a(v0), _a(v1), n, col, w, true)
-
-
-func _glow_arc(r: float, v0: float, v1: float, col: Color, w: float) -> void:
-	_arc(r, v0, v1, Color(col.r, col.g, col.b, col.a * 0.18), w + 6.0)
-	_arc(r, v0, v1, Color(col.r, col.g, col.b, col.a * 0.35), w + 2.5)
-	_arc(r, v0, v1, col, w)
-
-
-func _tick(r: float, v: float, len: float, col: Color, w := 1.5) -> void:
-	var a := _a(v)
-	var d := Vector2(cos(a), sin(a))
-	ci.draw_line(C + d * (r - len * 0.5), C + d * (r + len * 0.5), col, w, true)
 
 
 func _icon(kind: int, p: Vector2, col: Color) -> void:
@@ -182,53 +333,14 @@ func _paint(canvas: CanvasItem) -> void:
 	if player == null or not is_instance_valid(player):
 		return
 	var al := _alpha
-	var jit := Vector2(randf_range(-1, 1), randf_range(-1, 1)) * _hit * 3.0
-	ci.draw_set_transform(jit)
-	# мягкая тёмная подложка — чтобы дуги читались на снегу
-	ci.draw_circle(C, R_HP + 10.0, Color(0.02, 0.03, 0.05, 0.22 * al))
-	ci.draw_circle(C, R_HP + 7.0, Color(0.02, 0.03, 0.05, 0.3 * al))
-	ci.draw_circle(C, R_FR - 6.0, Color(0.02, 0.03, 0.05, 0.35 * al))
-	ci.draw_arc(C, R_HP + 7.5, 0.0, TAU, 64, Color(1, 1, 1, 0.1 * al), 1.0, true)
-	var track := Color(1, 1, 1, 0.12 * al)
-	_arc(R_HP, 0.0, 1.0, track, 5.0)
-	_arc(R_ST, 0.0, 1.0, track, 3.0)
-	_arc(R_FR, 0.0, 1.0, track, 3.0)
-
-	# --- КОРПУС: 20 сегментов
-	var hp := _hp
-	var hc := Color(1.0, 0.25, 0.2).lerp(Color(1.0, 0.78, 0.25), clampf(hp * 2.0, 0.0, 1.0)).lerp(Color(0.45, 1.0, 0.6), clampf(hp * 2.0 - 1.0, 0.0, 1.0))
-	if hp < 0.25 and fmod(_t, 0.5) < 0.25:
-		hc = hc.lightened(0.4)
-	hc = hc.lerp(Color(1, 1, 1), _hit * 0.6)
-	hc.a = al
-	var segs := 20
-	for k in segs:
-		var v0 := float(k) / segs + 0.006
-		var v1 := float(k + 1) / segs - 0.006
-		if v0 >= hp:
-			break
-		_glow_arc(R_HP, v0, minf(v1, hp), hc, 5.0)
-
-	# --- ПАР
-	var exhausted: bool = float(player._exhausted_timer) > 0.0
-	var sc := Color(1.0, 0.86, 0.55)
-	if exhausted:
-		sc = Color(1.0, 0.3, 0.25) if fmod(_t, 0.4) < 0.2 else Color(1.0, 0.55, 0.4)
-	sc.a = al
-	_glow_arc(R_ST, 0.0, _st, sc, 3.0)
-
-	# --- ХОЛОД
-	var fc := Color(0.55, 0.85, 1.0)
-	var doomed: bool = player.doomed
-	if doomed and fmod(_t, 0.35) < 0.17:
-		fc = Color(0.9, 0.95, 1.0)
-	fc.a = al
-	_glow_arc(R_FR, 0.0, _fr, fc, 3.0)
-	if bool(player.is_frozen):
-		_glow_arc(R_FR, 0.0, _br, Color(1.0, 0.8, 0.3, al), 3.0)
-	for v in [0.25, 0.5, 0.75]:
-		_tick(R_FR, v, 7.0, Color(0.85, 0.95, 1.0, 0.55 * al), 1.4)
-	_tick(R_FR, float(player.doom_frost), 9.0, Color(1.0, 0.3, 0.25, 0.9 * al), 2.2)
+	if al <= 0.002:
+		return
+	var cols := _colors(bool(player.is_frozen))
+	var hc: Color = cols[0]
+	var sc: Color = cols[1]
+	var fc: Color = cols[2]
+	var exhausted := bool(cols[3])
+	var doomed := bool(player.doomed)
 
 	# --- значки в нижнем промежутке между концами дуг: щиток, пар, снежинка
 	var ends := [[0, hc], [1, sc], [2, fc]]
@@ -238,7 +350,7 @@ func _paint(canvas: CanvasItem) -> void:
 		_icon(int(ends[k][0]), C + Vector2(-15.0 + k * 15.0, R_HP - 3.0), col)
 
 	# --- число в центре
-	var num := str(roundi(hp * 100.0))
+	var num := str(roundi(_hp * 100.0))
 	_text(num, C + Vector2(0, 7), 20, Color(1, 1, 1, 0.92 * al))
 	_text("корпус", C + Vector2(0, 18), 8, Color(1, 1, 1, 0.55 * al))
 	if exhausted:
@@ -266,4 +378,3 @@ func _paint(canvas: CanvasItem) -> void:
 		ci.draw_line(Vector2(bx - 7, y), Vector2(bx + 7, y), Color(lc.r, lc.g, lc.b, 0.3 * k2), 12.0, true)
 		ci.draw_line(Vector2(bx - 6, y), Vector2(bx + 6, y), lc, 6.0, true)
 		ci.draw_string(_font, Vector2(x0, y - 12), "устойчивость", HORIZONTAL_ALIGNMENT_LEFT, -1, 9, Color(1, 1, 1, 0.6 * k2))
-	ci.draw_set_transform(Vector2.ZERO)

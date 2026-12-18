@@ -13,14 +13,14 @@ const SLIDE := preload("res://scenes/world/big_slide.gd")
 const HOCKEY := preload("res://scenes/world/hockey.gd")
 
 @export var rink_grip := 0.02          ## Трение льда катка (для предметов: шайба, мяч)
-@export var z_north := 768.0
-@export var z_south := 913.0
+@export var z_north := 768.0 + IceRiver.SOUTH_SHIFT
+@export var z_south := 913.0 + IceRiver.SOUTH_SHIFT
 
 var _y := 0.0
 
 
 func _ready() -> void:
-	_y = IceRiver.river_y(840.0)
+	_y = IceRiver.river_y(840.0 + IceRiver.SOUTH_SHIFT)
 	_rink_floor()
 	var slide := Node3D.new()
 	slide.set_script(SLIDE)

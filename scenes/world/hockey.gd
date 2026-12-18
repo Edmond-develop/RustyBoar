@@ -14,7 +14,7 @@ extends Node3D
 ## Сеть: шайбу считает хост. Кто взял клюшку и у кого шайба — решает хост
 ## и рассылает всем; бросок клиент просит у хоста (_req_shot).
 
-const CENTER := Vector2(-75.0, 848.0)
+const CENTER := Vector2(-75.0, 848.0 + IceRiver.SOUTH_SHIFT)
 const HALF := Vector2(28.0, 15.0)       ## полудлина (x) и полуширина (z) поля
 const GOAL_HALF_W := 2.2
 const GOAL_H := 1.6

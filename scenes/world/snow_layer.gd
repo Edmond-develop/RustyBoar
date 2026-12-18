@@ -18,8 +18,8 @@ const W := preload("res://scenes/world/avalanche_layout.gd")
 const FLOW := preload("res://scenes/world/avalanche_flow.gd")
 
 const CELL := 1.5
-const X0 := -210.0
-const NX := 281                    ## вершин по x (до +210; долина с шага 64 вдвое шире)
+const X0 := -240.0
+const NX := 321                    ## вершин по x (до +240 под расширенную долину)
 const Z_TOP := W.S_Z + 6.0         ## верхний (южный) край сетки
 const NZ := 586                    ## вершин по z (≈ 878 м; шаг 67 — долина длиннее)
 const CH := 20                     ## клеток в куске
@@ -50,9 +50,25 @@ var _kc := PackedFloat32Array()    ## кэш по клеткам: «можно �
 var _lc := PackedFloat32Array()    ## кэш: бугристость
 var _hc := PackedFloat32Array()    ## кэш: холмистость (фаза валов)
 var _built := {}                   ## шаг 137: кусок → [когда перестроен вид, когда опора]
+var _col_dirty := {}               ## куски с отложенным обновлением HeightMapShape3D (далеко от игроков)
 var _fluff := {}                   ## кусок → рыхлость в вершинах (шум, считается один раз)
 var _blocks: Array = []            ## глыбы, оставшиеся лежать
-var _kick := {}                    ## дрон → CPUParticles3D (снег из-под ног)
+var _kick := {}                    ## дрон → GPUParticles3D (снег из-под ног)
+var _last_press := {}              ## дрон → последний центр примятия (без лишних перестроек на шаге)
+var _r_hh := PackedFloat32Array()
+var _r_verts := PackedVector3Array()
+var _r_norms := PackedVector3Array()
+var _r_cols := PackedColorArray()
+var _r_uv2 := PackedVector2Array()
+var _r_idx := PackedInt32Array()
+var _r_rowsum := PackedFloat32Array()
+var _r_md := PackedFloat32Array()
+var _mdepth := PackedFloat32Array()
+var _press_img: Image
+var _press_tex: ImageTexture
+var _press_dirty := false
+var _has_press_data := false
+var _press_up_t := 0.0
 var _fe_lo := Vector2i(1 << 30, 1 << 30)   ## где насыпали за последние 0.15 с
 var _fe_hi := Vector2i(-1, -1)
 var _fe_t := 0.0
@@ -62,56 +78,108 @@ const FE_DELAY := 1.0
 
 const SHADER := """
 shader_type spatial;
+render_mode cull_disabled, depth_draw_opaque;
 uniform sampler2D snow_tex : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
 uniform sampler2D snow_nrm : filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2D scree_tex : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
 uniform sampler2D noise : filter_linear_mipmap, repeat_enable;
+uniform sampler2D press_tex : filter_nearest, repeat_disable;
+uniform float has_press = 0.0;
+uniform vec3 press_geom = vec3(-240.0, 0.0, 1.5);
+uniform vec2 press_size = vec2(321.0, 586.0);
 uniform float now = 0.0;
 uniform float settle_time = 3.2;
 varying vec3 wp;
 varying float dep;
 varying float pressed;
 varying float loose;
+varying float scour;
+float press_dy(vec4 px) {
+	return px.a > 0.5 ? (round(px.r * 255.0) - 128.0) * 0.01 : 0.0;
+}
 void vertex() {
 	// рыхлый свежий снег: пышнее, потом оседает
 	float st = clamp((now - UV2.x) / settle_time, 0.0, 1.0);
 	st = st * st * (3.0 - 2.0 * st);
 	loose = (1.0 - st) * step(0.01, UV2.y);
-	VERTEX.y += UV2.y * (1.0 - st);
-	wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	dep = COLOR.r;
 	pressed = COLOR.g;
+	if (has_press > 0.5) {
+		vec2 puv = (vec2((VERTEX.x - press_geom.x) / press_geom.z, (press_geom.y - VERTEX.z) / press_geom.z) + vec2(0.5)) / press_size;
+		vec4 pr = textureLod(press_tex, puv, 0.0);
+		if (pr.a > 0.5) {
+			VERTEX.y += (round(pr.r * 255.0) - 128.0) * 0.01;
+			dep = pr.b;
+			pressed = max(pressed, pr.g);
+			vec2 inv = 1.0 / press_size;
+			float dx0 = press_dy(textureLod(press_tex, puv - vec2(inv.x, 0.0), 0.0));
+			float dx1 = press_dy(textureLod(press_tex, puv + vec2(inv.x, 0.0), 0.0));
+			float dz0 = press_dy(textureLod(press_tex, puv - vec2(0.0, inv.y), 0.0));
+			float dz1 = press_dy(textureLod(press_tex, puv + vec2(0.0, inv.y), 0.0));
+			NORMAL = normalize(NORMAL + vec3((dx0 - dx1) / (2.0 * press_geom.z), 0.0, (dz1 - dz0) / (2.0 * press_geom.z)));
+		}
+	}
+	VERTEX.y += UV2.y * (1.0 - st);
+	wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	scour = COLOR.b;
 }
 void fragment() {
+	float cam_dist = length(CAMERA_POSITION_WORLD - wp);
+	float n_lod = 1.0 - smoothstep(45.0, 210.0, cam_dist);
+	float n_close = 1.0 - smoothstep(32.0, 95.0, cam_dist);
 	vec2 uv = wp.xz * 0.33;
 	vec3 tex = texture(snow_tex, uv).rgb;
 	float n = texture(noise, wp.xz * 0.025).r;
-	float n2 = texture(noise, wp.xz * 0.21 + 0.37).r;
-	// свежий снег: светлее старого наста, пятна чуть разные
-	vec3 c = tex * mix(vec3(0.82, 0.87, 0.97), vec3(1.0, 1.01, 1.05), clamp(n * 0.8 + n2 * 0.45, 0.0, 1.0));
-	// склоны бугров и ложбины — голубоватые
+	float n2 = n_lod > 0.02 ? texture(noise, wp.xz * 0.21 + 0.37).r : 0.5;
+	// продольные гряды, волны сжатия и комковатые следы потока лавины
+	float streak = texture(noise, vec2(wp.x * 0.14 + n * 0.25, wp.z * 0.032 - n * 0.18)).r;
+	float churn = n_lod > 0.02 ? texture(noise, wp.xz * 0.42 + vec2(n * 0.6, streak * 0.5)).r : streak;
+	// свежий снег: контрастные гряды и тени от навала комьев
+	vec3 c = tex * mix(vec3(0.80, 0.85, 0.96), vec3(1.0, 1.01, 1.05), clamp(n * 0.55 + n2 * 0.3 + streak * 0.35, 0.0, 1.0));
+	// склоны бугров и ложбины — мягкая ледяная тень
 	vec3 wn = (INV_VIEW_MATRIX * vec4(NORMAL, 0.0)).xyz;
 	float slope = 1.0 - clamp(wn.y, 0.0, 1.0);
-	c = mix(c, c * vec3(0.56, 0.68, 0.92), clamp(slope * 3.6, 0.0, 0.8));   // шаг 137: рельеф заметнее
-	// ложбинки между буграми — в тени
-	float hol = texture(noise, wp.xz * 0.16 + 0.71).r;
-	c *= mix(0.86, 1.03, smoothstep(0.3, 0.7, hol));
+	c = mix(c, c * vec3(0.64, 0.74, 0.93), clamp(slope * 2.1, 0.0, 0.54));
+	// ложбинки и полосы сдвига плотного снега (далеко пропускаем)
+	if (n_close > 0.05) {
+		float hol = texture(noise, wp.xz * 0.16 + 0.71).r;
+		c *= mix(0.84, 1.04, smoothstep(0.28, 0.72, hol * 0.65 + streak * 0.35));
+	}
+	// следы каменной крошки, ледяного скола и перемешанного грунта на крутых краях склонов
+	float margin = clamp(scour * 1.15 + (1.0 - smoothstep(0.15, 0.65, dep)) * 0.75, 0.0, 1.0);
+	float grit = smoothstep(0.46, 0.82, churn * 0.65 + streak * 0.35) * margin;
+	if (grit > 0.02 && n_lod > 0.02) {
+		vec3 sc = texture(scree_tex, (wp.xz + vec2(wp.y * 0.4, wp.y * 0.55)) * 0.16).rgb * vec3(0.66, 0.70, 0.78);
+		c = mix(c, sc, clamp(grit * 0.78, 0.0, 0.82));
+	}
 	// траншея: плотный, голубоватый, глаже
 	c = mix(c, tex * vec3(0.5, 0.62, 0.88), pressed * 0.95);
 	// рыхлый — белее
-	c = mix(c, vec3(1.0, 1.0, 1.02), loose * 0.3);
-	// у тонкого края слой сливается с настом
-	c = mix(tex * vec3(0.72, 0.75, 0.82), c, smoothstep(0.0, 0.35, dep));
+	c = mix(c, vec3(1.0, 1.0, 1.02), loose * 0.28);
+	// мягкое слияние по тонкой кромке
+	// Кромка и дальний снег совпадают по тону с подстилающим склоном.
+	// Даже при взгляде вдоль поверхности сохраняется непрозрачная запись глубины.
+	float blanket = smoothstep(0.055, 0.40, dep + (n2 - 0.5) * 0.075);
+	float distant = smoothstep(90.0, 480.0, cam_dist);
+	c = mix(tex * vec3(0.39, 0.43, 0.52), c, blanket * (1.0 - 0.72 * distant));
 	ALBEDO = c;
-	NORMAL_MAP = texture(snow_nrm, uv * 1.3).rgb;
-	NORMAL_MAP_DEPTH = mix(2.2, 0.6, pressed);
-	ROUGHNESS = mix(0.85, 0.55, pressed);
-	RIM = 0.25;
-	RIM_TINT = 0.5;
-	// искры на свежем снегу: вспыхивают, когда смотришь под нужным углом
-	float g = texture(noise, wp.xz * 3.1 + VIEW.xz * 0.6).r;
-	float g2 = texture(noise, wp.xz * 5.3 - VIEW.xy * 0.9 + 0.5).r;
-	float glint = smoothstep(0.76, 0.8, g) * smoothstep(0.6, 0.66, g2);
-	EMISSION = vec3(0.9, 0.95, 1.0) * glint * 1.6 * (1.0 - pressed) * smoothstep(0.1, 0.4, dep);
+	if (n_close > 0.02) {
+		NORMAL_MAP = texture(snow_nrm, uv * 1.3).rgb;
+		NORMAL_MAP_DEPTH = mix(1.9, 0.55, pressed) * (1.0 - grit * 0.35) * n_close;
+	}
+	ROUGHNESS = mix(mix(0.86, 0.55, pressed), 0.94, grit * 0.5);
+	if (n_lod > 0.02) {
+		RIM = 0.22 * (1.0 - margin * 0.6) * n_lod;
+		RIM_TINT = 0.45;
+	}
+	// искры на свежем снегу (только вблизи — без мерцания вдали)
+	float sp_fade = 1.0 - smoothstep(22.0, 62.0, cam_dist);
+	if (sp_fade > 0.01) {
+		float g = texture(noise, wp.xz * 3.1 + VIEW.xz * 0.6).r;
+		float g2 = texture(noise, wp.xz * 5.3 - VIEW.xy * 0.9 + 0.5).r;
+		float glint = smoothstep(0.76, 0.8, g) * smoothstep(0.6, 0.66, g2);
+		EMISSION = vec3(0.9, 0.95, 1.0) * glint * 1.4 * (1.0 - pressed) * (1.0 - grit * 0.8) * smoothstep(0.1, 0.4, dep) * sp_fade;
+	}
 }
 """
 
@@ -144,9 +212,27 @@ func _ready() -> void:
 	_hills.frequency = 0.035
 	_clods.seed = 133
 	_clods.frequency = 0.6
+	var nv := (CH + 1) * (CH + 1)
+	_r_hh.resize((CH + 3) * (CH + 3))
+	_r_verts.resize(nv)
+	_r_norms.resize(nv)
+	_r_cols.resize(nv)
+	_r_uv2.resize(nv)
+	_r_idx.resize(CH * CH * 6)
+	_r_rowsum.resize((CH + 5) * (CH + 1))
+	_r_md.resize(nv)
+	_mdepth.resize(NX * NZ)
+	_mdepth.fill(0.0)
+	_press_img = Image.create(NX, NZ, false, Image.FORMAT_RGBA8)
+	_press_img.fill(Color(128.0 / 255.0, 0.0, 0.0, 0.0))
+	_press_tex = ImageTexture.create_from_image(_press_img)
 	_mat = ShaderMaterial.new()
 	_mat.shader = layer_shader()
 	_mat.set_shader_parameter("settle_time", SETTLE)
+	_mat.set_shader_parameter("press_tex", _press_tex)
+	_mat.set_shader_parameter("has_press", 0.0)
+	_mat.set_shader_parameter("press_geom", Vector3(X0, Z_TOP, CELL))
+	_mat.set_shader_parameter("press_size", Vector2(float(NX), float(NZ)))
 	var tm = _ter.get("terrain_material") if _ter else null
 	if FLOW.tex_cached(FLOW.DEBRIS_TEX):
 		# шаг 137: фото-текстура лавинного снега (ambientCG Snow010A + рельеф комьев Snow008C)
@@ -155,6 +241,10 @@ func _ready() -> void:
 	elif tm is ShaderMaterial:
 		_mat.set_shader_parameter("snow_tex", (tm as ShaderMaterial).get_shader_parameter("snow_tex"))
 		_mat.set_shader_parameter("snow_nrm", (tm as ShaderMaterial).get_shader_parameter("snow_nrm"))
+	if FLOW.tex_cached(FLOW.CLIFF_TEX):
+		_mat.set_shader_parameter("scree_tex", FLOW.tex_cached(FLOW.CLIFF_TEX))
+	elif tm is ShaderMaterial:
+		_mat.set_shader_parameter("scree_tex", (tm as ShaderMaterial).get_shader_parameter("rock_tex"))
 	_mat.set_shader_parameter("noise", FLOW._noise_tex())
 
 
@@ -201,6 +291,10 @@ func _vz(iz: int) -> float:
 func depth_at(x: float, z: float) -> float:
 	if not any_snow:
 		return 0.0
+	return _sample(depth, x, z)
+
+
+func _sample(field: PackedFloat32Array, x: float, z: float) -> float:
 	var fx := _ix(x)
 	var fz := _iz(z)
 	var ix := int(floor(fx))
@@ -209,10 +303,10 @@ func depth_at(x: float, z: float) -> float:
 		return 0.0
 	var tx := fx - ix
 	var tz := fz - iz
-	var a := depth[iz * NX + ix]
-	var b := depth[iz * NX + ix + 1]
-	var c := depth[(iz + 1) * NX + ix]
-	var d := depth[(iz + 1) * NX + ix + 1]
+	var a := field[iz * NX + ix]
+	var b := field[iz * NX + ix + 1]
+	var c := field[(iz + 1) * NX + ix]
+	var d := field[(iz + 1) * NX + ix + 1]
 	return lerpf(lerpf(a, b, tx), lerpf(c, d, tx), tz)
 
 
@@ -235,12 +329,21 @@ func pile(x: float, z: float, target: float, dir := Vector3.ZERO) -> void:
 	var k := iz * NX + ix
 	# бугры, комья и «нельзя сыпать» в клетке — считаются один раз и запоминаются (шум дорогой)
 	if _kc[k] < 0.0:
-		var keep0 := 1.0
+		var vs := W.s_of(vz)
+		var keep0 := smoothstep(W.RIFT_HW + 2.0, W.RIFT_HW + 6.0, absf(vs - W.RIFT_S))
 		for zn in no_zones:
 			var dd: float = Vector2(vx, vz).distance_to(zn[0])
 			keep0 = minf(keep0, smoothstep(float(zn[1]), float(zn[2]), dd))
-		_kc[k] = keep0
 		var h0 := _hills.get_noise_2d(vx, vz)
+		var ax := absf(vx - W.center_x(vs))
+		var hw_v := W.half_w(vs)
+		if ax > hw_v - 3.0:
+			# На склонах гор: не ровная полоса до ±240 м, а рваные языки навала и плавный сход у сетки
+			var lobe_n := h0 * 0.5 + 0.5
+			var climb_fade := 1.0 - smoothstep(hw_v - 2.0, hw_v + 12.0 + lobe_n * 24.0, ax)
+			var edge_fade := smoothstep(238.0, 222.0 + lobe_n * 6.0, absf(vx))
+			keep0 *= maxf(climb_fade, 0.08 * (1.0 - smoothstep(hw_v + 10.0, hw_v + 32.0, ax))) * edge_fade
+		_kc[k] = keep0
 		_hc[k] = h0
 		# комья — редкие резкие бугорки
 		_lc[k] = maxf(_lumps.get_noise_2d(vx, vz), 0.0) * 0.6 + h0 * 0.35 + smoothstep(0.35, 0.7, _clods.get_noise_2d(vx, vz)) * 0.45
@@ -253,15 +356,33 @@ func pile(x: float, z: float, target: float, dir := Vector3.ZERO) -> void:
 		var w := sin((vx * dir.x + vz * dir.z) * 0.75 + hill * 5.0) * 0.5 + 0.5
 		lump += w * w * w * 0.55          # шаг 137: валы поперёк потока выше
 	var t := maxf(target * (1.0 + lump) * keep, 0.0)
-	if t > base[k] + 0.02:
-		base[k] = t
-		depth[k] = maxf(depth[k], t)
+	var old_b := base[k]
+	var grow_b := t > old_b + 0.02
+	var fill_d := t > depth[k] + 0.02
+	var fresh := t >= old_b - 0.15 and _clock - tdep[k] > 1.5
+	if grow_b or fill_d or fresh:
+		if grow_b:
+			base[k] = t
+		if fill_d:
+			depth[k] = t
 		tdep[k] = _clock
 		any_snow = true
 		_pristine = false
-		_mark(ix, iz, 2)
-		_fe_lo = Vector2i(mini(_fe_lo.x, ix), mini(_fe_lo.y, iz))
-		_fe_hi = Vector2i(maxi(_fe_hi.x, ix), maxi(_fe_hi.y, iz))
+		_mark(ix, iz, 2 if grow_b else 1)
+		if grow_b or fill_d:
+			_fe_lo = Vector2i(mini(_fe_lo.x, ix), mini(_fe_lo.y, iz))
+			_fe_hi = Vector2i(maxi(_fe_hi.x, ix), maxi(_fe_hi.y, iz))
+
+
+func _set_press_px(ix: int, iz: int, k: int) -> void:
+	if _press_img == null:
+		return
+	var delta := depth[k] - _mdepth[k]
+	var q := clampi(roundi(delta * 100.0) + 128, 0, 255)
+	var pr := clampf((base[k] - depth[k]) / 0.45, 0.0, 1.0)
+	var dp := clampf(depth[k] / 1.5, 0.0, 1.0)
+	_press_img.set_pixel(ix, iz, Color(float(q) / 255.0, pr, dp, 1.0))
+	_press_dirty = true
 
 
 ## Примять снег (там, где прошёл дрон): траншея до опоры, по краям — бортики
@@ -289,7 +410,7 @@ func press(x: float, z: float, r: float) -> void:
 				var nb := minf(d + 0.08, base[k] + 0.35)
 				if nb > d + 0.01:
 					depth[k] = nb
-					_mark(ix, iz, 1)
+					_set_press_px(ix, iz, k)
 				continue
 			# траншея — до опоры под ногами, не глубже (шаг 137: пробиваешь сразу почти до опоры — проём в снегу)
 			var nd := maxf(d - 0.7, base[k] - SINK + 0.05)
@@ -297,7 +418,7 @@ func press(x: float, z: float, r: float) -> void:
 			if nd < d - 0.02:
 				depth[k] = nd
 				_pristine = false
-				_mark(ix, iz, 1)
+				_set_press_px(ix, iz, k)
 
 
 func clear() -> void:
@@ -316,10 +437,17 @@ func clear() -> void:
 		depth.fill(0.0)
 		base.fill(0.0)
 		any_snow = false
+	if _press_img != null:
+		_press_img.fill(Color(128.0 / 255.0, 0.0, 0.0, 0.0))
+	_press_dirty = false
+	_has_press_data = false
+	if _mat != null:
+		_mat.set_shader_parameter("has_press", 0.0)
 	tdep.fill(-100.0)
 	_fe_lo = Vector2i(1 << 30, 1 << 30)
 	_fe_hi = Vector2i(-1, -1)
 	_fe_queue.clear()
+	_col_dirty.clear()
 	for key in _chunks.keys():
 		_dirty[key] = 2
 
@@ -380,7 +508,19 @@ func prefill() -> void:
 	var nkz := int(ceil(float(NZ - 1) / CH))
 	for kz in nkz:
 		for kx in nkx:
-			_dirty[Vector2i(kx, kz)] = 2
+			if _chunk_has_snow(kx * CH, kz * CH):
+				_dirty[Vector2i(kx, kz)] = 2
+
+
+func _chunk_has_snow(ix0: int, iz0: int) -> bool:
+	for j in CH + 1:
+		var ja := mini(iz0 + j, NZ - 1)
+		var row := ja * NX
+		for i in CH + 1:
+			var ia := mini(ix0 + i, NX - 1)
+			if depth[row + ia] >= MIN_D or base[row + ia] >= MIN_D:
+				return true
+	return false
 
 
 ## Глыба, принесённая лавиной, остаётся лежать наполовину в снегу. Она рыхлая: врежешься — рассыплется
@@ -439,7 +579,21 @@ func _mark(ix: int, iz: int, level: int) -> void:
 
 func _process(delta: float) -> void:
 	_clock += delta
-	_mat.set_shader_parameter("now", _clock)
+	if not any_snow:
+		return
+	if _press_dirty:
+		_press_up_t -= delta
+		if _press_up_t <= 0.0:
+			_press_up_t = 0.14
+			_press_dirty = false
+			if _press_tex != null and _press_img != null:
+				_press_tex.update(_press_img)
+				if not _has_press_data:
+					_has_press_data = true
+					_mat.set_shader_parameter("has_press", 1.0)
+	var cam := get_viewport().get_camera_3d()
+	if cam == null or cam.global_position.z < -3100.0:
+		_mat.set_shader_parameter("now", _clock)
 
 
 
@@ -447,18 +601,30 @@ func _physics_process(delta: float) -> void:
 	_press_t -= delta
 	var do_press := _press_t <= 0.0
 	if do_press:
-		_press_t = 0.12
+		_press_t = 0.22
 	for d in get_tree().get_nodes_in_group("player"):
 		var node := d as Node3D
 		var moving := false
 		var p: Vector3 = node.global_position
-		if any_snow and not d.is_dead and not (d.get("snow") != null and d.snow.busy()):
+		var effort := 0.0
+		if any_snow and not d.is_dead and W.inside(p, 40.0) and d.snow != null and not d.snow.busy() and d.is_grounded():
+			var floor_body: Object = d.get_floor_body()
+			var on_layer: bool = d.on_deep_snow or (floor_body == _ter if d.is_local else d.is_on_safe_ground())
 			var hs := Vector2(d.velocity.x, d.velocity.z).length()
-			if hs > 0.8 and depth_at(p.x, p.z) > 0.4:
+			if on_layer:
+				effort = _resistance(p, d.velocity)
+			if on_layer and hs > 0.8 and depth_at(p.x, p.z) > 0.4:
 				moving = true
 				if do_press:
-					press(p.x, p.z, 1.15)          # шаг 137: сетка 1.5 м — уже траншею не нарисовать
-		var kp: CPUParticles3D = _kick.get(d)
+					var p2 := Vector2(p.x, p.z)
+					if not _last_press.has(d) or p2.distance_squared_to(_last_press[d]) >= 0.90:
+						_last_press[d] = p2
+						press(p.x, p.z, 1.15)          # шаг 137: сетка 1.5 м — без дублирующих перестроек на шаге
+		if d.snow != null and (effort > 0.0 or d.snow.powder > 0.0):
+			# Плавный вход и выход, в том числе при смене опоры между чанками.
+			var load_k := lerpf(d.snow.powder, effort, minf(delta * 6.0, 1.0))
+			d.snow.powder = load_k if load_k > 0.001 else 0.0
+		var kp: GPUParticles3D = _kick.get(d)
 		if moving and kp == null:
 			kp = _make_kick()
 			add_child(kp)
@@ -467,7 +633,9 @@ func _physics_process(delta: float) -> void:
 			kp.emitting = moving
 			if moving:
 				kp.global_position = p + Vector3.UP * 0.25
-				kp.direction = Vector3(-d.velocity.x, 2.5, -d.velocity.z).normalized()
+				var pm := kp.process_material as ParticleProcessMaterial
+				if pm != null:
+					pm.direction = Vector3(-d.velocity.x, 2.5, -d.velocity.z).normalized()
 	# дрон врезался в глыбу — она рассыпается
 	if not _blocks.is_empty():
 		for d in get_tree().get_nodes_in_group("player"):
@@ -484,6 +652,7 @@ func _physics_process(delta: float) -> void:
 		if not is_instance_valid(d):
 			(_kick[d] as Node).queue_free()
 			_kick.erase(d)
+			_last_press.erase(d)
 	_fe_t -= delta
 	if _fe_t <= 0.0:
 		_fe_t = 0.15
@@ -499,60 +668,80 @@ func _physics_process(delta: float) -> void:
 			hi = Vector2i(maxi(hi.x, (e[2] as Vector2i).x), maxi(hi.y, (e[2] as Vector2i).y))
 		if hi.x >= 0:
 			_feather(lo, hi)
+	if _dirty.is_empty() and _col_dirty.is_empty():
+		return
+	# перестраиваю от ближайших к игроку/камере кусков (при беге — без фризов: жёсткий бюджет и опора только рядом)
+	var fp := Vector2.ZERO
+	var has_focus := false
+	var foc: Node3D = Network.local_player
+	if foc == null or not is_instance_valid(foc):
+		foc = get_viewport().get_camera_3d()
+	if foc != null and is_instance_valid(foc) and W.inside(foc.global_position, 120.0):
+		fp = Vector2(_ix(foc.global_position.x) / CH - 0.5, _iz(foc.global_position.z) / CH - 0.5)
+		has_focus = true
+	if has_focus and not _col_dirty.is_empty():
+		for ck in _col_dirty.keys():
+			if Vector2(ck.x, ck.y).distance_squared_to(fp) <= 12.25:
+				var clb: Array = _built.get(ck, [-9.0, -9.0])
+				if _clock - float(clb[0]) >= 0.22:
+					_dirty[ck] = maxi(int(_dirty.get(ck, 0)), 2)
+					break
 	if _dirty.is_empty():
 		return
-	# перестраиваю по времени: не дольше ~2.5 мс за кадр (хотя бы один кусок)
-	# шаг 137: кусок перестраиваю не чаще раза в 0.12 с, опору — раз в 0.45 с (пока по нему идёт лавина,
-	# он меняется каждый кадр — перестраивать каждый кадр незачем); бюджет — 1.5 мс за кадр
+	var runtime_mode := has_focus and _dirty.size() < 20
+	var vis_cd := 0.22 if runtime_mode else 0.12
+	var col_cd := 0.85 if runtime_mode else 0.45
+	var budget_us := 1000 if runtime_mode else 2000
 	var t0 := Time.get_ticks_usec()
-	for key in _dirty.keys():
-		var lb: Array = _built.get(key, [-9.0, -9.0])
-		if _clock - float(lb[0]) < 0.12:
-			continue
-		var lvl: int = _dirty[key]
-		var solid := lvl >= 2 and _clock - float(lb[1]) >= 0.45
-		if lvl >= 2 and not solid:
-			_dirty[key] = 2
+	while not _dirty.is_empty():
+		var best_key := Vector2i(-1, -1)
+		var best_dd := INF
+		if has_focus and _dirty.size() > 6:
+			var bd := INF
+			for key in _dirty.keys():
+				var lb0: Array = _built.get(key, [-9.0, -9.0])
+				if _clock - float(lb0[0]) < vis_cd:
+					continue
+				var dd := Vector2(key.x, key.y).distance_squared_to(fp)
+				if dd < bd:
+					bd = dd
+					best_key = key
+			best_dd = bd
 		else:
-			_dirty.erase(key)
-		_rebuild(key, solid)
+			for key in _dirty.keys():
+				var lb1: Array = _built.get(key, [-9.0, -9.0])
+				if _clock - float(lb1[0]) < vis_cd:
+					continue
+				best_key = key
+				if has_focus:
+					best_dd = Vector2(key.x, key.y).distance_squared_to(fp)
+				break
+		if best_key.x < 0:
+			break
+		var lb: Array = _built.get(best_key, [-9.0, -9.0])
+		var lvl: int = _dirty[best_key]
+		var solid := lvl >= 2 and _clock - float(lb[1]) >= col_cd
+		if solid and has_focus and best_dd > 16.0:
+			solid = false
+			_col_dirty[best_key] = true
+		if lvl >= 2 and not solid and not (has_focus and best_dd > 16.0):
+			_dirty[best_key] = 2
+		else:
+			_dirty.erase(best_key)
+		_rebuild(best_key, solid)
 		lb[0] = _clock
 		if solid:
 			lb[1] = _clock
-		_built[key] = lb
-		if Time.get_ticks_usec() - t0 > 1500:
+			_col_dirty.erase(best_key)
+		_built[best_key] = lb
+		if Time.get_ticks_usec() - t0 > budget_us:
 			break
 
 
-func _make_kick() -> CPUParticles3D:
-	var k := CPUParticles3D.new()
-	k.amount = 28
-	k.lifetime = 0.7
-	k.emitting = false
-	k.local_coords = false
-	k.direction = Vector3.UP
-	k.spread = 35.0
-	k.initial_velocity_min = 1.5
-	k.initial_velocity_max = 3.5
-	k.gravity = Vector3(0, -7.0, 0)
-	k.scale_amount_min = 0.5
-	k.scale_amount_max = 1.2
-	k.emission_shape = CPUParticles3D.EMISSION_SHAPE_SPHERE
-	k.emission_sphere_radius = 0.3
-	var c := Curve.new()
-	c.add_point(Vector2(0.0, 1.0))
-	c.add_point(Vector2(1.0, 0.1))
-	k.scale_amount_curve = c
-	var m := SphereMesh.new()
-	m.radius = 0.06
-	m.height = 0.1
-	m.radial_segments = 6
-	m.rings = 3
-	var mat := StandardMaterial3D.new()
-	mat.albedo_color = Color(0.95, 0.97, 1.0)
-	mat.roughness = 0.9
-	m.material = mat
-	k.mesh = m
+func _make_kick() -> GPUParticles3D:
+	var k := FX.particles(Color(0.95, 0.97, 1.0, 0.9), 16, 0.6, 0.08, 1.2, 3.0, Vector3(0, -6, 0), 55.0, false)
+	k.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	k.visibility_range_end = 70.0
 	return k
 
 
@@ -671,6 +860,8 @@ func _rebuild(key: Vector2i, solid: bool) -> void:
 		var mi0 := MeshInstance3D.new()
 		mi0.material_override = _mat
 		mi0.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		mi0.visibility_range_end = 560.0
+		mi0.visibility_range_end_margin = 40.0
 		mi0.mesh = ArrayMesh.new()
 		mi0.extra_cull_margin = 2.0
 		add_child(mi0)
@@ -684,20 +875,19 @@ func _rebuild(key: Vector2i, solid: bool) -> void:
 		hs.map_depth = CH + 1
 		cs0.shape = hs
 		cs0.scale = Vector3.ONE * CELL
+		cs0.disabled = true
 		body.add_child(cs0)
 		add_child(body)
 		body.global_position = Vector3(_vx(ix0) + CH * CELL * 0.5, 0.0, _vz(iz0) - CH * CELL * 0.5)
 		ent = [mi0, body, cs0]
 		_chunks[key] = ent
-		solid = true
 	# --- видимая поверхность: сетка (CH+1)² вершин, высоты — с каймой для нормалей
 	var hw := CH + 3
-	var hh := PackedFloat32Array()
-	hh.resize(hw * hw)
+	var hh := _r_hh
 	for j in hw:
 		for i in hw:
 			var d := _d(ix0 + i - 1, iz0 + j - 1)
-			hh[j * hw + i] = g[j * gw + i] + (d - 0.1 if d >= MIN_D * 0.5 else -0.18)
+			hh[j * hw + i] = g[j * gw + i] + (maxf(d - 0.10, 0.035) if d >= MIN_D else -0.18)
 	var nv := (CH + 1) * (CH + 1)
 	var fz: PackedFloat32Array = _fluff.get(key, PackedFloat32Array())
 	if fz.is_empty():
@@ -706,14 +896,10 @@ func _rebuild(key: Vector2i, solid: bool) -> void:
 			for i in CH + 1:
 				fz[j * (CH + 1) + i] = maxf(_lumps.get_noise_2d(_vx(mini(ix0 + i, NX - 1)), _vz(mini(iz0 + j, NZ - 1))), 0.0) * 0.4
 		_fluff[key] = fz
-	var verts := PackedVector3Array()
-	var norms := PackedVector3Array()
-	var cols := PackedColorArray()
-	var uv2 := PackedVector2Array()
-	verts.resize(nv)
-	norms.resize(nv)
-	cols.resize(nv)
-	uv2.resize(nv)
+	var verts := _r_verts
+	var norms := _r_norms
+	var cols := _r_cols
+	var uv2 := _r_uv2
 	for j in CH + 1:
 		for i in CH + 1:
 			var ia := mini(ix0 + i, NX - 1)
@@ -728,13 +914,21 @@ func _rebuild(key: Vector2i, solid: bool) -> void:
 			var k := ja * NX + ia
 			var d := depth[k]
 			var b := base[k]
-			cols[v] = Color(clampf(d / 1.5, 0.0, 1.0), clampf((b - d) / 0.45, 0.0, 1.0), 0.0)
+			_mdepth[k] = d
+			if _has_press_data and _press_img != null:
+				_press_img.set_pixel(ia, ja, Color(128.0 / 255.0, 0.0, 0.0, 0.0))
+				_press_dirty = true
+			var gx := (g[hi + 1] - g[hi - 1]) / (2.0 * CELL)
+			var gz := (g[hi + gw] - g[hi - gw]) / (2.0 * CELL)
+			var gs := clampf(sqrt(gx * gx + gz * gz) * 0.9, 0.0, 1.0)
+			cols[v] = Color(clampf(d / 1.5, 0.0, 1.0), clampf((b - d) / 0.45, 0.0, 1.0), gs)
 			# рыхлость: сколько снег «пышнее» сразу после насыпи (бугры — пышнее)
 			var fl := 0.0
 			if d >= MIN_D and b - d < 0.05:
 				fl = (0.12 + fz[v]) * minf(b, 1.2)
 			uv2[v] = Vector2(tdep[k], fl)
-	var idx := PackedInt32Array()
+	var idx := _r_idx
+	var ic := 0
 	for j in CH:
 		var ja2 := iz0 + j
 		if ja2 + 1 >= NZ:
@@ -750,18 +944,24 @@ func _rebuild(key: Vector2i, solid: bool) -> void:
 			var bb := a + 1
 			var c := a + CH + 1
 			var dd := c + 1
-			idx.append_array(PackedInt32Array([a, c, bb, bb, c, dd]))
+			idx[ic] = a
+			idx[ic + 1] = c
+			idx[ic + 2] = bb
+			idx[ic + 3] = bb
+			idx[ic + 4] = c
+			idx[ic + 5] = dd
+			ic += 6
 	var mi := ent[0] as MeshInstance3D
 	var am := mi.mesh as ArrayMesh
 	am.clear_surfaces()
-	if idx.size() > 0:
+	if ic > 0:
 		var arr := []
 		arr.resize(Mesh.ARRAY_MAX)
 		arr[Mesh.ARRAY_VERTEX] = verts
 		arr[Mesh.ARRAY_NORMAL] = norms
 		arr[Mesh.ARRAY_COLOR] = cols
 		arr[Mesh.ARRAY_TEX_UV2] = uv2
-		arr[Mesh.ARRAY_INDEX] = idx
+		arr[Mesh.ARRAY_INDEX] = idx.slice(0, ic)
 		am.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
 		mi.visible = true
 	else:
@@ -770,8 +970,7 @@ func _rebuild(key: Vector2i, solid: bool) -> void:
 		return
 	# --- опора: гладкая, на SINK ниже насыпанного снега — карта высот (HeightMapShape3D, дёшево для физики)
 	var W5 := CH + 5
-	var rowsum := PackedFloat32Array()
-	rowsum.resize(W5 * (CH + 1))
+	var rowsum := _r_rowsum
 	for jj in W5:
 		var gz := clampi(iz0 + jj - 2, 0, NZ - 1) * NX
 		for i in CH + 1:
@@ -779,8 +978,7 @@ func _rebuild(key: Vector2i, solid: bool) -> void:
 			for dx in range(-2, 3):
 				sacc += base[gz + clampi(ix0 + i + dx, 0, NX - 1)]
 			rowsum[jj * (CH + 1) + i] = sacc
-	var md := PackedFloat32Array()
-	md.resize((CH + 1) * (CH + 1))
+	var md := _r_md
 	var top := -1.0
 	for j in CH + 1:
 		for i in CH + 1:
@@ -797,12 +995,15 @@ func _rebuild(key: Vector2i, solid: bool) -> void:
 	cs.disabled = top < 0.03
 
 
-## Шаг 137: в протоптанной траншее? (снег примят до опоры) — по ней идти легче
-func in_trench(x: float, z: float) -> bool:
-	var ix := clampi(roundi(_ix(x)), 0, NX - 1)
-	var iz := clampi(roundi(_iz(z)), 0, NZ - 1)
-	var k := iz * NX + ix
-	return base[k] - depth[k] > 0.35
+## Передняя нога встречает свежий снег раньше, чем мы примнём его под собой.
+## Высота насыпи определяет усилие, разница двух карт — насколько путь уже утоптан.
+func _resistance(p: Vector3, velocity: Vector3) -> float:
+	var lead := Vector2(velocity.x, velocity.z).limit_length(1.0) * 0.85
+	var x := p.x + lead.x
+	var z := p.z + lead.y
+	var loose := _sample(base, x, z)
+	var packed := smoothstep(0.08, 0.68, loose - _sample(depth, x, z))
+	return smoothstep(0.4, 1.32, loose) * (1.0 - 0.52 * packed)
 
 
 ## Высота опоры (куда встают ноги) — для проверок

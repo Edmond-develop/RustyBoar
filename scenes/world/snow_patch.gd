@@ -38,6 +38,9 @@ func _ready() -> void:
 		var mi := MeshInstance3D.new()
 		mi.mesh = mesh
 		mi.position = off + Vector3(0, h * 0.5, 0)
+		mi.visibility_range_end = 250.0
+		mi.visibility_range_end_margin = 20.0
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		add_child(mi)
 
 		var shape := CylinderShape3D.new()

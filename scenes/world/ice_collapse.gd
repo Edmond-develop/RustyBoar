@@ -43,12 +43,11 @@ var _bubbles: GPUParticles3D
 func _ready() -> void:
 	if _mat == null:
 		_mat = StandardMaterial3D.new()
-		_mat.albedo_color = Color(0.32, 0.56, 0.74, 0.95)
-		_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-		_mat.roughness = 0.08
-		_mat.metallic_specular = 0.9
+		_mat.albedo_color = Color(0.36, 0.60, 0.78, 1.0)
+		_mat.roughness = 0.14
+		_mat.metallic_specular = 0.78
 		_mat.rim_enabled = true
-		_mat.rim = 0.6
+		_mat.rim = 0.5
 		_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 		_edge_mat = StandardMaterial3D.new()
 		_edge_mat.albedo_color = Color(0.72, 0.9, 1.0)
@@ -231,7 +230,7 @@ func _open() -> void:
 	var mm := MultiMesh.new()
 	mm.transform_format = MultiMesh.TRANSFORM_3D
 	mm.mesh = chip
-	mm.instance_count = 70
+	mm.instance_count = 42
 	_slush = MultiMeshInstance3D.new()
 	_slush.multimesh = mm
 	_slush.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
@@ -420,8 +419,8 @@ func _process(delta: float) -> void:
 		(_foam.mesh.surface_get_material(0) as StandardMaterial3D).albedo_color.a = 0.8 * (1.0 - fk)
 		if fk >= 1.0:
 			_foam.queue_free()
-	# шуга покачивается на волнах (с затуханием)
-	if _slush:
+	# шуга покачивается на волнах (с затуханием, затем замирает ради FPS)
+	if _slush and t0 < 5.0:
 		var mm := _slush.multimesh
 		var wave := 0.12 * exp(-t0 * 0.5) + 0.02
 		for i in _slush_data.size():
@@ -436,5 +435,5 @@ func _process(delta: float) -> void:
 		_bubbles.emitting = false
 	if _steam and t0 > 6.0:
 		_steam.emitting = false
-	if all_done and t0 > 8.0:
+	if all_done and t0 > 5.5:
 		set_process(false)   # остаются плавающие льдины и шуга

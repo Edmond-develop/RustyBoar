@@ -126,7 +126,7 @@ size = Vector3(56, 0.4, 52)
 size = Vector3(500, 40, 3)
 
 [sub_resource type="BoxShape3D" id="Shape_banner_wide"]
-size = Vector3(840, 60, 3)
+size = Vector3(1140, 60, 3)
 
 [sub_resource type="BoxShape3D" id="Shape_shelter"]
 size = Vector3(3.2, 3.0, 5.0)
@@ -142,7 +142,7 @@ shader = ExtResource("22_water")
 [node name="Borea" type="Node3D"]
 script = ExtResource("1_level")
 ambient_snow = true
-spawn_point = Vector3(8, 1, 1084)
+spawn_point = Vector3(8, 1, 2484)
 
 [node name="WorldEnvironment" type="WorldEnvironment" parent="."]
 environment = SubResource("Env")
@@ -161,38 +161,38 @@ terrain_material = SubResource("Mat_terrain")
 [node name="Camp" type="Node3D" parent="."]
 
 [node name="Checkpoint" type="Area3D" parent="Camp"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 927)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 2327)
 script = ExtResource("42_checkpoint")
 title = "Контрольная точка — Борея"
 subtitle = "Теперь ты возродишься здесь. Скоро тут откроется лавка барыги"
 
 [node name="Barrel1" parent="Camp" instance=ExtResource("17_barrel")]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 6, 0.6, 930)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 6, 0.6, 2330)
 
 [node name="Barrel2" parent="Camp" instance=ExtResource("17_barrel")]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 6.8, 0.6, 930)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 6.8, 0.6, 2330)
 
 [node name="Barrel3" parent="Camp" instance=ExtResource("17_barrel")]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 6.4, 0.6, 931)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 6.4, 0.6, 2331)
 
 [node name="Barrel4" parent="Camp" instance=ExtResource("17_barrel")]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 7, 0.6, 924)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 7, 0.6, 2324)
 
 [node name="CampLight" type="OmniLight3D" parent="Camp"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 3, 923)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 3, 2323)
 light_color = Color(1, 0.8, 0.55, 1)
 light_energy = 1.5
 omni_range = 10.0
 
 [node name="CampSign" type="Label3D" parent="Camp"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 3.6, 926)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 3.6, 2326)
 billboard = 1
 text = "КОНТРОЛЬНАЯ ТОЧКА · БОРЕЯ"
 font_size = 72
 outline_size = 16
 
 [node name="CampHint" type="Label3D" parent="Camp"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 2.4, 917)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 2.4, 2317)
 billboard = 1
 text = "Впереди — ледяное озеро. Держитесь вместе"
 font_size = 44
@@ -217,7 +217,7 @@ script = ExtResource("72_peak")
 [node name="ZoneBanners" type="Node3D" parent="."]
 
 [node name="BaseBanner" type="Area3D" parent="ZoneBanners"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 5, 1084)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 5, 2484)
 script = ExtResource("16_banner")
 title = "Место крушения"
 subtitle = "«Ржавый Боров» разбит, детали разбросаны по планете. На севере — Борея"
@@ -226,7 +226,7 @@ subtitle = "«Ржавый Боров» разбит, детали разбро�
 shape = SubResource("Shape_banner")
 
 [node name="BoreaBanner" type="Area3D" parent="ZoneBanners"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 5, 982)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 5, 2382)
 script = ExtResource("16_banner")
 title = "Борея"
 subtitle = "Снежный край: тонкий лёд, ледяная вода, лавины и холод"
@@ -235,7 +235,7 @@ subtitle = "Снежный край: тонкий лёд, ледяная вод�
 shape = SubResource("Shape_banner")
 
 [node name="Banner1" type="Area3D" parent="ZoneBanners"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 5, 914)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 5, 2314)
 script = ExtResource("16_banner")
 title = "Ледяное озеро · Каток"
 subtitle = "Толстый скользкий лёд — скатись с большой горки, сыграй в хоккей"
@@ -244,16 +244,16 @@ subtitle = "Толстый скользкий лёд — скатись с бо�
 shape = SubResource("Shape_banner")
 
 [node name="Banner2" type="Area3D" parent="ZoneBanners"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 5, -1731)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 5, -3431)
 script = ExtResource("16_banner")
 title = "Лавинная долина"
-subtitle = "Только шагом: рывок, прыжок или удар срывают снег. Капсулы у тропы (E) и ниши в скалах спасут — но лишь одного. С середины пути — беги!"
+subtitle = "Только шагом: рывок, прыжок или удар срывают снег. От лавины спасёт капсула у тропы (E) — но лишь одного. Заметил облако на склоне — беги в укрытие!"
 
 [node name="Shape" type="CollisionShape3D" parent="ZoneBanners/Banner2"]
 shape = SubResource("Shape_banner")
 
 [node name="RiverBanner1" type="Area3D" parent="ZoneBanners"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 5, 762)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 5, 2162)
 script = ExtResource("16_banner")
 title = "Ледяной лабиринт"
 subtitle = "Стены из глыб выше дрона. Ищите путь на север — в тупиках бывают находки"
@@ -262,7 +262,7 @@ subtitle = "Стены из глыб выше дрона. Ищите путь н
 shape = SubResource("Shape_banner")
 
 [node name="WallBanner" type="Area3D" parent="ZoneBanners"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 5, 559)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 5, 1959)
 script = ExtResource("16_banner")
 title = "Ледяной вал"
 subtitle = "Луч маяка отражается от корпуса дрона — встаньте цепочкой и отразите его в печать. Луч жжёт: действуйте быстро!"
@@ -271,37 +271,46 @@ subtitle = "Луч маяка отражается от корпуса дрон�
 shape = SubResource("Shape_banner")
 
 [node name="FaultBanner" type="Area3D" parent="ZoneBanners"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 5, 516)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 5, 1916)
 script = ExtResource("16_banner")
 title = "Ледяное поле"
-subtitle = "Простор на сотни метров — иди куда хочешь. Лёд трещит, полыньи прячутся под снегом"
+subtitle = "Бескрайнее озеро — больше полутора километров льда. Лёд трещит под ногами, полыньи прячутся под снегом"
 
 [node name="Shape" type="CollisionShape3D" parent="ZoneBanners/FaultBanner"]
 shape = SubResource("Shape_banner_wide")
 
-[node name="CanyonBanner" type="Area3D" parent="ZoneBanners"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 5, 300)
+[node name="BlockadeBanner" type="Area3D" parent="ZoneBanners"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 5, 1215)
 script = ExtResource("16_banner")
-title = "Ледяной каньон"
-subtitle = "Ущелья, обрывы, ловушки. У ложных дорог — свои развилки. Подъёмник сломан — ищите детали"
+title = "Каменистый завал"
+subtitle = "Огромная гряда перегородила озеро. Через завал ведут три ущелья — только одно выведет на север"
 
-[node name="Shape" type="CollisionShape3D" parent="ZoneBanners/CanyonBanner"]
+[node name="Shape" type="CollisionShape3D" parent="ZoneBanners/BlockadeBanner"]
+shape = SubResource("Shape_banner_wide")
+
+[node name="SnowHillBanner" type="Area3D" parent="ZoneBanners"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 5, 158)
+script = ExtResource("16_banner")
+title = "Снежная гора"
+subtitle = "Поднимайся на перекладине (держи E), бери сноуборд на вершине: сначала просторный склон без препятствий, дальше — лес и трасса"
+
+[node name="Shape" type="CollisionShape3D" parent="ZoneBanners/SnowHillBanner"]
 shape = SubResource("Shape_banner")
 
 [node name="RiverBanner2" type="Area3D" parent="ZoneBanners"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 5, -664)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 5, -2364)
 script = ExtResource("16_banner")
 title = "Снежная пустошь"
-subtitle = "Иди от вешки к вешке. Порыв — присядь (Ctrl), держись за вешку, укройся за скалой или держитесь вместе"
+subtitle = "Иди от вешки к вешке. При гуле ветра укройся за скалой. У костра оттаивает даже замёрзший дрон"
 
 [node name="Shape" type="CollisionShape3D" parent="ZoneBanners/RiverBanner2"]
 shape = SubResource("Shape_banner_wide")
 
 [node name="RiverBanner3" type="Area3D" parent="ZoneBanners"]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 5, -960)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 5, -2660)
 script = ExtResource("16_banner")
 title = "Белая мгла"
-subtitle = "Сошёл с тропы — под снегом могут быть трещины"
+subtitle = "Вне тропы — овраги. Брось другу верёвку (ЛКМ) и тяни его вверх (ПКМ)"
 
 [node name="Shape" type="CollisionShape3D" parent="ZoneBanners/RiverBanner3"]
 shape = SubResource("Shape_banner_wide")

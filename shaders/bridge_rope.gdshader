@@ -45,16 +45,23 @@ void vertex() {
 		lp = VERTEX.xy;
 	} else {
 		t = INSTANCE_CUSTOM.x + VERTEX.z / br_len;
-		lp = vec2(INSTANCE_CUSTOM.y + VERTEX.x, -0.04 + (VERTEX.y + 0.5) * (rail_h + 0.04));
+		float h = clamp((VERTEX.y + 0.106) / (rail_h + 0.106), 0.0, 1.0);
+		lp = vec2(mix(sign(INSTANCE_CUSTOM.y) * 0.706, INSTANCE_CUSTOM.y, h) + VERTEX.x, VERTEX.y);
+		UV = vec2(atan(VERTEX.z, VERTEX.x + 0.00001) / TAU, VERTEX.y);
 	}
 	vec3 o;
 	vec3 sd;
 	vec3 up;
 	vec3 tg;
 	br_frame(clamp(t, 0.0, 1.0), o, sd, up, tg);
+	// Лёгкий провис между подвесками только на верхнем поручне.
+	if (mode == 0 && lp.y > 0.5) {
+		float span = fract(t * 35.0);
+		lp.y -= 4.0 * span * (1.0 - span) * (0.027 + br_wave * 0.04);
+	}
 	vec3 n = NORMAL;
-	vec3 ta = TANGENT;
-	vec3 bi = BINORMAL;
+	vec3 ta = mode == 0 ? TANGENT : (abs(n.y) < 0.99 ? normalize(cross(n,vec3(0,1,0))) : vec3(1,0,0));
+	vec3 bi = mode == 0 ? BINORMAL : cross(ta,n);
 	VERTEX = o + sd * lp.x + up * lp.y;
 	NORMAL = normalize(sd * n.x + up * n.y + tg * n.z);
 	TANGENT = normalize(sd * ta.x + up * ta.y + tg * ta.z);
@@ -87,8 +94,17 @@ void fragment() {
 	ALBEDO = mix(mean_col, woven, aa) * (1.0 - dirt * 0.35);
 	// карта нормалей: наклон по высоте в соседних точках
 	float e = 0.004;
-	float hx = surf(UV + vec2(e, 0.0)).x - surf(UV - vec2(e, 0.0)).x;
-	float hy = surf(UV + vec2(0.0, e * 0.25)).x - surf(UV - vec2(0.0, e * 0.25)).x;
+	float hx = 0.0;
+	float hy = 0.0;
+	if (aa > 0.01 && laid > 0.5) {
+		float offset = fract(UV.x * 3.0 - UV.y * pitch);
+		float slope = cos(PI * offset) * 0.55 * PI / max(h, 0.32);
+		hx = slope * 6.0 * e;
+		hy = slope * -pitch * 0.5 * e;
+	} else if (aa > 0.01) {
+		hx = surf(UV + vec2(e, 0.0)).x - surf(UV - vec2(e, 0.0)).x;
+		hy = surf(UV + vec2(0.0, e * 0.25)).x - surf(UV - vec2(0.0, e * 0.25)).x;
+	}
 	vec3 nm = normalize(vec3(-hx * 2.2 * bump * aa, -hy * 2.2 * bump * aa, 1.0));
 	NORMAL_MAP = nm * 0.5 + 0.5;
 	NORMAL_MAP_DEPTH = 1.0;

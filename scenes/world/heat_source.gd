@@ -1,88 +1,77 @@
 extends Node3D
-## Жаровня — бочка с огнём. Рядом с ней лёд на дроне тает в разы быстрее,
-## а вмёрзший в глыбу дрон оттаивает сам. Дрон ищет жаровни по группе "heat_source".
-
-@export var heat_radius := 6.0      ## В каком радиусе греет (м)
-
+## Общая модель костра. Группа используется штатной проверкой нагрева и оттаивания дрона.
+const FIRE := preload("res://assets/waste/campfire.scn")
+@export var heat_radius := 6.0
+var follow_snow := false
+var hearth := false
+var _flame: Node3D
 var _light: OmniLight3D
-var _t := 0.0
+var _sparks: GPUParticles3D
+var _time := 0.0
 
 
 func _ready() -> void:
 	add_to_group("heat_source")
-
-	var metal := StandardMaterial3D.new()
-	metal.albedo_color = Color(0.22, 0.2, 0.2)
-	metal.metallic = 0.7
-	metal.roughness = 0.55
-	var barrel := MeshInstance3D.new()
-	var cyl := CylinderMesh.new()
-	cyl.top_radius = 0.38
-	cyl.bottom_radius = 0.34
-	cyl.height = 0.95
-	cyl.material = metal
-	barrel.mesh = cyl
-	barrel.position.y = 0.475
-	add_child(barrel)
-
-	# раскалённые угли сверху
-	var coal_mat := StandardMaterial3D.new()
-	coal_mat.albedo_color = Color(1.0, 0.4, 0.1)
-	coal_mat.emission_enabled = true
-	coal_mat.emission = Color(1.0, 0.35, 0.08)
-	coal_mat.emission_energy_multiplier = 4.0
-	var coals := MeshInstance3D.new()
-	var disc := CylinderMesh.new()
-	disc.top_radius = 0.33
-	disc.bottom_radius = 0.33
-	disc.height = 0.04
-	disc.material = coal_mat
-	coals.mesh = disc
-	coals.position.y = 0.93
-	add_child(coals)
-
-	# огонь и искры
-	var fire := FX.particles(Color(1.0, 0.55, 0.15, 0.9), 40, 0.7, 0.1, 0.8, 1.6, Vector3(0, 2.0, 0), 12.0, false, true)
-	FX.set_box(fire, Vector3(0.22, 0.02, 0.22))
-	fire.position.y = 0.97
-	add_child(fire)
-	fire.emitting = true
-	var sparks := FX.particles(Color(1.0, 0.8, 0.4, 1.0), 12, 1.6, 0.025, 1.0, 2.4, Vector3(0, 0.5, 0), 25.0, false, true)
-	sparks.position.y = 1.0
-	add_child(sparks)
-	sparks.emitting = true
-
+	var model := FIRE.instantiate() as Node3D
+	model.scale = Vector3.ONE * (1.05 if hearth else 1.42)
+	if hearth:
+		model.position = Vector3(0, -0.29, -0.065)
+	# Подгоняем основание под локальный уклон снега.
+	var terrain := get_tree().get_first_node_in_group("terrain")
+	if follow_snow and terrain:
+		var p := global_position
+		var dx: float = terrain.height_at(p.x + 0.7, p.z) - terrain.height_at(p.x - 0.7, p.z)
+		var dz: float = terrain.height_at(p.x, p.z + 0.7) - terrain.height_at(p.x, p.z - 0.7)
+		model.basis = Basis(Quaternion(Vector3.UP, Vector3(-dx, 1.4, -dz).normalized())) * model.basis
+		model.position.y = 0.012
+	add_child(model)
+	_flame = model.get_node("Campfire with logs/Flames")
 	_light = OmniLight3D.new()
-	_light.light_color = Color(1.0, 0.62, 0.3)
-	_light.light_energy = 2.0
-	_light.omni_range = heat_radius + 2.0
-	_light.position.y = 1.5
+	_light.position = Vector3(0, 0.5, 0.5) if hearth else Vector3.UP * 0.88
+	_light.light_color = Color(1.0, 0.51, 0.21)
+	_light.omni_range = heat_radius + (3.0 if hearth else 1.0)
 	_light.shadow_enabled = false
 	add_child(_light)
-
-	# Об бочку можно удариться
+	_sparks = FX.particles(Color(1.0, 0.53, 0.1), 12, 1.36, 0.017, 0.72, 1.85, Vector3(0.32, 0.45, 0), 19, false, true)
+	_sparks.position.y = 0.54
+	_sparks.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(_sparks)
+	if hearth:
+		_sparks.position = Vector3(0, 0.22, -0.065)
+		_sparks.lifetime = 0.46
+		return  # У камина уже есть собственная коллизия.
 	var body := StaticBody3D.new()
-	var shape := CollisionShape3D.new()
-	var cs := CylinderShape3D.new()
-	cs.radius = 0.4
-	cs.height = 1.0
-	shape.shape = cs
-	shape.position.y = 0.5
-	body.add_child(shape)
+	var col := CollisionShape3D.new()
+	var ring := CylinderShape3D.new()
+	ring.radius = 0.64 if follow_snow else 0.4
+	ring.height = 0.54 if follow_snow else 1.0
+	col.shape = ring
+	col.position.y = ring.height * 0.5
+	body.add_child(col)
 	add_child(body)
-
-	# Надпись, чтобы было понятно, зачем она
 	var tag := Label3D.new()
-	tag.text = "Жаровня — греет"
-	tag.font_size = 36
-	tag.outline_size = 8
-	tag.modulate = Color(1.0, 0.8, 0.55)
+	tag.text = "Костёр • здесь можно отогреться"
 	tag.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-	tag.position.y = 1.9
-	tag.visibility_range_end = 25.0
+	tag.modulate = Color(1, 0.81, 0.51)
+	tag.font_size = 24
+	tag.outline_size = 7
+	tag.position.y = 1.65
+	tag.visibility_range_end = 12.0
 	add_child(tag)
+	_time = global_position.x
 
 
 func _process(delta: float) -> void:
-	_t += delta
-	_light.light_energy = 2.0 + sin(_t * 9.0) * 0.25 + sin(_t * 23.0) * 0.15
+	var cam := get_viewport().get_camera_3d()
+	var nearby := cam != null and global_position.distance_squared_to(cam.global_position) < 48.0 * 48.0
+	if _light.visible != nearby:
+		_light.visible = nearby
+	if _sparks.emitting != nearby:
+		_sparks.emitting = nearby
+	if not nearby:
+		return
+	_time += delta
+	var wave := sin(_time * 9.4) * 0.09 + sin(_time * 17.8) * 0.055 + sin(_time * 5.2) * 0.08
+	_flame.scale = Vector3(1.24 - wave * 0.4, 1.38 + wave, 1.24 + wave * 0.26)
+	_flame.rotation.z = 0.07 * sin(_time * 6.8)
+	_light.light_energy = 2.45 + wave * 2.4

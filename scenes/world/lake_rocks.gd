@@ -84,8 +84,9 @@ func _rock(model: String, at: Vector3, r: float, h: float, yaw: float, tilt := 0
 		var mi := MeshInstance3D.new()
 		mi.mesh = mesh
 		mi.material_override = _mats[model]
-		mi.visibility_range_end = 650.0
+		mi.visibility_range_end = 420.0
 		mi.lod_bias = 0.6
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		add_child(mi)
 		mi.global_transform = xf
 	var body := StaticBody3D.new()
@@ -168,9 +169,11 @@ func _ground(x: float, z: float) -> float:
 func _field_groups() -> void:
 	var made := 0
 	var tries := 0
-	while made < 34 and tries < 600:
+	while made < 78 and tries < 1800:
 		tries += 1
-		var z := _rng.randf_range(IceRiver.FIELD_N + 14.0, 500.0)
+		var z := _rng.randf_range(IceRiver.FIELD_N + 14.0, IceRiver.FIELD_S - 18.0)
+		if z > IceBlockade.Z_NORTH - 24.0 and z < IceBlockade.Z_SOUTH + 36.0:
+			continue
 		var hw := IceRiver.hw_at(z)
 		var x := _rng.randf_range(-hw + 14.0, hw - 14.0)
 		if absf(x) < 22.0:

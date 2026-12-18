@@ -2,43 +2,51 @@ class_name WasteLayout
 extends RefCounted
 ## План Снежной пустоши (шаг 50) — между выходом из Ледяного каньона и Лавинным склоном.
 ##
-##   z -654 … -1668, x −300 … 300 (≈ 1 км × 600 м), по бокам — горы.
+##   z -2354 … -3368, x −300 … 300 (≈ 1 км × 600 м), по бокам — горы.
 ##   Тропа (ROUTE) сначала идёт прямо на север, потом петляет. Вдоль неё — вешки.
 ##   Метель (storm) усиливается к середине: туман, снег, ветер; порывы сносят назад и вбок.
-##   Вне тропы под снегом прячутся трещины (crevasses) — накрыты снежными пластами.
+##   За пределами тропы — открытые овраги со скользкими бортами.
 ##   У тропы — скалы-укрытия (shelters), посередине — брошенный лагерь (CAMP),
 ##   ближе к концу — метеобудка (HUT). Всё по фиксированному зерну — одинаково у всех.
 ##
 ## Высоту рельефа считает terrain.gd (_waste_height) — по этим же данным.
 
-const S_Z := -654.0                ## южный край (выход из каньона)
-const N_Z := -1668.0               ## северный край — дальше прежний мир (лавинный склон…)
+const S_Z := -2354.0               ## южный край (выход со Снежной горы, сдвинут на −1700)
+const N_Z := -3368.0               ## северный край — дальше Лавинная долина
 const NORTH_SHIFT := 700.0         ## насколько сдвинут к северу прежний мир за пустошью
 const HALF := 300.0                ## полуширина пустоши (дальше — горы)
 
 ## Тропа: опорные точки (x, z)
-const ROUTE := [Vector2(0, -655), Vector2(0, -900), Vector2(-110, -985), Vector2(-150, -1080),
-	Vector2(-60, -1160), Vector2(90, -1215), Vector2(170, -1300), Vector2(120, -1400),
-	Vector2(-40, -1450), Vector2(-160, -1505), Vector2(-90, -1560), Vector2(0, -1600), Vector2(0, -1672)]
+const ROUTE := [Vector2(0, -2355), Vector2(0, -2600), Vector2(-110, -2685), Vector2(-150, -2780),
+	Vector2(-60, -2860), Vector2(90, -2915), Vector2(170, -3000), Vector2(120, -3100),
+	Vector2(-40, -3150), Vector2(-160, -3205), Vector2(-90, -3260), Vector2(0, -3300), Vector2(0, -3372)]
 
 const CELL := 2.0                  ## шаг сетки расстояний
 const FAR := 40.0                  ## дальше этого расстояние до тропы не считаем
 const POLE_STEP := 15.0            ## вешки через каждые … м
-const CREVASSE_COUNT := 34
-## «Голые» отрезки тропы (доли длины): скал-укрытий нет — только вешки (между кострами и лагерем)
-const BARE := [Vector2(0.33, 0.44), Vector2(0.53, 0.62), Vector2(0.71, 0.80)]
-const CRACK_DEPTH := -45.0         ## дно трещины
+const RAVINE_COUNT := 34
+## Метры по дуге тропы. Первая остановка перед зоной сноса, шаг растёт от 41 до 63 м.
+## У лагеря и шпильки перед будкой точки сдвинуты, чтобы заход не шёл через вешки и тур.
+const STOPS := [
+	110, 151, 195, 240, 286, 334, 385, 437, 490,
+	546, 601, 659, 717, 776, 838, 896, 959, 1021,
+	1080, 1138, 1196, 1256, 1313, 1376, 1436, 1498,
+]
+const SHELTER_ROOM := 2.55
+const RAVINE_DEPTH := 7.6
+const SLIDE_START := -1.35
+const BED_EDGE := -5.15
 
 static var _path := PackedVector2Array()      ## точки тропы через ~3 м
 static var _acc := PackedFloat32Array()       ## длина пути до точки
 static var _pd := PackedFloat32Array()        ## сетка: расстояние до тропы
 static var _ps := PackedFloat32Array()        ## сетка: где на тропе ближайшая точка (м от начала)
-static var _cd := PackedFloat32Array()        ## сетка: расстояние до края трещины (<0 — внутри)
-static var _cy := PackedFloat32Array()        ## сетка: высота снежного пласта над трещиной
+static var _cd := PackedFloat32Array()        ## сетка: расстояние до края оврага (<0 — внутри)
+static var _cy := PackedFloat32Array()        ## сетка: уровень бровки оврага
 static var _nx := 0
 static var _nz := 0
-static var _cracks: Array = []                ## [a: Vector2, b: Vector2, полуширина, высота пласта]
-static var _shelters: Array = []              ## [центр (x, z), радиус]
+static var _ravines: Array = []                ## [a: Vector2, b: Vector2, полуширина, уровень бровки]
+static var _shelters: Array = []              ## [центр скалы, радиус, место за скалой, метры вдоль пути]
 static var _camp := Vector2.ZERO
 static var _hut := Vector2.ZERO
 static var _ready_flag := false
@@ -84,11 +92,11 @@ static func _ensure() -> void:
 	_cy.fill(0.0)
 	for i in _path.size() - 1:
 		_stamp_seg(_path[i], _path[i + 1], _acc[i])
-	# лагерь, будка, укрытия, трещины
+	# лагерь, будка, укрытия, овраги
 	_camp = point_at(length() * 0.475) + side_at(length() * 0.475) * 20.0
 	_hut = point_at(length() * 0.86) + side_at(length() * 0.86) * -13.0
 	_make_shelters()
-	_make_cracks()
+	_make_ravines()
 
 
 static func _stamp_seg(a: Vector2, b: Vector2, s0: float) -> void:
@@ -196,25 +204,28 @@ static func path_points() -> PackedVector2Array:
 ## Сила метели в точке (0…1): у выхода из каньона — лёгкий снег, к середине — белая мгла,
 ## у лавинного склона стихает
 static func storm(z: float) -> float:
-	var up := smoothstep(-690.0, -960.0, z)
+	var z0 := z + 1700.0
+	var up := smoothstep(-690.0, -960.0, z0)
 	# к северному краю буря стихает совсем: дальше — «Передышка» перед Лавинной долиной
-	var down := smoothstep(-1540.0, -1650.0, z)
+	var down := smoothstep(-1540.0, -1650.0, z0)
 	return clampf((0.12 + 0.88 * up) * (1.0 - down), 0.0, 1.0) if z < S_Z else 0.0
 
 
 ## Куда дует ветер (в плоскости x, z): в основном с севера назад к каньону, со сносом вбок
 static func wind_dir(z: float) -> Vector2:
-	var a := 0.62 * sin(z * 0.0047 + 0.7) + 0.25 * sin(z * 0.013)
+	var z0 := z + 1700.0
+	var a := 0.62 * sin(z0 * 0.0047 + 0.7) + 0.25 * sin(z0 * 0.013)
 	return Vector2(sin(a), cos(a)).normalized()
 
 
 ## Общий уровень снега (без сугробов): у каньона — уровень старого озера, дальше выше
 static func base_y(z: float) -> float:
-	return -2.5 + 3.2 * smoothstep(-680.0, -1150.0, z) - 0.8 * smoothstep(-1450.0, -1660.0, z)
+	var z0 := z + 1700.0
+	return -2.5 + 3.2 * smoothstep(-680.0, -1150.0, z0) - 0.8 * smoothstep(-1450.0, -1660.0, z0)
 
 
 # ---------------------------------------------------------------------------
-#  Укрытия, лагерь, трещины
+#  Укрытия, лагерь, овраги
 # ---------------------------------------------------------------------------
 
 static func camp() -> Vector2:
@@ -232,43 +243,33 @@ static func shelters() -> Array:
 	return _shelters
 
 
-static func cracks() -> Array:
+static func ravines() -> Array:
 	_ensure()
-	return _cracks
+	return _ravines
 
 
-## Скалы у тропы: через ~80 м, с наветренной стороны, в 7–9 м от середины тропы
+## Отмеряем переходы между местами ожидания по дуге, включая повороты.
+## Скала стоит с наветренной стороны, подход к ней — со стороны вешек.
 static func _make_shelters() -> void:
 	_shelters.clear()
-	var rng := RandomNumberGenerator.new()
-	rng.seed = 50501
-	var s := 70.0
-	var total := length()
-	while s < total - 40.0:
+	for s: float in STOPS:
 		var p := point_at(s)
 		var sd := side_at(s)
 		var wd := wind_dir(p.y)
-		var sgn := 1.0 if sd.dot(-wd) >= 0.0 else -1.0
-		if absf(sd.dot(wd)) < 0.25:
-			sgn = 1.0 if int(s / 80.0) % 2 == 0 else -1.0
-		var c := p + sd * sgn * rng.randf_range(7.5, 9.5)
-		var r := rng.randf_range(2.4, 3.4)
-		var bare := false
-		for gap in BARE:
-			if s > total * gap.x and s < total * gap.y:
-				bare = true
-		if not bare and c.distance_to(_camp) > 30.0 and c.distance_to(_hut) > 18.0:
-			_shelters.append([c, r])
-		s += rng.randf_range(70.0, 95.0)
+		var flank := 1.0 if sd.dot(wd) < 0.0 else -1.0
+		var spot := p + sd * flank * 5.2
+		var c := spot - wd * 4.9
+		var r := lerpf(3.35, 2.95, s / length())
+		_shelters.append([c, r, spot, s])
 
 
-## Скрытые трещины: вне тропы (не ближе 10 м от её середины), не у лагеря и не у края
-static func _make_cracks() -> void:
-	_cracks.clear()
+## Открытые овраги: вне тропы (не ближе 10 м от её середины), не у лагеря и не у края
+static func _make_ravines() -> void:
+	_ravines.clear()
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 50777
 	var tries := 0
-	while _cracks.size() < CREVASSE_COUNT and tries < 4000:
+	while _ravines.size() < RAVINE_COUNT and tries < 4000:
 		tries += 1
 		# чаще — недалеко от тропы (туда сносит ветер и там срезают углы)
 		var s := rng.randf_range(60.0, length() - 60.0)
@@ -276,11 +277,11 @@ static func _make_cracks() -> void:
 		var sd := side_at(s)
 		var off := rng.randf_range(14.0, 60.0) * (1.0 if rng.randf() < 0.5 else -1.0)
 		var c := p + sd * off
-		if absf(c.x) > HALF - 30.0 or c.y > S_Z - 50.0 or c.y < N_Z + 40.0:
+		if absf(c.x) > HALF - 30.0 or c.y > S_Z - 50.0 or c.y < N_Z + 85.0:
 			continue
 		var ang := rng.randf_range(0.0, PI)
 		var ln := rng.randf_range(12.0, 30.0)
-		var hw := rng.randf_range(1.8, 2.6)
+		var hw := rng.randf_range(7.7, 8.6)
 		var d := Vector2(cos(ang), sin(ang))
 		var a := c - d * ln * 0.5
 		var b := c + d * ln * 0.5
@@ -290,24 +291,24 @@ static func _make_cracks() -> void:
 			if path_dist(q.x, q.y) < hw + 10.0:
 				ok = false
 				break
-		if not ok or c.distance_to(_camp) < 34.0 or c.distance_to(_hut) < 24.0:
+		if not ok or c.distance_to(_camp) < 32.0 + ln * 0.5 or c.distance_to(_hut) < 20.0 + ln * 0.5 or c.distance_to(point_at(175.0) + side_at(175.0) * 17.0) < 24.0 + ln * 0.5:
 			continue
 		for sh in _shelters:
-			if c.distance_to(sh[0]) < ln * 0.5 + 10.0:
+			if c.distance_to(sh[0]) < ln * 0.5 + 16.0:
 				ok = false
 				break
-		for cr in _cracks:
-			if c.distance_to((cr[0] + cr[1]) * 0.5) < ln * 0.5 + 14.0:
+		for cr in _ravines:
+			if c.distance_to((cr[0] + cr[1]) * 0.5) < ln * 0.5 + (cr[0] as Vector2).distance_to(cr[1]) * 0.5 + 21.0:
 				ok = false
 				break
 		if not ok:
 			continue
 		var y := base_y(c.y) + 0.35
-		_cracks.append([a, b, hw, y])
-		_stamp_crack(a, b, hw, y)
+		_ravines.append([a, b, hw, y])
+		_stamp_ravine(a, b, hw, y)
 
 
-static func _stamp_crack(a: Vector2, b: Vector2, hw: float, y: float) -> void:
+static func _stamp_ravine(a: Vector2, b: Vector2, hw: float, y: float) -> void:
 	var r := hw + 8.0
 	var ix0 := maxi(int(floor((minf(a.x, b.x) - r + HALF) / CELL)), 0)
 	var ix1 := mini(int(ceil((maxf(a.x, b.x) + r + HALF) / CELL)), _nx - 1)
@@ -320,15 +321,16 @@ static func _stamp_crack(a: Vector2, b: Vector2, hw: float, y: float) -> void:
 		for ix in range(ix0, ix1 + 1):
 			var p := Vector2(-HALF + ix * CELL, z)
 			var t := clampf((p - a).dot(ab) / l2, 0.0, 1.0)
-			var d := p.distance_to(a + ab * t) - hw
+			# Одинаковая волнистая кромка в сетке рельефа и в движении дрона.
+			var d := p.distance_to(a + ab * t) - hw + 0.46 * sin(p.x * 0.46 + p.y * 0.36) + 0.22 * cos(p.y * 0.73 - p.x * 0.28)
 			var k := iz * _nx + ix
 			if d < _cd[k]:
 				_cd[k] = d
 				_cy[k] = y
 
 
-## Трещина рядом: (расстояние до края — <0 внутри, высота пласта); далеко — (99, 0)
-static func crack_at(x: float, z: float) -> Vector2:
+## Овраг рядом: (расстояние до края — <0 внутри, уровень бровки); далеко — (99, 0)
+static func ravine_at(x: float, z: float) -> Vector2:
 	_ensure()
 	var fx := (x + HALF) / CELL
 	var fz := (S_Z + 4.0 - z) / CELL
@@ -342,14 +344,33 @@ static func crack_at(x: float, z: float) -> Vector2:
 	return Vector2(d, _cy[k])
 
 
-## Точное расстояние до края трещины (для проверок): <0 — внутри
-static func crack_dist(x: float, z: float) -> float:
-	_ensure()
-	var best := 99.0
-	for cr in _cracks:
-		var a: Vector2 = cr[0]
-		var b: Vector2 = cr[1]
-		var ab := b - a
-		var t := clampf((Vector2(x, z) - a).dot(ab) / ab.length_squared(), 0.0, 1.0)
-		best = minf(best, Vector2(x, z).distance_to(a + ab * t) - float(cr[2]))
-	return best
+## Расстояние от бровки для расстановки декора.
+static func ravine_dist(x: float, z: float) -> float:
+	return ravine_at(x, z).x
+
+
+static func in_ravine(pos: Vector3, limit := SLIDE_START) -> bool:
+	if pos.z >= S_Z or pos.z <= N_Z or absf(pos.x) >= HALF:
+		return false
+	var rim := ravine_at(pos.x, pos.z)
+	return rim.x < limit and pos.y < rim.y + 2.4
+
+
+## На плоском дне, включая торцы, действуют обычные ходьба, бег и прыжки.
+static func on_ravine_bank(pos: Vector3) -> bool:
+	return in_ravine(pos) and ravine_dist(pos.x, pos.z) > BED_EDGE
+
+
+static func slide_velocity(pos: Vector3, v: Vector3) -> Vector3:
+	var d := ravine_dist(pos.x, pos.z)
+	v.y = maxf(v.y, -9.0)
+	if d <= BED_EDGE:
+		return v
+	# Только борт: убираем скорость вверх по склону, сохраняя движение вдоль него.
+	var outward := Vector3(
+		ravine_dist(pos.x + 0.65, pos.z) - ravine_dist(pos.x - 0.65, pos.z), 0.0,
+		ravine_dist(pos.x, pos.z + 0.65) - ravine_dist(pos.x, pos.z - 0.65)).normalized()
+	var slide := smoothstep(BED_EDGE, BED_EDGE + 1.65, d)
+	var radial := v.dot(outward)
+	var downhill := minf(radial, -4.8 * slide)
+	return v + outward * (downhill - radial)

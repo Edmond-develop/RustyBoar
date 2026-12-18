@@ -18,8 +18,8 @@ extends Node3D
 ## Все трещины рисуются через MultiMesh — тысячи трещин почти не тормозят игру.
 
 const SHAPES := 8                 ## Сколько разных изломов линии
-const CAPACITY := 3000            ## Сколько полос каждой формы может быть на льду
-const STAINS := 1500
+const CAPACITY := 4800            ## Сколько полос каждой формы может быть на льду
+const STAINS := 2600
 
 ## Длина (м) и толщина (множитель) полосы для участка с N трещинами
 const LEVEL_LENGTH := [0.0, 4.0, 5.6, 7.2, 8.8, 10.4, 12.0]
@@ -33,19 +33,24 @@ var _mms: Array[MultiMesh] = []
 var _used: Array[int] = []
 var _stain_mm: MultiMesh
 var _stain_used := 0
-var _cell_items := {}             ## участок -> [[форма, индекс, позиция, поворот], ...]
+var _cell_items := {}             ## участок -> [[форма, индекс, центр_исх, поворот], ...]
+var _cell_lv := {}                ## участок -> текущий уровень трещин
 var _cell_stain := {}             ## участок -> индекс пятна
+var _rim_buckets := {}            ## bucket_z -> [[форма, индекс, центр_исх, поворот, длина, глубина, ширина], ...]
+var _lake: Node = null
 
 
 func _ready() -> void:
+	_lake = get_parent()
 	# Плоскость трещины в толще льда (рисуется поверх прозрачного льда, но под дроном)
 	var plane_mat := ShaderMaterial.new()
 	plane_mat.shader = CRACK_SHADER
 	plane_mat.render_priority = 2
-	# Острая линия скола на поверхности
+	# Острая линия скола на поверхности (без Z-конфликта и без мерцания цветов)
 	var mat := StandardMaterial3D.new()
 	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
 	mat.vertex_color_use_as_albedo = true
 	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 	mat.render_priority = 3
@@ -60,14 +65,13 @@ func _ready() -> void:
 		var mmi := MultiMeshInstance3D.new()
 		mmi.multimesh = mm
 		mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		mmi.custom_aabb = AABB(Vector3(-420, -60, -985), Vector3(840, 110, 1930))
+		mmi.custom_aabb = AABB(Vector3(-620, -70, -1000), Vector3(1240, 140, 3400))
 		add_child(mmi)
 		_mms.append(mm)
 		_used.append(0)
 
 	# Мокрые тёмные пятна под сильно треснувшим льдом
 	var stain_mat := mat.duplicate() as StandardMaterial3D
-	stain_mat.render_priority = 1
 	stain_mat.render_priority = 1
 	_stain_mm = MultiMesh.new()
 	_stain_mm.transform_format = MultiMesh.TRANSFORM_3D
@@ -78,7 +82,7 @@ func _ready() -> void:
 	var smi := MultiMeshInstance3D.new()
 	smi.multimesh = _stain_mm
 	smi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	smi.custom_aabb = AABB(Vector3(-420, -60, -985), Vector3(840, 110, 1930))
+	smi.custom_aabb = AABB(Vector3(-620, -70, -1000), Vector3(1240, 140, 3400))
 	add_child(smi)
 
 
@@ -109,6 +113,7 @@ func add_crack(cell: Vector2i, center: Vector3, cell_size: float, level: int, se
 	_cell_items[cell].append([shape, idx, pos, yaw])
 
 	var lv := clampi(level, 1, LEVEL_LENGTH.size() - 1)
+	_cell_lv[cell] = lv
 	_apply_level(cell, lv)
 
 	# С 3-й трещины под льдом проступает вода — тёмное пятно, растёт с уровнем
@@ -129,20 +134,101 @@ func add_crack(cell: Vector2i, center: Vector3, cell_size: float, level: int, se
 			_stain_mm.visible_instance_count = _stain_used
 
 
-## Все полосы участка — по размеру его уровня
+func _on_solid_ice(px: float, pz: float, hole_pad: float = 1.48) -> bool:
+	if _lake == null:
+		return true
+	return IceRiver.in_lake(px, pz, 0.65) and not _lake.is_hole(px, pz, hole_pad)
+
+
+func _sample_solid(px: float, pz: float, side: Vector2, lat_pad: float) -> bool:
+	if not _on_solid_ice(px, pz, 1.48):
+		return false
+	if lat_pad > 0.08:
+		if not _on_solid_ice(px + side.x * lat_pad, pz + side.y * lat_pad, 0.75):
+			return false
+		if not _on_solid_ice(px - side.x * lat_pad, pz - side.y * lat_pad, 0.75):
+			return false
+	return true
+
+
+## Обрезать трещину строго по твёрдому льду (включая боковые ответвления), чтобы не висела над водой
+## Возвращает [clipped_center: Vector3, clipped_length: float] (0 если не умещается)
+func _fit_to_ice(pos: Vector3, yaw: float, length: float, width: float = 0.0) -> Array:
+	if _lake == null or length <= 0.1:
+		return [pos, length]
+	var dir := Vector2(cos(yaw), -sin(yaw))
+	var side := Vector2(sin(yaw), cos(yaw))
+	var lat_pad := width * 0.48
+	var samples := 17
+	var best_start := -1
+	var best_end := -1
+	var cur_start := -1
+	for k in samples:
+		var u := -0.5 + float(k) / float(samples - 1)
+		var qx := pos.x + dir.x * (u * length)
+		var qz := pos.z + dir.y * (u * length)
+		if _sample_solid(qx, qz, side, lat_pad):
+			if cur_start < 0:
+				cur_start = k
+			if k - cur_start >= best_end - best_start:
+				best_start = cur_start
+				best_end = k
+		else:
+			cur_start = -1
+	if best_start < 0 or best_end <= best_start:
+		return [pos, 0.0]
+	var step := 1.0 / float(samples - 1)
+	var t0 := -0.5 + float(best_start) * step
+	var t1 := -0.5 + float(best_end) * step
+	if best_start > 0:
+		var ta := t0 - step
+		var tb := t0
+		for _it in 4:
+			var tm := (ta + tb) * 0.5
+			if _sample_solid(pos.x + dir.x * tm * length, pos.z + dir.y * tm * length, side, lat_pad):
+				tb = tm
+			else:
+				ta = tm
+		t0 = tb
+	if best_end < samples - 1:
+		var ta2 := t1
+		var tb2 := t1 + step
+		for _it2 in 4:
+			var tm2 := (ta2 + tb2) * 0.5
+			if _sample_solid(pos.x + dir.x * tm2 * length, pos.z + dir.y * tm2 * length, side, lat_pad):
+				ta2 = tm2
+			else:
+				tb2 = tm2
+		t1 = ta2
+	var new_len := (t1 - t0) * length
+	if new_len < 1.25:
+		return [pos, 0.0]
+	var t_mid := (t0 + t1) * 0.5
+	var npos := Vector3(pos.x + dir.x * (t_mid * length), pos.y, pos.z + dir.y * (t_mid * length))
+	npos.y = IceRiver.river_y(npos.z) + 0.035
+	return [npos, new_len]
+
+
+## Все полосы участка — по размеру его уровня (с обрезкой по кромке полыней)
 func _apply_level(cell: Vector2i, lv: int) -> void:
 	var length: float = LEVEL_LENGTH[lv]
 	var width: float = LEVEL_WIDTH[lv]
 	var depth: float = LEVEL_DEPTH[lv]
+	var zero := Transform3D(Basis.from_scale(Vector3.ZERO), Vector3.ZERO)
 	for item in _cell_items[cell]:
-		var p: Vector3 = item[2]
-		var b := _surface_basis(p.z, item[3]) * Basis.from_scale(Vector3(length, depth, width))
+		var fit := _fit_to_ice(item[2], item[3], length, width)
+		var flen: float = fit[1]
+		if flen <= 0.01:
+			_mms[item[0]].set_instance_transform(item[1], zero)
+			continue
+		var p: Vector3 = fit[0]
+		var w_scale := width * minf(flen / maxf(length, 0.1), 1.0)
+		var b := _surface_basis(p.z, item[3]) * Basis.from_scale(Vector3(flen, depth, maxf(w_scale, 0.75)))
 		_mms[item[0]].set_instance_transform(item[1], Transform3D(b, p))
-		# .r — случайный узор «перьев», .a — заметность
 		_mms[item[0]].set_instance_color(item[1], Color(fmod(item[3] * 7.31, 1.0), 1, 1, LEVEL_ALPHA[lv]))
 
 
-## Длинные трещины, расходящиеся лучами от края свежего провала
+## Длинные трещины, расходящиеся лучами от края свежего провала (строго на твёрдом льду)
 func add_rim_cracks(x: float, z: float, radius: float, seed_value: int) -> void:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = seed_value
@@ -153,35 +239,76 @@ func add_rim_cracks(x: float, z: float, radius: float, seed_value: int) -> void:
 		var shape := rng.randi() % SHAPES
 		if _used[shape] >= CAPACITY:
 			continue
-		# полоса начинается у края провала и уходит наружу
-		var dist := radius + length * 0.5 - 0.3
-		var pos := Vector3(x + cos(a) * dist, 0.0, z + sin(a) * dist)
-		pos.y = IceRiver.river_y(pos.z) + 0.035
-		var b := _surface_basis(pos.z, -a) * Basis.from_scale(Vector3(length, rng.randf_range(0.55, 0.66), rng.randf_range(2.2, 3.0)))
+		var dist := radius + length * 0.5 - 0.15
+		var raw_pos := Vector3(x + cos(a) * dist, 0.0, z + sin(a) * dist)
+		raw_pos.y = IceRiver.river_y(raw_pos.z) + 0.035
+		var yaw := -a
+		var depth := rng.randf_range(0.55, 0.66)
+		var width := rng.randf_range(2.2, 3.0)
+		var fit := _fit_to_ice(raw_pos, yaw, length, width)
+		var flen: float = fit[1]
+		if flen < 1.25:
+			continue
+		var pos: Vector3 = fit[0]
+		var w_fit := width * clampf(flen / maxf(length, 0.1), 0.38, 1.0)
+		var b := _surface_basis(pos.z, yaw) * Basis.from_scale(Vector3(flen, depth, w_fit))
 		var idx := _used[shape]
 		_used[shape] += 1
 		_mms[shape].set_instance_transform(idx, Transform3D(b, pos))
 		_mms[shape].set_instance_color(idx, Color(rng.randf(), 1, 1, 1))
 		_mms[shape].visible_instance_count = _used[shape]
+		var bk := floori(raw_pos.z / 16.0)
+		if not _rim_buckets.has(bk):
+			_rim_buckets[bk] = []
+		(_rim_buckets[bk] as Array).append([shape, idx, raw_pos, yaw, length, depth, width])
 
 
-## Спрятать трещины, которые оказались внутри полыньи
+## Спрятать или обрезать трещины, которые оказались внутри новой полыньи
 func clear_circle(x: float, z: float, radius: float, cell_size: float) -> void:
-	var c0 := Vector2i(floori((x - radius) / cell_size), floori((z - radius) / cell_size))
-	var c1 := Vector2i(floori((x + radius) / cell_size), floori((z + radius) / cell_size))
+	var pad_r := radius * 1.28 + 8.5
+	var c0 := Vector2i(floori((x - pad_r) / cell_size), floori((z - pad_r) / cell_size))
+	var c1 := Vector2i(floori((x + pad_r) / cell_size), floori((z + pad_r) / cell_size))
 	var zero := Transform3D(Basis.from_scale(Vector3.ZERO), Vector3.ZERO)
 	for cx in range(c0.x, c1.x + 1):
 		for cz in range(c0.y, c1.y + 1):
 			var cell := Vector2i(cx, cz)
-			var center := Vector2((cx + 0.5) * cell_size, (cz + 0.5) * cell_size)
-			if center.distance_to(Vector2(x, z)) > radius:
+			if not _cell_items.has(cell) and not _cell_stain.has(cell):
 				continue
-			for item in _cell_items.get(cell, []):
-				_mms[item[0]].set_instance_transform(item[1], zero)
-			_cell_items.erase(cell)
-			if _cell_stain.has(cell):
-				_stain_mm.set_instance_transform(_cell_stain[cell], zero)
-				_cell_stain.erase(cell)
+			var center := Vector2((cx + 0.5) * cell_size, (cz + 0.5) * cell_size)
+			if center.distance_to(Vector2(x, z)) <= radius + 0.45 or not _on_solid_ice(center.x, center.y):
+				for item in _cell_items.get(cell, []):
+					_mms[item[0]].set_instance_transform(item[1], zero)
+				_cell_items.erase(cell)
+				_cell_lv.erase(cell)
+				if _cell_stain.has(cell):
+					_stain_mm.set_instance_transform(_cell_stain[cell], zero)
+					_cell_stain.erase(cell)
+			elif _cell_items.has(cell):
+				_apply_level(cell, int(_cell_lv.get(cell, 1)))
+
+	# Подрезаем/убираем ранее созданные лучевые трещины (rim_cracks), задетые новой полыньёй
+	var rim_pad := radius * 1.28 + 11.5
+	var bk0 := floori((z - rim_pad) / 16.0)
+	var bk1 := floori((z + rim_pad) / 16.0)
+	for bk in range(bk0, bk1 + 1):
+		var arr: Array = _rim_buckets.get(bk, [])
+		for k_r in range(arr.size() - 1, -1, -1):
+			var rm: Array = arr[k_r]
+			var rpos: Vector3 = rm[2]
+			var rlen: float = rm[4]
+			if Vector2(rpos.x - x, rpos.z - z).length() > radius * 1.28 + rlen * 0.55 + 2.5:
+				continue
+			var rwidth := float(rm[6])
+			var fit := _fit_to_ice(rpos, float(rm[3]), rlen, rwidth)
+			var flen: float = fit[1]
+			if flen < 1.25:
+				_mms[rm[0]].set_instance_transform(rm[1], zero)
+				arr.remove_at(k_r)
+			else:
+				var p_new: Vector3 = fit[0]
+				var rw_fit := rwidth * clampf(flen / maxf(rlen, 0.1), 0.38, 1.0)
+				var b_new := _surface_basis(p_new.z, float(rm[3])) * Basis.from_scale(Vector3(flen, float(rm[5]), rw_fit))
+				_mms[rm[0]].set_instance_transform(rm[1], Transform3D(b_new, p_new))
 
 
 ## Наклон по льду (на спусках лёд наклонён — трещина ложится вдоль него)
@@ -226,8 +353,8 @@ func _make_crack_mesh(seed_value: int, plane_mat: Material, line_mat: Material) 
 		var steps := 3
 		for st in steps:
 			ang += rng.randf_range(-0.25, 0.25)
-			# по Z экземпляр растянут слабее, чем по X, — компенсируем
-			p += Vector2(cos(ang) * length / steps, sin(ang) * length / steps * 3.0)
+			# по Z ограничиваем размах ответвлений в пределах [-0.47, +0.47]
+			p += Vector2(cos(ang) * length / steps, sin(ang) * length / steps * 1.65)
 			pts.append(p)
 		lines.append([pts, 0.6])
 
@@ -250,9 +377,9 @@ func _make_crack_mesh(seed_value: int, plane_mat: Material, line_mat: Material) 
 			var tb := clampf(1.0 - absf(b.x) * 1.8, 0.1, 1.0) * k
 			if k < 1.0:
 				tb *= 1.0 - float(i + 1) / (pts.size() - 1) * 0.8
-			# тень-преломление вдоль линии и тонкая светлая кромка
-			_strip(st2, a, b, 0.045 * ta, 0.045 * tb, Color(0.02, 0.08, 0.18, 0.55), Color(0.05, 0.2, 0.35, 0.0))
-			_strip(st2, a, b, 0.014 * ta, 0.014 * tb, Color(0.97, 1.0, 1.0, 1.0), Color(0.8, 0.93, 1.0, 0.6))
+			# тень-преломление вдоль линии (y=-0.002) и светлая кромка выше (y=+0.002) — без мерцания
+			_strip(st2, a, b, 0.045 * ta, 0.045 * tb, Color(0.02, 0.08, 0.18, 0.48), Color(0.05, 0.2, 0.35, 0.0), -0.002)
+			_strip(st2, a, b, 0.014 * ta, 0.014 * tb, Color(0.86, 0.95, 1.0, 0.92), Color(0.72, 0.88, 0.98, 0.50), 0.002)
 	st2.set_material(line_mat)
 	return st2.commit(mesh)
 
@@ -267,7 +394,7 @@ func _curtain(st: SurfaceTool, pts: Array, strength: float, rng: RandomNumberGen
 		total += (pts[i + 1] - pts[i]).length()
 		acc.append(total)
 	# плоскость скола наклонена — сверху видна как серебристая «пелена» рядом с линией
-	var lean := rng.randf_range(0.22, 0.42) * (1.0 if rng.randf() > 0.5 else -1.0)
+	var lean := rng.randf_range(0.15, 0.28) * (1.0 if rng.randf() > 0.5 else -1.0)
 	var bottoms: Array[Vector3] = []
 	for i in n:
 		var p: Vector2 = pts[i]
@@ -301,18 +428,18 @@ func _vert(st: SurfaceTool, p: Vector3, uv: Vector2, normal: Vector3, col: Color
 	st.add_vertex(p)
 
 
-## Полоска толщиной w вдоль отрезка a→b (на плоскости XZ). Края полупрозрачные.
-func _strip(st: SurfaceTool, a: Vector2, b: Vector2, wa: float, wb: float, mid: Color, edge: Color) -> void:
+## Полоска толщиной w вдоль отрезка a→b (на плоскости XZ на высоте y_off). Края полупрозрачные.
+func _strip(st: SurfaceTool, a: Vector2, b: Vector2, wa: float, wb: float, mid: Color, edge: Color, y_off: float = 0.0) -> void:
 	var d := (b - a)
 	if d.length() < 0.0001:
 		return
 	var n := Vector2(-d.y, d.x).normalized()
-	var a0 := Vector3(a.x, 0, a.y)
-	var b0 := Vector3(b.x, 0, b.y)
-	var al := Vector3(a.x + n.x * wa, 0, a.y + n.y * wa)
-	var ar := Vector3(a.x - n.x * wa, 0, a.y - n.y * wa)
-	var bl := Vector3(b.x + n.x * wb, 0, b.y + n.y * wb)
-	var br := Vector3(b.x - n.x * wb, 0, b.y - n.y * wb)
+	var a0 := Vector3(a.x, y_off, a.y)
+	var b0 := Vector3(b.x, y_off, b.y)
+	var al := Vector3(a.x + n.x * wa, y_off, a.y + n.y * wa)
+	var ar := Vector3(a.x - n.x * wa, y_off, a.y - n.y * wa)
+	var bl := Vector3(b.x + n.x * wb, y_off, b.y + n.y * wb)
+	var br := Vector3(b.x - n.x * wb, y_off, b.y - n.y * wb)
 	_tri(st, a0, mid, al, edge, b0, mid)
 	_tri(st, al, edge, bl, edge, b0, mid)
 	_tri(st, a0, mid, b0, mid, ar, edge)

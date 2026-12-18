@@ -102,12 +102,18 @@ func _rpc_pick(id: String, holder_id: int) -> void:
 		part.holder.held_limb = null
 	part.holder = h
 	part.repair_target = null
+	part.freeze = true
+	part.sleeping = true
+	part.collision_layer = 0
+	part.collision_mask = 0
+	if h is PhysicsBody3D:
+		part.add_collision_exception_with(h)
 	h.held_limb = part
 
 
 @rpc("any_peer", "call_local", "reliable")
 func _rpc_release(id: String, xform: Transform3D, vel: Vector3) -> void:
-	var part := find(id)
+	var part := find(id) as RigidBody3D
 	if part == null:
 		return
 	var thrower: Node3D = part.holder if part.holder != null and is_instance_valid(part.holder) else null
@@ -116,15 +122,39 @@ func _rpc_release(id: String, xform: Transform3D, vel: Vector3) -> void:
 	part.holder = null
 	part.repair_target = null
 	if thrower is PhysicsBody3D:
-		# только что лежала на плече (внутри капсулы бросающего) — не выталкиваться об него
+		# только что лежала в руке (рядом с капсулой бросающего) — не выталкиваться об него
 		part.add_collision_exception_with(thrower)
 		get_tree().create_timer(0.6).timeout.connect(func():
 			if is_instance_valid(part) and is_instance_valid(thrower):
 				part.remove_collision_exception_with(thrower))
+	# Не выпустить деталь под поверхность земли при взгляде вниз / у склона
+	var safe_xf := xform.orthonormalized()
+	var w3d := part.get_world_3d()
+	var space: PhysicsDirectSpaceState3D = w3d.direct_space_state if w3d != null else null
+	if space != null:
+		var q := PhysicsRayQueryParameters3D.create(safe_xf.origin + Vector3.UP * 1.4, safe_xf.origin + Vector3.DOWN * 1.6, 1)
+		var ex: Array[RID] = [part.get_rid()]
+		for d in part.get_tree().get_nodes_in_group("player"):
+			if d is CollisionObject3D:
+				ex.append((d as CollisionObject3D).get_rid())
+		q.exclude = ex
+		var hit: Dictionary = space.intersect_ray(q)
+		if not hit.is_empty():
+			var min_y: float = (hit["position"] as Vector3).y + 0.18
+			if safe_xf.origin.y < min_y:
+				safe_xf.origin.y = min_y
+	part.collision_layer = 1
+	part.collision_mask = 1
 	part.freeze = false
-	part.global_transform = xform
+	part.sleeping = false
+	part.global_transform = safe_xf
 	part.linear_velocity = vel
-	part.angular_velocity = Vector3(randf_range(-8, 8), randf_range(-3, 3), randf_range(-8, 8))
+	var hvel := Vector3(vel.x, 0.0, vel.z)
+	if hvel.length() > 3.5:
+		var ax := hvel.cross(Vector3.UP).normalized()
+		part.angular_velocity = ax * 10.5 + Vector3(randf_range(-2, 2), randf_range(-2.5, 2.5), randf_range(-2, 2))
+	else:
+		part.angular_velocity = Vector3(randf_range(-7, 7), randf_range(-3, 3), randf_range(-7, 7))
 
 
 @rpc("any_peer", "call_local", "reliable")

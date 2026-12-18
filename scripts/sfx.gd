@@ -1,14 +1,19 @@
 extends RefCounted
-## Шаг 74: звуки механизмов без файлов — каждый собирается из синусов и шума при первом запуске
+## Лёд — готовые моно-сэмплы. Звуки механизмов синтезируются при первом запуске
 ## (щелчок, лязг металла, трещотка ключа, глухой стук камня, шипение пара, гул шестерён, скрип, цепь, колокольчик…).
 ## SFX.play(узел, точка, "clank") — звук в мире (3D), гаснет сам. SFX.loop(узел, "hiss") — зацикленный (пар, гул).
 
 const RATE := 22050
-static var _cache := {}
+static var _cache := {
+	"ice_crack": preload("res://assets/audio/ice_crack.res"),
+	"ice_crack1": preload("res://assets/audio/ice_crack1.res"),
+	"ice_crack2": preload("res://assets/audio/ice_crack2.res"),
+	"ice_break": preload("res://assets/audio/ice_break.res"),
+}
 
 
 static func prewarm() -> void:
-	for n in ["click", "clank", "ratchet", "thunk", "hiss", "puff", "grind", "whirr", "creak", "chain", "ding", "spark", "whistle", "pump", "slide", "latch", "fail", "swish", "crunch", "snowslide", "rope", "gust", "creak"]:
+	for n in ["click", "clank", "ratchet", "thunk", "hiss", "puff", "grind", "whirr", "creak", "chain", "ding", "spark", "whistle", "pump", "slide", "latch", "fail", "swish", "crunch", "snowslide", "rope", "gust", "ice_crack", "ice_crack_hi", "ice_break", "rock_grind", "rock_crush"]:
 		stream(n)
 
 
@@ -27,11 +32,17 @@ static func play(where: Node, pos: Vector3, name: String, vol_db := 0.0, pitch :
 	var pl := AudioStreamPlayer3D.new()
 	pl.stream = stream(name)
 	pl.volume_db = vol_db
+	# Сдерживаем усиление звука, когда слушатель почти касается льда.
+	if name in ["ice_crack", "ice_crack1", "ice_crack2"] or name == "ice_break":
+		pl.max_db = vol_db + 1.0
 	pl.pitch_scale = pitch * randf_range(0.96, 1.04)
 	pl.unit_size = 5.0
 	pl.max_distance = range_m
 	pl.attenuation_filter_cutoff_hz = 9000.0
-	where.get_tree().current_scene.add_child(pl)
+	var parent := where.get_tree().current_scene
+	if parent == null:
+		parent = where.get_tree().root
+	parent.add_child(pl)
 	pl.global_position = pos
 	pl.finished.connect(pl.queue_free)
 	pl.play()
@@ -69,7 +80,7 @@ static func _make(name: String) -> AudioStreamWAV:
 		"puff": dur = 0.6
 		"grind": dur = 0.8
 		"whirr": dur = 1.0; looped = true
-		"creak": dur = 0.9
+		"creak": dur = 0.7
 		"chain": dur = 0.7
 		"ding": dur = 1.4
 		"spark": dur = 0.35
@@ -83,7 +94,9 @@ static func _make(name: String) -> AudioStreamWAV:
 		"snowslide": dur = 0.9
 		"rope": dur = 0.45
 		"gust": dur = 3.2
-		"creak": dur = 0.7
+		"ice_crack_hi": dur = 0.55
+		"rock_grind": dur = 1.6; looped = true
+		"rock_crush": dur = 1.4
 	var n := int(dur * RATE)
 	var buf := PackedFloat32Array()
 	buf.resize(n)
@@ -135,10 +148,11 @@ static func _make(name: String) -> AudioStreamWAV:
 				var tk := fmod(t, 1.0 / 24.0)
 				v += rng.randf_range(-1.0, 1.0) * exp(-tk * 400.0) * 0.25
 			"creak":
-				var fr := 160.0 + 40.0 * sin(TAU * 1.3 * t) + 25.0 * sin(TAU * 7.0 * t)
-				ph = fmod(ph + fr / RATE, 1.0)
-				var grain := 0.5 + 0.5 * sin(TAU * 23.0 * t + sin(TAU * 3.0 * t) * 2.0)
-				v = (ph * 2.0 - 1.0) * 0.4 * grain * sin(PI * t / dur)
+				# скрип дерева/каната: тон «трётся» рывками 140…220 Гц
+				var stick := 0.5 + 0.5 * sin(TAU * 23.0 * t + sin(TAU * 7.0 * t) * 3.0)
+				ph = fmod(ph + (140.0 + 80.0 * stick) / RATE, 1.0)
+				v = (ph * 2.0 - 1.0) * 0.35 * stick * sin(PI * clampf(t / dur, 0.0, 1.0)) + (nz - lp) * 0.08
+				lp = lerpf(lp, nz, 0.2)
 			"chain":
 				var k2 := fmod(t, 0.037 + 0.01 * sin(t * 40.0))
 				v = rng.randf_range(-1.0, 1.0) * exp(-k2 * 300.0) * 0.5 + sin(TAU * 3300.0 * k2) * exp(-k2 * 200.0) * 0.3
@@ -190,12 +204,6 @@ static func _make(name: String) -> AudioStreamWAV:
 				lp2 = lp
 				lp = y
 				v = clampf(y * 1.6, -1.0, 1.0) * env * 0.8
-			"creak":
-				# скрип дерева/каната: тон «трётся» рывками 140…220 Гц
-				var stick := 0.5 + 0.5 * sin(TAU * 23.0 * t + sin(TAU * 7.0 * t) * 3.0)
-				ph = fmod(ph + (140.0 + 80.0 * stick) / RATE, 1.0)
-				v = (ph * 2.0 - 1.0) * 0.35 * stick * sin(PI * clampf(t / dur, 0.0, 1.0)) + (nz - lp) * 0.08
-				lp = lerpf(lp, nz, 0.2)
 			"rope":
 				# верёвка натянулась: шуршание оплётки и короткий скрип волокон
 				lp = lerpf(lp, nz, 0.3)
@@ -204,6 +212,34 @@ static func _make(name: String) -> AudioStreamWAV:
 			"fail":
 				ph = fmod(ph + (180.0 - t * 90.0) / RATE, 1.0)
 				v = (1.0 if ph < 0.5 else -1.0) * 0.18 * exp(-t * 3.0) + nz * 0.15 * exp(-t * 12.0)
+			"ice_crack_hi":
+				# тревожный бег паутины трещин по льду перед провалом (без писка и тонов)
+				lp = lerpf(lp, nz, 0.58)
+				lp2 = lerpf(lp2, nz, 0.10)
+				var mid_h := lp - lp2
+				var env_h := minf(t / 0.03, 1.0) * exp(-t * 3.8)
+				var gr_h := 1.0 if rng.randf() < (0.04 + 0.09 * exp(-t * 3.2)) else 0.0
+				var pulse_h := 0.0
+				for tk in [0.0, 0.048, 0.105, 0.175, 0.26, 0.36]:
+					if t >= tk:
+						pulse_h += exp(-(t - tk) * 240.0) * 0.75
+				v = mid_h * (gr_h * 1.5 + pulse_h) * 0.85 + lp2 * 0.9 * env_h
+			"rock_grind":
+				# тяжёлое скрежетание смыкающихся скал (бесшовная петля 1.6 с)
+				lp = lerpf(lp, nz, 0.16)
+				lp2 = lerpf(lp2, lp, 0.38)
+				var g_mod := 0.62 + 0.38 * sin(TAU * 1.25 * t) * cos(TAU * 2.5 * t)
+				var tect := sin(TAU * 32.5 * t) * 0.38 + sin(TAU * 65.0 * t) * 0.22 + (nz - lp) * 0.28 * g_mod
+				var grit := 1.0 if rng.randf() < 0.028 else 0.0
+				v = lp2 * 2.4 * g_mod + tect + grit * rng.randf_range(-0.4, 0.4)
+			"rock_crush":
+				# удар смыкающихся стен и осыпь породы
+				lp = lerpf(lp, nz, 0.14)
+				lp2 = lerpf(lp2, lp, 0.35)
+				var slam := sin(TAU * (115.0 - 85.0 * clampf(t / 0.45, 0.0, 1.0)) * t) * exp(-t * 5.2) * 0.85
+				var rubble := lp2 * 2.8 * exp(-t * 2.1) + (nz - lp) * 0.45 * exp(-t * 5.5)
+				var crack_s := (exp(-t * 60.0) + (exp(-maxf(t - 0.08, 0.0) * 50.0) * 0.65 if t > 0.08 else 0.0)) * nz * 0.55
+				v = slam + rubble + crack_s
 		buf[i] = clampf(v, -1.0, 1.0)
 	var data := PackedByteArray()
 	data.resize(n * 2)

@@ -36,71 +36,66 @@ func _tune() -> void:
 	get_viewport().mesh_lod_threshold = 3.0
 	var culled := 0
 	var unshadowed := 0
-	for n in level.find_children("*", "GeometryInstance3D", true, false):
-		if _skip(n):
-			continue
-		var g := n as GeometryInstance3D
-		if g is GPUParticles3D:
-			var p := g as GPUParticles3D
-			if p.visibility_range_end <= 0.0:
-				p.visibility_range_end = FX_DIST
-				p.visibility_range_end_margin = 8.0
-			if not p.one_shot:
-				_fx.append(p)
-			continue
-		if g.visibility_range_end > 0.0 or g.visibility_range_begin > 0.0:
-			continue
-		var s := _size(g)
-		if s <= 0.0:
-			continue
-		var end := 0.0
-		if s < 0.6:
-			end = 45.0
-		elif s < 2.0:
-			end = 80.0
-		elif s < 6.0:
-			end = 130.0
-		elif s < 20.0:
-			end = 220.0
-		if end > 0.0:
-			g.visibility_range_end = end
-			g.visibility_range_end_margin = end * 0.1
-			g.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_DISABLED
-			culled += 1
-		if s < 0.6 and g.cast_shadow != GeometryInstance3D.SHADOW_CASTING_SETTING_OFF:
-			g.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-			unshadowed += 1
 	var far := 0
-	for n2 in level.find_children("*", "GeometryInstance3D", true, false):
-		if _skip(n2) or n2.is_in_group("no_far_cull"):
-			continue
-		var g2 := n2 as GeometryInstance3D
-		_lowpoly(g2)
-		if g2 is GPUParticles3D or g2.visibility_range_end > 0.0 or g2.visibility_range_begin > 0.0:
-			continue
-		if _in_terrain(g2):
-			continue
-		var s2 := _size(g2)
-		if s2 >= 20.0 and s2 < 1500.0:
-			g2.visibility_range_end = clampf(s2 * 2.5, 600.0, 1600.0)
-			g2.visibility_range_end_margin = 40.0
-			far += 1
 	var lights := 0
-	for l in level.find_children("*", "Light3D", true, false):
-		if _skip(l) or l is DirectionalLight3D:
+	var sleep_set := {}
+	for s_name in SLEEP_SCRIPTS:
+		sleep_set[s_name] = true
+	# Один проход по дереву с отсечением ветвей дронов/деталей (вместо 4× find_children по ~20k узлов)
+	var stack: Array = [[level, false]]
+	while not stack.is_empty():
+		var item: Array = stack.pop_back()
+		var n: Node = item[0]
+		var in_ter: bool = bool(item[1]) or n.is_in_group("terrain")
+		if n != level and (n.is_in_group("player") or n.is_in_group("limb_part") or n.name == "Players" or n.name == "LimbParts"):
 			continue
-		var lt := l as Light3D
-		if not lt.distance_fade_enabled:
-			lt.distance_fade_enabled = true
-			lt.distance_fade_begin = 45.0
-			lt.distance_fade_length = 12.0
-			lt.distance_fade_shadow = 30.0
-			lights += 1
-	for n in level.find_children("*", "", true, false):
-		if _skip(n):
-			continue
+		for ch in n.get_children():
+			stack.append([ch, in_ter])
+		if n is GeometryInstance3D:
+			var g := n as GeometryInstance3D
+			if g is GPUParticles3D:
+				var p := g as GPUParticles3D
+				if p.visibility_range_end <= 0.0:
+					p.visibility_range_end = FX_DIST
+					p.visibility_range_end_margin = 8.0
+				if not p.one_shot:
+					_fx.append(p)
+			else:
+				_lowpoly(g)
+				var has_range := g.visibility_range_end > 0.0 or g.visibility_range_begin > 0.0
+				var s := _size(g) if (not has_range or g.cast_shadow != GeometryInstance3D.SHADOW_CASTING_SETTING_OFF) else 0.0
+				if not has_range and s > 0.0:
+					var end := 0.0
+					if s < 0.6:
+						end = 45.0
+					elif s < 2.0:
+						end = 80.0
+					elif s < 6.0:
+						end = 130.0
+					elif s < 20.0:
+						end = 220.0
+					if end > 0.0:
+						g.visibility_range_end = end
+						g.visibility_range_end_margin = end * 0.1
+						g.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_DISABLED
+						culled += 1
+					elif not g.is_in_group("no_far_cull") and not in_ter and s >= 20.0 and s < 1500.0:
+						g.visibility_range_end = clampf(s * 2.5, 600.0, 1600.0)
+						g.visibility_range_end_margin = 40.0
+						far += 1
+				if s > 0.0 and s < 0.6 and g.cast_shadow != GeometryInstance3D.SHADOW_CASTING_SETTING_OFF:
+					g.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+					unshadowed += 1
+		elif n is Light3D and not (n is DirectionalLight3D):
+			var lt := n as Light3D
+			if not lt.distance_fade_enabled:
+				lt.distance_fade_enabled = true
+				lt.distance_fade_begin = 45.0
+				lt.distance_fade_length = 12.0
+				lt.distance_fade_shadow = 30.0
+				lights += 1
 		var sc: Script = n.get_script()
-		if sc != null and SLEEP_SCRIPTS.has(sc.resource_path.get_file()) and n is Node3D:
+		if sc != null and sleep_set.has(sc.resource_path.get_file()) and n is Node3D:
 			_sleepers.append(n as Node3D)
 	stats = {"culled": culled, "unshadowed": unshadowed, "lights": lights, "fx": _fx.size(), "sleepers": _sleepers.size(), "far": far}
 

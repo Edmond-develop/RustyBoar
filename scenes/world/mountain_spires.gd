@@ -14,7 +14,8 @@ extends Node3D
 const M := preload("res://scenes/world/mountain_layout.gd")
 const SFX := preload("res://scripts/sfx.gd")
 const SPIRE_SHADER := preload("res://shaders/spire_rock.gdshader")
-const PART := preload("res://scenes/world/peak_part.gd")
+const AXE := preload("res://assets/peak/summit_axe.res")
+const RIME_SHADER := preload("res://shaders/spire_ice.gdshader")
 const SWING_T := 0.34              ## замах и удар
 const HIT_AT := 0.2                ## когда ледоруб входит в камень
 const REACH := 0.8                 ## насколько далеко от скалы ещё достаю
@@ -50,7 +51,8 @@ var _rack_axes: Array[Node3D] = []
 var _in_hand := {}                 ## дрон → [ледоруб левый, правый] (модели в руках)
 var _sw := {}                      ## мой дрон → [время замаха левой, правой] (−1 — нет)
 var _chips: GPUParticles3D
-var _axe_mesh: Array = []          ## готовая модель: [меш, материал] по частям
+var _rime: ShaderMaterial
+var _bands: Array = []  ## Кольца видимой поверхности, только в зоне зацепов.
 var _hint_t := 0.0
 var _rng := RandomNumberGenerator.new()
 var _nz := FastNoiseLite.new()
@@ -92,7 +94,6 @@ func build() -> void:
 	_h0 = M.height(_u0)
 	_h1 = M.height(_u1)
 	var b: Node3D = mtn.builder
-	_make_axe_model()
 	# столбы
 	_nz.seed = 7979
 	_nz.frequency = 0.45
@@ -135,11 +136,23 @@ func build() -> void:
 	mtn.sign_at(_rack_a + M.outward(_u0) * 2.2 - M.tangent(_u0) * 0.8, "ПРОПАСТЬ — 200 м по выступам\nВозьми ледорубы (E у стойки).\nЛКМ — левый, ПКМ — правый.\nНе допрыгнул — бей ледорубом в скалу!\nДЕРЖИ кнопку — ледоруб держит.\nОтпустил обе — падаешь!\nВверх: держи одну, бей другой и держи,\nпотом отпусти первую. A/D — вбок, Пробел — прыжок", Color(1.0, 0.85, 0.5))
 	mtn.sign_at(_rack_b + M.outward(_u1) * 2.2 + M.tangent(_u1) * 0.8, "Ледорубы оставь здесь (E)", Color(1.0, 0.85, 0.5))
 	_build_cable(b)
+	_build_icefalls()
 	add_to_group("gfx_listeners")
 	var gx = get_tree().current_scene.get_node_or_null("Graphics") if get_tree().current_scene else null
 	if gx and gx.get("level") != null:
 		set_gfx_level.call_deferred(int(gx.get("level")))
-	_chips = FX.particles(Color(0.85, 0.9, 1.0), 16, 0.5, 0.05, 1.5, 3.5, Vector3(0, -8.0, 0), 60.0, true)
+	_chips = FX.particles(Color(0.85, 0.9, 1.0), 14, 0.29, 0.009, 0.85, 2.1, Vector3(0, -8.0, 0), 60.0, true)
+	var shard := PrismMesh.new()
+	shard.size = Vector3(0.009, 0.022, 0.012)
+	var frost := StandardMaterial3D.new()
+	frost.albedo_color = Color(0.71, 0.83, 0.93)
+	frost.roughness = 0.37
+	shard.material = frost
+	_chips.draw_pass_1 = shard
+	var motion := _chips.process_material as ParticleProcessMaterial
+	motion.angular_velocity_min = -380.0
+	motion.angular_velocity_max = 380.0
+	motion.particle_flag_rotate_y = true
 	add_child(_chips)
 
 
@@ -365,18 +378,21 @@ func _spire_look(_b: Node3D, sf: Dictionary) -> void:
 	var depth := float(sf["top"]) - (lerpf(_h0, _h1, 0.5) - M.SP_DEPTH - 6.0)
 	var mesh := ArrayMesh.new()
 	_hull_acc.clear()
+	_bands = []
 	if ty.begins_with("ice"):
-		var st_a := SurfaceTool.new()
-		var st_b := SurfaceTool.new()
-		st_a.begin(Mesh.PRIMITIVE_TRIANGLES)
-		st_b.begin(Mesh.PRIMITIVE_TRIANGLES)
-		_ice_cluster(st_a, st_b, r, depth, bool(sf["sharp"]), rng)
-		for st: SurfaceTool in [st_a, st_b]:
-			st.generate_normals()
-			st.index()
-			st.commit(mesh)
-		mesh.surface_set_material(0, mtn.builder.mat("ice_dark"))
-		mesh.surface_set_material(1, mtn.builder.mat("ice"))
+		if not _rime:
+			_rime = ShaderMaterial.new()
+			_rime.shader = RIME_SHADER
+			_rime.set_shader_parameter("ice", preload("res://assets/peak/tex/ice_color.jpg"))
+			_rime.set_shader_parameter("ice_n", preload("res://assets/peak/tex/ice_normal.png"))
+		var frost := SurfaceTool.new()
+		frost.begin(Mesh.PRIMITIVE_TRIANGLES)
+		frost.set_color(Color.WHITE)
+		_ice_cluster(frost, r, depth, bool(sf["sharp"]), rng)
+		frost.generate_normals()
+		frost.index()
+		frost.commit(mesh)
+		mesh.surface_set_material(0, _rime)
 	else:
 		var seed0 := rng.seed
 		for lod in [1, 0]:
@@ -384,6 +400,7 @@ func _spire_look(_b: Node3D, sf: Dictionary) -> void:
 			rng.seed = seed0
 			var st := SurfaceTool.new()
 			st.begin(Mesh.PRIMITIVE_TRIANGLES)
+			st.set_color(Color.WHITE)
 			var horns: Array = []
 			_crag(st, r, depth, ty, rng, Vector2(c.x, c.z), horns, sf)
 			st.generate_normals()
@@ -404,6 +421,7 @@ func _spire_look(_b: Node3D, sf: Dictionary) -> void:
 				mf.global_position = c
 				_far_mi.append(mf)
 		_lod = 0
+	sf["bands"] = _bands
 	# шаг 81: всё, что видно у верха (блоки, зубья, рога, кристаллы), — твёрдое: в текстуру не провалиться
 	var body: StaticBody3D = sf.get("body")
 	if body:
@@ -444,6 +462,9 @@ func _rock_mat() -> Material:
 			var v = (tm as ShaderMaterial).get_shader_parameter(k)
 			if v != null:
 				m.set_shader_parameter(k, v)
+	m.set_shader_parameter("snow_tex", preload("res://assets/glacier/snow013_color.jpg"))
+	m.set_shader_parameter("snow_n", preload("res://assets/glacier/snow013_normal.jpg"))
+	m.set_shader_parameter("rock_scale", 0.255)
 	_rock_m = m
 	return m
 
@@ -692,6 +713,8 @@ func _pillar(st: SurfaceTool, cxz: Vector2, top: float, r: float, depth: float, 
 		for i2 in nr:
 			var ra: PackedVector3Array = rings[i2]
 			var rb: PackedVector3Array = rings[i2 + 1]
+			if _lod == 0 and ra[0].y > -17.0:
+				_bands.append([ra, rb])
 			for j3 in N:
 				_quad(st, ra[j3], ra[j3 + 1], rb[j3], rb[j3 + 1])
 		prev = rings[nr]
@@ -709,6 +732,9 @@ func _pillar(st: SurfaceTool, cxz: Vector2, top: float, r: float, depth: float, 
 			w.y = top + 0.05 + 0.05 * _nz.get_noise_2d(wo.x + w.x * 3.0, wo.y + w.z * 3.0)
 			inner.append(w)
 		inner[N] = inner[0]
+		if _lod == 0:
+			_snow_lip(st, cap_ring, cc, r, wo)
+		st.set_smooth_group(4)
 		for j5 in N:
 			_quad(st, inner[j5], inner[j5 + 1], cap_ring[j5], cap_ring[j5 + 1])
 			_tri(st, cc, inner[j5], inner[j5 + 1])
@@ -716,12 +742,12 @@ func _pillar(st: SurfaceTool, cxz: Vector2, top: float, r: float, depth: float, 
 
 
 ## Ледяная друза: главный шестигранный кристалл до самого дна, вокруг — кристаллы поменьше (наклонены наружу)
-func _ice_cluster(st_a: SurfaceTool, st_b: SurfaceTool, r: float, depth: float, sharp: bool, rng: RandomNumberGenerator) -> void:
+func _ice_cluster(st: SurfaceTool, r: float, depth: float, sharp: bool, rng: RandomNumberGenerator) -> void:
 	var rot := rng.randf() * TAU
 	if sharp:
-		_prism(st_a, Vector3(0, -depth, 0), Vector3.UP, r * 1.5, r * 1.05, depth - 1.0, 1.35, rot, rng)
+		_prism(st, Vector3(0, -depth, 0), Vector3.UP, r * 1.5, r * 1.05, depth - 1.0, 1.35, rot, rng)
 	else:
-		_prism(st_a, Vector3(0, -depth, 0), Vector3.UP, r * 1.5, r * 1.06, depth, 0.1, rot, rng)
+		_prism(st, Vector3(0, -depth, 0), Vector3.UP, r * 1.5, r * 1.06, depth, 0.1, rot, rng)
 	# крупные сбоку (наполовину в главном): торчат пониже края
 	for k in rng.randi_range(3, 5):
 		var a := rot + TAU * k / 4.6 + rng.randf_range(-0.3, 0.3)
@@ -730,7 +756,7 @@ func _ice_cluster(st_a: SurfaceTool, st_b: SurfaceTool, r: float, depth: float, 
 		var tip_y := -rng.randf_range(1.0, 3.5)
 		var ax := (Vector3.UP + out * rng.randf_range(0.06, 0.2)).normalized()
 		var base := Vector3(0, tip_y - ln, 0) + out * r * 0.7 - ax * 0.0
-		_prism(st_b if k % 2 == 0 else st_a, base, ax, r * rng.randf_range(0.42, 0.6), r * rng.randf_range(0.35, 0.5), ln, rng.randf_range(0.4, 0.9), rng.randf() * TAU, rng)
+		_prism(st, base, ax, r * rng.randf_range(0.42, 0.6), r * rng.randf_range(0.35, 0.5), ln, rng.randf_range(0.4, 0.9), rng.randf() * TAU, rng)
 	# мелкие у края: веером наружу-вверх
 	for k2 in rng.randi_range(4, 7):
 		var a2 := rot + TAU * k2 / 6.0 + rng.randf_range(-0.35, 0.35)
@@ -738,12 +764,59 @@ func _ice_cluster(st_a: SurfaceTool, st_b: SurfaceTool, r: float, depth: float, 
 		var ax2 := (Vector3.UP + out2 * rng.randf_range(0.45, 0.95)).normalized()
 		var l2 := rng.randf_range(0.7, 1.7)
 		var b2 := out2 * r * rng.randf_range(0.8, 0.95) + Vector3.DOWN * rng.randf_range(0.7, 1.3)
-		_prism(st_b, b2, ax2, rng.randf_range(0.1, 0.2) * maxf(r, 1.0), rng.randf_range(0.08, 0.16) * maxf(r, 1.0), l2, rng.randf_range(0.15, 0.35), rng.randf() * TAU, rng)
-	# сосульки под краем
-	for k3 in rng.randi_range(5, 9):
-		var a3 := rng.randf() * TAU
-		var p3 := Vector3(cos(a3), 0, sin(a3)) * r * 1.02 + Vector3.DOWN * rng.randf_range(0.3, 1.2)
-		_prism(st_b, p3, Vector3.DOWN, rng.randf_range(0.05, 0.1), 0.02, rng.randf_range(0.5, 1.4), 0.0, rng.randf() * TAU, rng)
+		_prism(st, b2, ax2, rng.randf_range(0.1, 0.2) * maxf(r, 1.0), rng.randf_range(0.08, 0.16) * maxf(r, 1.0), l2, rng.randf_range(0.15, 0.35), rng.randf() * TAU, rng)
+
+
+## Карниз идёт точно по наружному контуру. Декор без физики и без изменения
+## генератора маршрута. Красный канал — переход от снежной кромки к породе.
+func _snow_lip(st: SurfaceTool, rim: PackedVector3Array, center: Vector3, r: float, seed_xz: Vector2, frozen := false) -> void:
+	var count := rim.size() - 1
+	var outer := PackedVector3Array()
+	var lower := PackedVector3Array()
+	var edge := PackedVector3Array()
+	for i in count:
+		var v := rim[i]
+		var side := Vector3(v.x - center.x, 0, v.z - center.z).normalized()
+		var wave := _nz.get_noise_2dv(seed_xz + Vector2(v.x, v.z) * 2.4)
+		var width := minf(0.15, r * 0.095) * (1.0 + wave)
+		outer.append(v + side * width + Vector3.DOWN * width * 0.42)
+		lower.append(v + side * width * 0.75 + Vector3.DOWN * (0.13 + width + wave * 0.26))
+		edge.append(v - side * 0.17 + Vector3.DOWN * (0.26 + width + wave * 0.28))
+	st.set_smooth_group(7)
+	for i in count:
+		var j := (i + 1) % count
+		st.set_color(Color(0, 1, 1))
+		_quad(st, rim[i], rim[j], outer[i], outer[j])
+		st.set_color(Color(0.24, 1, 1))
+		_quad(st, outer[i], outer[j], lower[i], lower[j])
+		st.set_color(Color(0.65, 1, 1))
+		_quad(st, lower[i], lower[j], edge[i], edge[j])
+	st.set_color(Color.WHITE)
+	st.set_smooth_group(-1)
+	if frozen:
+		for i in count:
+			var j := (i + 1) % count
+			for k in 4:
+				var p := outer[i].lerp(outer[j], (k + 0.4) / 4.0)
+				var h := _nz.get_noise_2d(p.x * 9.0, p.z * 9.0) + 0.5
+				_icicle(st, p, clampf(0.65 + h * h * 3.2, 0.52, 4.1), 0.12 + h * 0.11)
+
+
+func _icicle(st: SurfaceTool, p: Vector3, length: float, width: float) -> void:
+	var a := PackedVector3Array()
+	var b := PackedVector3Array()
+	var end := p + Vector3.DOWN * length
+	for j in 5:
+		var d := Vector3(cos(TAU * j / 5.0), 0, sin(TAU * j / 5.0)) * width
+		a.append(p + d + Vector3.DOWN * 0.07)
+		b.append(p.lerp(end, 0.36) + d * 0.58)
+	st.set_smooth_group(9)
+	for j in 5:
+		var k := (j + 1) % 5
+		_quad(st, a[j], a[k], b[j], b[k])
+		_tri(st, end, b[k], b[j])
+		_tri(st, p, a[j], a[k])
+	st.set_smooth_group(-1)
 
 
 ## Шестигранная призма вдоль оси (основание → верх), с пирамидкой-остриём; грани плоские
@@ -771,9 +844,25 @@ func _prism(st: SurfaceTool, base: Vector3, axis: Vector3, r0: float, r1: float,
 		hp2.append(apex)
 		_hull_acc.append(hp2)
 	st.set_smooth_group(-1)
-	for k3 in 6:
-		_quad(st, hi[k3], hi[k3 + 1], lo[k3], lo[k3 + 1])
-		_tri(st, apex, hi[k3], hi[k3 + 1])
+	# Неровные рёбра и сломанные грани поверх исходной шестигранной коллизии.
+	var mid := PackedVector3Array()
+	var shoulder := PackedVector3Array()
+	for j in 7:
+		var noise := _nz.get_noise_2d(float(j % 6) * 2.6, rot * 4.0)
+		var inset := hi[j] - (base + a * length)
+		shoulder.append(hi[j].lerp(lo[j], 0.13) + inset * (0.03 + noise * 0.12))
+		mid.append(hi[j].lerp(lo[j], 0.47) + inset * noise * 0.21)
+	var rings := [hi, shoulder, mid, lo] if length > 4.0 else [hi, lo]
+	for k in rings.size() - 1:
+		var upper: PackedVector3Array = rings[k]
+		var bottom: PackedVector3Array = rings[k+1]
+		_bands.append([upper, bottom])
+		for j in 6:
+			_quad(st, upper[j], upper[j+1], bottom[j], bottom[j+1])
+	if tip < 0.2:
+		_snow_lip(st, hi, base + a * length, r1, Vector2(rot, length), true)
+	for j in 6:
+		_tri(st, apex, hi[j], hi[j+1])
 
 
 ## Стойка: деревянная рама, на ней ледорубы. Возвращает, где стоять
@@ -820,43 +909,12 @@ func _place_rack_axes() -> void:
 #  Модель ледоруба
 # ---------------------------------------------------------------------------
 
-func _make_axe_model() -> void:
-	var mb = PART.ModelBuilder.new()
-	# рукоять вдоль −Z (к голове), по +Z — штычок; верх рукояти изогнут
-	mb.beam(Vector3(0, 0, 0.13), Vector3(0, 0.0, -0.2), 0.024, "dark", 8)
-	mb.beam(Vector3(0, 0, -0.2), Vector3(0, 0.05, -0.5), 0.022, "paint_b", 8)
-	mb.cyl(0.028, 0.03, 0.17, Vector3(0, 0, 0.03), Basis(Vector3.RIGHT, PI * 0.5), "rubber", 8)
-	mb.cyl(0.005, 0.02, 0.07, Vector3(0, 0, 0.165), Basis(Vector3.RIGHT, -PI * 0.5), "steel", 6)
-	# голова: клюв (длинный, загнут, с зубьями) — по +Y, лопатка — по −Y
-	var head := Vector3(0, 0.05, -0.52)
-	mb.box(Vector3(0.034, 0.1, 0.07), head, Basis.IDENTITY, "steel")
-	mb.box(Vector3(0.04, 0.05, 0.075), head + Vector3(0, 0.0, 0.0), Basis.IDENTITY, "paint_r")
-	for k in 5:
-		var y := 0.07 + k * 0.05
-		mb.box(Vector3(0.016, 0.056, 0.036 - k * 0.005), head + Vector3(0, y, 0.012 + k * k * 0.006), Basis(Vector3.RIGHT, 0.2 + k * 0.12), "steel")
-	for k2 in 4:
-		mb.box(Vector3(0.018, 0.014, 0.014), head + Vector3(0, 0.08 + k2 * 0.05, -0.02 + k2 * k2 * 0.004), Basis.IDENTITY, "dark")
-	mb.box(Vector3(0.07, 0.11, 0.01), head + Vector3(0, -0.1, 0.0), Basis(Vector3.RIGHT, -0.25), "steel")
-	var tm := TorusMesh.new()
-	tm.inner_radius = 0.04
-	tm.outer_radius = 0.052
-	tm.rings = 12
-	tm.ring_segments = 4
-	mb.add(tm, Transform3D(Basis(Vector3.FORWARD, 0.4), Vector3(0, -0.06, 0.08)), "paint_r")
-	var tmp := Node3D.new()
-	mb.commit(tmp, Callable(PART, "mat"))
-	for c in tmp.get_children():
-		_axe_mesh.append([(c as MeshInstance3D).mesh, (c as MeshInstance3D).material_override])
-	tmp.free()
-
-
 func _axe_into(parent: Node3D) -> void:
-	for e in _axe_mesh:
-		var mi := MeshInstance3D.new()
-		mi.mesh = e[0]
-		mi.material_override = e[1]
-		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		parent.add_child(mi)
+	var mi := MeshInstance3D.new()
+	mi.mesh = AXE
+	mi.lod_bias = 1.0 if parent.name.begins_with("IceAxe") else 0.15
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	parent.add_child(mi)
 
 
 # ---------------------------------------------------------------------------
@@ -1085,7 +1143,7 @@ func _free_hit(d: Node3D, h: int) -> void:
 	var on_floor: bool = d.is_on_floor()
 	if on_floor and hit_y > float(sf2["top"]) - 0.4:
 		return                                      # стою наверху — бить некуда
-	var hp := _surf_pt(sf2, hit_a, minf(hit_y, float(sf2["top"]) - 0.05))
+	var hp := _pick_point(sf2, hit_a, minf(hit_y, float(sf2["top"]) - 0.05), h)
 	if bool(sf2["icy"]) and _rng.randf() < ICY_SLIP:
 		_ice_fx(hp, true)
 		if d == Network.local_player:
@@ -1103,9 +1161,18 @@ func _free_hit(d: Node3D, h: int) -> void:
 	var data := {"s": best, "a": hit_a, "ax": [NAN, NAN], "sw": -1, "swt": 0.0, "tgt": 0.0, "one_t": 0.0, "jolt": 0.25,
 		"from": d.global_position}
 	data["ax"][h] = minf(hit_y, float(sf2["top"]) - 0.25)
+	data["contacts"] = [Vector3.INF, Vector3.INF]
+	data["contacts"][h] = hp
+	data["last_a"] = hit_a
 	d.snow.start_scripted(8, self, data)
+	if d.suit:
+		d.suit.axe_contacts = data["contacts"]
+	var normal := _surf_n(sf2, hit_a)
+	# Первый кадр зацепа уже в позе подвеса. 99 — свободная рука.
+	var q := clampi(roundi((float(data["ax"][h]) - d.global_position.y) * 20.0), 0, 98)
+	d.snow.set_mpose(17, float(9900 + q if h == 0 else 99 + q * 100), d.global_position - normal * 0.45, -normal)
 	if d == Network.local_player:
-		d.add_shake(0.14)
+		d.add_shake(0.045)
 
 
 ## Расстояние от точки до поверхности (если она рядом и по высоте подходит): [дист, угол/вбок, высота]
@@ -1143,6 +1210,36 @@ func _surf_n(sf: Dictionary, a: float) -> Vector3:
 	if String(sf["kind"]) == "cyl":
 		return Vector3(cos(a), 0.0, sin(a))
 	return sf["n"]
+
+
+## Пересечение луча с видимыми гранями. Коллайдеры оставляем простыми.
+## В покое точка фиксирована в мире, при траверсе обновляем её с шагом 5 см.
+func _pick_point(sf: Dictionary, a: float, y: float, hand: int) -> Vector3:
+	var n := _surf_n(sf, a)
+	var offset := (-n).cross(Vector3.UP) * (-0.215 if hand == 0 else 0.215)
+	var point := _surf_pt(sf, a, y) + offset
+	if sf["kind"] == "wall":
+		return point
+	var center: Vector3 = sf["c"]
+	var local_y := y - center.y
+	var dest := offset + Vector3.UP * local_y
+	var origin := dest + n * (float(sf["r"]) * 2.0 + 2.0)
+	var closest := INF
+	for band: Array in sf["bands"]:
+		var hi: PackedVector3Array = band[0]
+		var lo: PackedVector3Array = band[1]
+		if local_y > hi[0].y + 0.75 or local_y < lo[0].y - 0.75:
+			continue
+		for j in hi.size() - 1:
+			var hit = Geometry3D.segment_intersects_triangle(origin, dest, hi[j+1], hi[j], lo[j])
+			if hit == null:
+				hit = Geometry3D.segment_intersects_triangle(origin, dest, hi[j+1], lo[j], lo[j+1])
+			if hit != null:
+				var dist := origin.distance_squared_to(hit)
+				if dist < closest:
+					closest = dist
+					point = center + hit
+	return point
 
 
 func _ice_fx(at: Vector3, slip: bool) -> void:
@@ -1201,6 +1298,12 @@ func drive(d: Node3D, kind: int, t: float, data: Dictionary, delta: float) -> vo
 			a = clampf(a + mv * 1.0 * delta * sg2, float(sf["lat0"]), float(sf["lat1"]))
 		data["a"] = a
 		n = _surf_n(sf, a)
+	var contacts: Array = data["contacts"]
+	if absf(a - float(data["last_a"])) * float(sf.get("r", 1.0)) > 0.05:
+		data["last_a"] = a
+		for i in 2:
+			if not is_nan(float(ax[i])):
+				contacts[i] = _pick_point(sf, a, float(ax[i]), i)
 	# шаг 81: держу кнопку — ледоруб держит; отпустил — выдернул (отпустил оба — падаю)
 	for hr in 2:
 		if not is_nan(float(ax[hr])) and not _holding(d, hr):
@@ -1217,6 +1320,7 @@ func drive(d: Node3D, kind: int, t: float, data: Dictionary, delta: float) -> vo
 			data["sw"] = h
 			data["swt"] = 0.0
 			data["tgt"] = tgt
+			contacts[h] = _pick_point(sf, a, minf(tgt, top - 0.05), h)
 			ax[h] = NAN
 			d.stamina = maxf(float(d.stamina) - SWING_COST, 0.0)
 			SFX.play(self, d.global_position + Vector3.UP * 1.8, "puff", -12.0, 1.6)
@@ -1226,11 +1330,13 @@ func drive(d: Node3D, kind: int, t: float, data: Dictionary, delta: float) -> vo
 		data["swt"] = t0 + delta
 		if t0 < HIT_AT and float(data["swt"]) >= HIT_AT:
 			var tgt2 := float(data["tgt"])
-			var hp := _surf_pt(sf, a, minf(tgt2, top - 0.05))
+			var hp: Vector3 = contacts[h2]
 			if tgt2 > top - 0.15:
 				if _no_top(sf, a):
 					# остриё — выше не за что
 					tgt2 = top - 0.3
+					hp = _pick_point(sf, a, tgt2, h2)
+					contacts[h2] = hp
 					if d == Network.local_player:
 						mtn.say("Остриё — не встать. Оттолкнись (Пробел) к следующему выступу" if bool(sf["sharp"]) else "Тут не вылезти — A/D вбок, к тропе")
 				else:
@@ -1245,7 +1351,7 @@ func drive(d: Node3D, kind: int, t: float, data: Dictionary, delta: float) -> vo
 				ax[h2] = tgt2
 				_ice_fx(hp, false)
 				if d == Network.local_player:
-					d.add_shake(0.07)
+					d.add_shake(0.025)
 			else:
 				_ice_fx(hp, false)                  # ударил, но кнопку отпустил — не удержал
 		if float(data["swt"]) >= SWING_T:
@@ -1324,6 +1430,8 @@ func drive(d: Node3D, kind: int, t: float, data: Dictionary, delta: float) -> vo
 	var swc := int(data["sw"]) + 1
 	var ph := clampi(int(float(data["swt"]) / SWING_T * 99.0), 0, 99) if swc > 0 else 0
 	var tq := clampi(int((float(data["tgt"]) - ref.y) * 20.0), 0, 98)
+	if d.suit:
+		d.suit.axe_contacts = contacts
 	d.snow.set_mpose(17, float(qL + qR * 100 + swc * 10000 + ph * 100000) + float(tq) / 100.0, ref, -n)
 	if d == Network.local_player:
 		_hint_t -= delta
@@ -1396,7 +1504,7 @@ func _drive_mantle(d: Node3D, t: float, data: Dictionary) -> void:
 	d.global_position = pos
 	d.velocity = Vector3.ZERO
 	d.visual.rotation.y = atan2(n.x, n.z)
-	d.snow.set_mpose(19, k, _surf_pt(sf, aa, top) - n * 0.05, -n)
+	d.snow.set_mpose(19, k, hang + Vector3.UP * 1.85 - n * 0.42, -n)
 	if k >= 1.0:
 		d.snow.end_scripted()
 		d.snow.set_mpose(0)
@@ -1471,6 +1579,56 @@ func _sl_world(s: float, lat: float, dy: float) -> Vector3:
 	return p
 
 
+## Замёрзшие стоки между опорами канатки. Два общих меша на всю стену,
+## в полосе у задней кромки, за пределами прыжков и пути люльки.
+func _build_icefalls() -> void:
+	if not _rime:
+		return
+	var stone := SurfaceTool.new()
+	var ice := SurfaceTool.new()
+	for st: SurfaceTool in [stone, ice]:
+		st.begin(Mesh.PRIMITIVE_TRIANGLES)
+		st.set_color(Color.WHITE)
+		st.set_smooth_group(-1)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 15281
+	var origin := _sl_world(M.SP_LEN * 0.5, -M.SP_IN, 0)
+	for section in 9:
+		var s := 6.0 + section * 22.0 + rng.randf_range(-1.5, 1.5)
+		var high := rng.randf_range(7.5, 16.0)
+		var span := rng.randf_range(3.0, 5.2)
+		var prev := PackedVector3Array()
+		for j in 17:
+			var u := s + span * (float(j) / 8.0 - 1.0)
+			var edge := M.sp_edges(u).x
+			var h := high + sin(j * 0.83) * 0.32 + rng.randf_range(-0.2, 0.2)
+			var d := sin(PI * j / 16.0) * (1.1 + rng.randf() * 0.55)
+			var strip := PackedVector3Array()
+			for depth in [Vector2(-2.6, 2.0), Vector2(d, 0), Vector2(d * 0.9, -1.5), Vector2(d * 0.6, -8.0), Vector2(d, -20.0), Vector2(-1.8, -54.0)]:
+				strip.append(_sl_world(u, edge + depth.x, h + depth.y) - origin)
+			if not prev.is_empty():
+				for k in strip.size() - 1:
+					_quad(stone, prev[k], strip[k], prev[k+1], strip[k+1])
+				if j > 2 and j < 15:
+					var peak := strip[1]
+					var radius := span * rng.randf_range(0.13, 0.23)
+					var length := rng.randf_range(4.0, 11.0) * (0.6 + sin(j * 0.54) * 0.34)
+					_icicle(ice, peak, length, radius)
+					_icicle(ice, peak.lerp(prev[1], 0.45), length * 1.28, radius * 0.65)
+					_icicle(ice, peak + Vector3.DOWN * 0.35, length * 1.76, radius * 0.51)
+			prev = strip
+	for st: SurfaceTool in [stone, ice]:
+		st.generate_normals()
+		st.index()
+		var mi := MeshInstance3D.new()
+		mi.mesh = st.commit()
+		mi.mesh.surface_set_material(0, _rock_mat() if st == stone else _rime)
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		mi.visibility_range_end = 210.0
+		add_child(mi)
+		mi.global_position = origin
+
+
 func _build_cable(b: Node3D) -> void:
 	_cab_pts.clear()
 	_cab_cum.clear()
@@ -1500,10 +1658,13 @@ func _build_cable(b: Node3D) -> void:
 			var ou := M.outward(u2)
 			into = Vector3(-ou.z, 0.0, ou.x) * (-1.0 if i2 == 1 else 1.0)
 			reach = 2.2
+		if i2 > 1 and i2 < _cab_pts.size() - 2:
+			reach = maxf(3.0, -M.sp_edges(s2).x - 21.0 + 0.36)
 		var wall := p2 + into * reach
 		b.beam(p2 + Vector3.UP * 0.25, wall + Vector3.UP * 0.5, 0.11, "steel", 6)
 		b.beam(p2 + Vector3.DOWN * 0.4, wall + Vector3.DOWN * 2.6, 0.08, "steel", 6)
 		b.beam(p2 + Vector3.UP * 0.25, p2 + Vector3.DOWN * 0.45, 0.06, "steel", 6)
+		b.beam(wall + Vector3.UP * 0.5, wall + Vector3.DOWN * 2.6, 0.135, "steel", 6)
 		b.box(Vector3(0.9, 1.3, 0.25), wall + Vector3.DOWN * 1.0 + into * 0.1, Basis(Vector3.UP, atan2(into.x, into.z)), "concrete")
 		var tdir := ((_cab_pts[i2 + 1] as Vector3) - (_cab_pts[i2 - 1] as Vector3))
 		tdir.y = 0.0

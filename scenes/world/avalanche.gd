@@ -53,36 +53,35 @@ const ROBOTS_BASE := 8             ## роботов на одного игро�
 const ROBOTS_PER := 5              ## +за каждого следующего
 const ROBOTS_MAX := 23
 
-## Капсулы-убежища: (s, сбоку от тропы, м)
-## Шаг 65: всего три — далеко друг от друга (~200 м): спасётся тот, кто добежит
-## Шаг 67: зона погони длиннее — капсул четыре (в зоне — три, ~175 м друг от друга)
-## шаг 137: капсулы — каждые ~175 м, по очереди у разных склонов: до ближайшей бывает и 90 м — заметил лавину
-## сразу (до удара ~13 с), добежишь; замешкался — нет
-const CAPSULES := [[80.0, 16.0], [255.0, -16.0], [430.0, 16.0], [605.0, -16.0], [780.0, 16.0]]
-const FAR_REPEAT := 35.0           ## шаг 137: после большой лавины — через столько секунд следующая (если в зоне кто-то есть)
+## Капсулы-убежища: (s, сбоку от тропы, м) — 4 капсулы далеко поперёк расширенной долины: надо реально бежать
+const CAPSULES := [[120.0, 52.0], [340.0, -62.0], [560.0, 68.0], [765.0, -48.0]]
 const SNOW_LAYER := preload("res://scenes/world/snow_layer.gd")
 const BRIDGE := preload("res://scenes/world/drawbridge.gd")
-const BOULDERS := preload("res://scenes/world/boulder_spawner.gd")
+const SERACS := [
+	preload("res://assets/avalanche/serac0.res"),
+	preload("res://assets/avalanche/serac1.res"),
+	preload("res://assets/avalanche/serac2.res"),
+	preload("res://assets/avalanche/serac3.res"),
+	preload("res://assets/avalanche/serac4.res"),
+]
 const CARRY_CHASE := Vector2(30.0, 60.0)   ## шаг 67: большая лавина уносит недалеко (не подвозит) и заваливает
 const ROLL_EVERY := Vector2(1.4, 2.8)      ## шаг 67: глыбы со склонов во время погони — как часто
 const ROLL_MAX := 12
 const ROLL_LIFE := 14.0
-const ROLL_SPEED := 17.0                   ## шаг 68: глыбы быстрые
 const ROLL_VMAX := 20.0
-const ROLL_ACCEL := 14.0
 const CHASE_GAP := 7.0             ## (до шага 66) на сколько метров голова держалась за последним бегущим
-const CHASE_MIN := 12.5            ## шаг 66: быстрее бега по снегу — убежать нельзя, спасает только капсула
-const CHASE_MAX := 20.0
-const CHASE_GAIN := 4.0            ## на столько м/с быстрее самого отстающего бегущего — догоняет всегда
-const CHASE_FIRST_S := 255.0       ## откуда сходит первая волна (близко — до первой капсулы добежать можно, дальше нет)
-const CHASE_REPEAT := 15.0         ## волна встала — через столько секунд следующая, если в зоне кто-то есть
-const CHASE_BEHIND := 110.0        ## следующая волна срывается за столько метров позади самого отстающего
+const CHASE_MIN := 10.5            ## быстрее бега по глубокому снегу — нужно бежать к капсуле
+const CHASE_MAX := 16.0
+const CHASE_GAIN := 2.6            ## на столько м/с быстрее самого отстающего бегущего — догоняет
+const CHASE_FIRST_S := 195.0       ## откуда сходит первая волна высоко за перевалом
+const CHASE_REPEAT := 12.0         ## волна встала — через столько секунд следующая, если в зоне кто-то есть
+const CHASE_BEHIND := 135.0        ## следующая волна срывается дальше позади отстающего — видно сход с гор
+const CHASE_SHELTER_GRACE := 4.5   ## минимум секунд после выхода из капсулы до новой волны
 
 var tension := 0.0
 var bridge: Node3D                 ## шаг 67: подъёмный мост через разлом
 var _rolls: Array = []             ## [RigidBody3D, возраст, радиус, перезарядка удара]
 var _roll_t := 2.0
-var _roll_meshes := {}
 var _roll_mat: StandardMaterial3D
 var _env: Environment              ## шаг 68: в тоннеле гасим рассеянный свет
 var _amb0 := 1.0
@@ -95,6 +94,7 @@ var chase_count := 0
 var side_count := 0
 
 var _side_cd := 0.0
+var _chase_cd := 0.0
 var _chase_flow: Node3D = null
 var _carry := {}                   ## peer_id → [откуда понесло, сколько нести, лавина]
 var _all_buried_t := 0.0
@@ -109,7 +109,6 @@ var _pspeed := {}                  ## peer_id → сглаженная скор�
 var _ps_prev := {}
 var _chase_sync := 0.0
 var _warn_t := 0.0
-var _thump := 0.0
 var _robot_t := 0.0
 var _burst_prev := {}              ## peer_id → прошлый «всплеск» шума (ловлю резкие звуки)
 var _discharged: Array[float] = [] ## z мест, где склон уже сорвался (там больше не срывается)
@@ -127,19 +126,20 @@ var _hud_box: Control
 var _bar: ProgressBar
 var _warn: Label
 var _white: ColorRect
-var _audio: AudioStreamPlayer
+const RELEASE := preload("res://assets/avalanche/slab_release.res")
+const SURGE := preload("res://assets/avalanche/snow_surge.res")
+const HULL_HIT := preload("res://assets/avalanche/hull_hit.res")
+var _snd_surge: AudioStreamPlayer
+var _snd_hull: AudioStreamPlayer
 var _snd_roar: AudioStreamPlayer
 var _snd_wind: AudioStreamPlayer
 var _rumble_stream: AudioStream
-var _gen: AudioStreamGeneratorPlayback
-var _lp1 := 0.0
-var _lp2 := 0.0
-var _rumble := 0.0
-var _throb := 0.0
-var _lk := 0.0                     ## стук комьев по корпусу капсулы (звук)
-var _kenv := 0.0
 var _knock_t := 0.0
 var _ter: Node
+var _rock_bins: Array = []
+var _rock_cols: Array = []
+var _tracks := PackedVector4Array()
+const MAX_TRACKS := 10
 
 
 func _ready() -> void:
@@ -236,7 +236,7 @@ func _server(delta: float) -> void:
 			_grace[pid0] = GRACE           # только что откопали / вылез — встаёт, отряхивается: это не шум
 		_was_busy[pid0] = busy_now
 		_grace[pid0] = maxf(float(_grace.get(pid0, 0.0)) - delta, 0.0)
-		if s < 8.0 or s > W.QUIET_END or not _in_valley(p) or busy_now:
+		if s < W.MTN_S_MIN or s > W.QUIET_END or not _in_valley(p) or busy_now:
 			continue
 		if float(_grace[pid0]) > 0.0 or _side_cd > 0.0 or _is_discharged(p.z):
 			_burst_prev[pid0] = float(d.get("_noise_burst"))
@@ -263,13 +263,19 @@ func _server(delta: float) -> void:
 		if n > loud_n:
 			loud_n = n
 			loud = d
-	tension = maxf(tension - DECAY * delta, 0.0)
+	var any_mtn_quiet := false
+	for d in _players_alive():
+		var sq := s_of(d.global_position)
+		if sq >= W.MTN_S_MIN and sq <= W.QUIET_END and _in_valley(d.global_position):
+			any_mtn_quiet = true
+			break
+	tension = maxf(tension - DECAY * (1.0 if any_mtn_quiet else 2.5) * delta, 0.0)
 	if tension >= 1.0 and _side_cd <= 0.0:
 		var who: Node3D = loud
 		if who == null:
 			for d in _players_alive():
 				var s2 := s_of(d.global_position)
-				if s2 > 8.0 and s2 < W.QUIET_END:
+				if s2 >= W.MTN_S_MIN and s2 <= W.QUIET_END and _in_valley(d.global_position):
 					who = d
 					break
 		if who != null:
@@ -277,56 +283,60 @@ func _server(delta: float) -> void:
 			var s3 := s_of(wp)
 			var side := 1.0 if wp.x > W.center_x(s3) else -1.0
 			_seed += 1
-			var zc: float = wp.z + who.velocity.z * 1.5
+			# Центр схода не уезжает назад за пределы гор (в сторону Передышки и Пустоши)
+			var s_trig := clampf(s_of(wp + Vector3(0.0, 0.0, minf(who.velocity.z, 0.0) * 1.2)), W.MTN_S_MIN, W.QUIET_END)
+			var zc: float = W.z_of(s_trig)
 			_discharged.append(zc)
 			_bcast("_start_side", [zc, side, _seed + int(Time.get_ticks_msec() % 1000) * 7, true, false])
 		tension = 0.0
 		_side_cd = SIDE_COOLDOWN
 	if _side_cd > 0.0:
 		tension = 0.0
-	# 2) большая лавина в середине пути
+	# 2) большая лавина в середине пути: начинается сразу и преследует по долине
 	_chase_control(delta)
 	_roll_server(delta)
-	if chase_armed:
+	var chase_running: bool = _chase_flow != null and is_instance_valid(_chase_flow) and not _chase_flow.stopped
+	if chase_running:
+		_chase_cd = CHASE_REPEAT
+	elif chase_armed:
 		for d in _players_alive():
 			var s4 := s_of(d.global_position)
-			if s4 >= W.TRIGGER_S and s4 < W.SAFE_S and _in_valley(d.global_position):
+			if s4 >= W.TRIGGER_S and s4 < W.RIFT_S - W.RIFT_HW - 12.0 and _in_valley(d.global_position):
 				chase_armed = false
 				_seed += 1
-				# шаг 137: большая лавина — тоже с дальнего склона, впереди по ходу
-				var zf := W.z_of(minf(s4 + 60.0, W.SAFE_S - 40.0))
-				_bcast("_start_side", [zf, 1.0 if randf() < 0.5 else -1.0, _seed * 31 + 5, true, true])
+				var from_s := clampf(s4 - 130.0, 185.0, W.RIFT_S - W.RIFT_HW - 110.0)
+				_chase_cd = CHASE_REPEAT
+				_bcast("_start_chase", [_seed * 31 + 5, from_s])
 				break
-	elif _chase_flow != null and is_instance_valid(_chase_flow) and _chase_flow.stopped \
-			and _chase_flow._age_after > FAR_REPEAT and _zone_rear() < INF:
-		# шаг 137: лавина сошла, а в зоне ещё кто-то есть — следующая, снова с дальнего склона, над кем-то из идущих
-		_seed += 1
-		var cand: Array = []
-		for d in _players_alive():
-			var sc := s_of(d.global_position)
-			if sc >= W.TRIGGER_S - 25.0 and sc < W.SAFE_S - 2.0 and _in_valley(d.global_position) and not d.snow.busy():
-				cand.append(sc)
-		if not cand.is_empty():
-			var sp0: float = cand.pick_random()
-			_bcast("_start_side", [W.z_of(clampf(sp0 + 70.0, W.TRIGGER_S, W.SAFE_S - 40.0)), 1.0 if randf() < 0.5 else -1.0, _seed * 31 + 5, true, true])
-	elif _chase_flow == null or not is_instance_valid(_chase_flow) or (_chase_flow.stopped and _chase_flow._age_after > 15.0):
-		# снова зарядить, когда кто-то опять идёт по долине сначала, а в середине никого
-		var someone_back := false
-		var someone_mid := false
-		for d in _players_alive():
-			var s5 := s_of(d.global_position)
-			if s5 < W.TRIGGER_S - 30.0 and s5 > -40.0:
-				someone_back = true
-			elif s5 >= W.TRIGGER_S - 30.0 and s5 < W.SAFE_S and _in_valley(d.global_position):
-				someone_mid = true
-		if someone_back and not someone_mid:
-			chase_armed = true
-			_bcast("_clear_layer", [])
-	# все прошли долину — слой снега больше не нужен
-	if layer.any_snow:
+	else:
+		var rear := _zone_exposed_rear()
+		if rear < INF:
+			_chase_cd -= delta
+			if _chase_cd <= 0.0:
+				_seed += 1
+				var from_r := clampf(rear - CHASE_BEHIND, 185.0, W.RIFT_S - W.RIFT_HW - 110.0)
+				_chase_cd = CHASE_REPEAT
+				_bcast("_start_chase", [_seed * 31 + 5, from_r])
+		else:
+			# все либо спрятались в капсулах, либо ушли к разлому: отсчёт не сбрасываем, но даём окно после выхода
+			_chase_cd = maxf(_chase_cd, CHASE_SHELTER_GRACE)
+			var someone_entrance := false
+			var someone_valley := false
+			for d in _players_alive():
+				var s5 := s_of(d.global_position)
+				if s5 > -W.CALM and s5 < 40.0 and _in_valley(d.global_position):
+					someone_entrance = true
+				elif s5 >= 40.0 and s5 < W.SAFE_S and _in_valley(d.global_position):
+					someone_valley = true
+			if someone_entrance and not someone_valley:
+				chase_armed = true
+				if not layer._pristine:
+					_bcast("_clear_layer", [])
+	# все давно ушли на Пик — слой снега можно вернуть в исходное (только один раз)
+	if layer.any_snow and not layer._pristine:
 		var all_past := true
 		for d in _players_alive():
-			if s_of(d.global_position) < W.LENGTH + 5.0:
+			if s_of(d.global_position) < W.LENGTH + 140.0:
 				all_past = false
 		if all_past and not _players_alive().is_empty():
 			_bcast("_clear_layer", [])
@@ -362,6 +372,10 @@ func _server(delta: float) -> void:
 			d.snow.rescue_respawn(q)
 			k += 1
 		get_tree().call_group("level", "show_banner", "Всех завалило…", "Выбрались к «Передышке» перед долиной. Идите тише!")
+		chase_armed = true
+		_chase_cd = 0.0
+		if not layer._pristine:
+			_bcast("_clear_layer", [])
 	# напряжение — всем
 	_sync_t -= delta
 	if _sync_t <= 0.0 and _online():
@@ -374,8 +388,26 @@ func _sync_tension(v: float) -> void:
 	tension = v
 
 
+func register_track(path: Vector4) -> void:
+	if _tracks.size() >= MAX_TRACKS:
+		_tracks.remove_at(0)
+	_tracks.append(path)
+	_sync_tracks()
+
+
+func _sync_tracks() -> void:
+	var mat := _ter.get("_north_mat") as ShaderMaterial if _ter else null
+	if mat:
+		var data := _tracks.duplicate()
+		data.resize(MAX_TRACKS)
+		mat.set_shader_parameter("runouts", data)
+		mat.set_shader_parameter("runout_count", _tracks.size())
+
+
 @rpc("authority", "call_local", "reliable")
 func _clear_layer() -> void:
+	_tracks.clear()
+	_sync_tracks()
 	layer.clear()
 	_discharged.clear()                # новый забег — склоны снова заряжены
 
@@ -447,12 +479,14 @@ func _start_side(z: float, side: float, seed: int, far := false, big := false) -
 		# шаг 137: далёкий срыв — ни надписи, ни тряски: только далёкий гул и белое облако на склоне.
 		# Заметил — беги к капсуле; не заметил — поздно
 		_far_sound(f)
+		_release_sound(f)
 	else:
+		_release_sound(f)
 		_alarm()
 
 
 ## Шаг 67/68: пока идёт большая лавина — со склонов скатываются глыбы (впереди бегущих, наперерез).
-## Шаг 68: быстрые (до ~20 м/с) и прыгучие — подскакивают на кочках, при ударе о снег — всплеск.
+## Скатываются по рельефу под действием тяжести. Сильный удар поднимает снежную пыль.
 func _roll_server(delta: float) -> void:
 	var f := _chase_flow
 	if f == null or not is_instance_valid(f) or f.t < 0.0 or f.stopped or f.kind != FLOW.K.CHASE:
@@ -483,51 +517,62 @@ func _roll_server(delta: float) -> void:
 	var z := W.z_of(sb)
 	var pos := Vector3(x, _gy(x, z) + r + 0.5, z)
 	var hd := Vector3(tgt.x - pos.x, 0.0, tgt.z - pos.z).normalized()
-	var vel := hd * randf_range(9.0, 12.0) + Vector3.DOWN * 3.0
+	var vel := hd * randf_range(15.5, 18.5) + Vector3.DOWN * 3.0
 	_bcast("_spawn_roll", [pos, vel, r, randi() % 1000])
+
+
+func _serac_material() -> StandardMaterial3D:
+	if _roll_mat == null:
+		_roll_mat = StandardMaterial3D.new()
+		_roll_mat.vertex_color_use_as_albedo = true
+		_roll_mat.albedo_texture = preload("res://assets/peak/tex/icyrock_color.jpg")
+		_roll_mat.uv1_triplanar = true
+		_roll_mat.uv1_scale = Vector3.ONE * 0.53
+		_roll_mat.normal_enabled = true
+		_roll_mat.normal_texture = preload("res://assets/peak/tex/ice_normal.png")
+		_roll_mat.normal_scale = 1.05
+		_roll_mat.roughness_texture = preload("res://assets/peak/tex/ice_rough.jpg")
+		_roll_mat.metallic_specular = 0.43
+	return _roll_mat
 
 
 @rpc("authority", "call_local", "reliable")
 func _spawn_roll(pos: Vector3, vel: Vector3, r: float, sd: int) -> void:
-	if _roll_mat == null:
-		_roll_mat = StandardMaterial3D.new()
-		_roll_mat.albedo_color = Color(0.62, 0.74, 0.88)
-		_roll_mat.roughness = 0.35
-		_roll_mat.metallic_specular = 0.7
-	var key := snappedf(r, 0.2)
-	if not _roll_meshes.has(key):
-		var m: ArrayMesh = BOULDERS._make_rock_mesh(key)
-		m.surface_set_material(0, _roll_mat)
-		_roll_meshes[key] = m
+	var model: ArrayMesh = SERACS[sd % SERACS.size()]
 	var b := RigidBody3D.new()
-	b.mass = 150.0
+	b.mass = 150.0 * r * r * r
 	b.continuous_cd = true
 	b.linear_damp_mode = RigidBody3D.DAMP_MODE_REPLACE
 	b.linear_damp = 0.0
 	b.angular_damp_mode = RigidBody3D.DAMP_MODE_REPLACE
-	b.angular_damp = 0.05
+	b.angular_damp = 0.035
 	var pm := PhysicsMaterial.new()
-	pm.friction = 0.3
-	pm.bounce = 0.45
+	pm.friction = 0.085
+	pm.bounce = 0.17
 	b.physics_material_override = pm
 	var mi := MeshInstance3D.new()
-	mi.mesh = _roll_meshes[key]
-	mi.scale = Vector3.ONE * (r / key)
-	mi.rotation = Vector3(float(sd % 7), float(sd % 11), 0.0)
+	mi.mesh = model
+	mi.material_override = _serac_material()
+	mi.scale = Vector3.ONE * r
 	b.add_child(mi)
+	# В ресурсе заранее сохранены 42 опорные точки, поворот общий у модели и оболочки.
 	var cs := CollisionShape3D.new()
-	var sp := SphereShape3D.new()
-	sp.radius = r
-	cs.shape = sp
+	var hull := ConvexPolygonShape3D.new()
+	var points: PackedVector3Array = model.get_meta("hull")
+	for j in points.size():
+		points[j] = points[j].lerp(points[j].normalized(), 0.56) * r
+	hull.points = points
+	cs.shape = hull
 	b.add_child(cs)
+	b.rotation = Vector3(float(sd % 7), float(sd % 11), float(sd % 19))
 	add_child(b)
 	b.global_position = pos
 	b.linear_velocity = vel
 	var hd := Vector3(vel.x, 0.0, vel.z).normalized()
 	# катится вперёд: ось вращения — поперёк движения
 	b.angular_velocity = Vector3.UP.cross(hd) * (vel.length() / r)
-	# [тело, возраст, радиус, перезарядка удара, направление, прошлая vy, перезарядка подскока]
-	_rolls.append([b, 0.0, r, 0.0, hd, 0.0, 0.0])
+	# Последние два поля — скорость перед ударом и пауза между всплесками.
+	_rolls.append([b, 0.0, r, 0.0, hd, vel.y, 0.0])
 
 
 func _update_rolls(delta: float) -> void:
@@ -544,29 +589,29 @@ func _update_rolls(delta: float) -> void:
 		if float(e[1]) > ROLL_LIFE or b.global_position.y < W.floor_y(s_of(b.global_position)) - 30.0:
 			b.queue_free()
 			continue
+		var rs_b := s_of(b.global_position)
+		if rs_b >= W.RIFT_S - W.RIFT_HW - 0.5:
+			# Валун дошёл до края разлома — проваливается в пропасть и не перелетает на тот берег
+			b.linear_velocity.z = maxf(b.linear_velocity.z, -1.5)
+			b.linear_velocity.x *= 0.85
+			b.linear_velocity.y = minf(b.linear_velocity.y, -3.5)
+			keep.append(e)
+			continue
 		keep.append(e)
 		var r: float = e[2]
 		var v := b.linear_velocity
 		var hd: Vector3 = e[4]
-		# не вязнет в снегу: тянет по своему направлению до ~17 м/с (первые 9 с), быстрее 20 — не разгоняется
-		var along := Vector3(v.x, 0.0, v.z).dot(hd)
-		if float(e[1]) < 9.0 and along < ROLL_SPEED:
-			b.linear_velocity += hd * minf(ROLL_ACCEL * delta, ROLL_SPEED - along)
+		# Нет подбрасывания по таймеру или тяги сквозь препятствия. Ограничиваем
+		# только горизонтальную скорость, вращение и отскок определяет Jolt.
 		var hv := Vector3(v.x, 0.0, v.z)
-		if hv.length() > ROLL_VMAX:
-			b.linear_velocity = hv.normalized() * ROLL_VMAX + Vector3.UP * v.y
-		# удар о снег: был быстро вниз — стал вверх; всплеск и подскок
+		if hv.length_squared() > ROLL_VMAX * ROLL_VMAX:
+			b.linear_velocity = hv.limit_length(ROLL_VMAX) + Vector3.UP * v.y
 		var pvy: float = e[5]
-		if pvy < -3.0 and b.linear_velocity.y > pvy + 3.0:
-			_snow_splash(b.global_position + Vector3.DOWN * r * 0.8, clampf(-pvy / 8.0, 0.4, 1.3))
-		var gy := _gy(b.global_position.x, b.global_position.z)
-		var on_ground := b.global_position.y - gy < r + 0.25
-		if on_ground and float(e[6]) <= 0.0 and hv.length() > 6.0 and absf(b.linear_velocity.y) < 2.0:
-			# кочка — подбрасывает
-			e[6] = randf_range(0.45, 1.1)
-			b.linear_velocity.y = randf_range(3.0, 5.5)
-			_snow_splash(b.global_position + Vector3.DOWN * r * 0.8, 0.6)
-		e[5] = b.linear_velocity.y
+		var impact := v.y - pvy
+		if pvy < -1.6 and impact > 2.4 and float(e[6]) <= 0.0:
+			e[6] = 0.24
+			_snow_splash(b.global_position - Vector3.UP * r * 0.84, clampf(impact * r * 0.11, 0.35, 1.35))
+		e[5] = v.y
 		var speed := b.linear_velocity.length()
 		if speed < 2.5 or float(e[3]) > 0.0:
 			continue
@@ -578,7 +623,9 @@ func _update_rolls(delta: float) -> void:
 				continue
 			e[3] = 1.0
 			var push := Vector3(to.x, 0.0, to.z).normalized()
-			d.receive_hit(push + hd * 0.6, clampf(speed, 8.0, 14.0), b.global_position + to * 0.5)
+			# После рикошета толчок направлен по фактическому ходу глыбы.
+			var travel := hv.normalized() if hv.length_squared() > 0.25 else hd
+			d.receive_hit(push + travel * 0.6, clampf(speed, 8.0, 14.0), b.global_position + to * 0.5)
 	_rolls = keep
 
 
@@ -644,15 +691,17 @@ func _snow_splash(at: Vector3, power: float) -> void:
 	get_tree().create_timer(1.6).timeout.connect(p.queue_free)
 
 
-## Самый отстающий в зоне большой лавины (s), INF — никого
-func _zone_rear() -> float:
+## Самый отстающий открытый дрон в зоне погони (s), INF — никого (все в капсулах или ушли к мосту)
+func _zone_exposed_rear() -> float:
 	var rear := INF
 	for d in get_tree().get_nodes_in_group("player"):
 		if d.is_dead:
 			continue
+		if d.get("snow") != null and (d.snow.busy() or niche_at(d.global_position) >= 0 or capsule_at(d.global_position) >= 0):
+			continue
 		var p: Vector3 = (d as Node3D).global_position
 		var s := s_of(p)
-		if s >= W.TRIGGER_S - 25.0 and s < W.SAFE_S - 2.0 and _in_valley(p):
+		if s >= W.TRIGGER_S - 20.0 and s < W.RIFT_S - W.RIFT_HW - 12.0 and _in_valley(p):
 			rear = minf(rear, s)
 	return rear
 
@@ -668,16 +717,15 @@ func _start_chase(seed: int, from_s := 215.0) -> void:
 	chase_armed = false
 	chase_count += 1
 	tension = 0.0
-	_alarm()
+	_release_sound(f)
+	_alarm(true)
 
 
-## Срыв: глухой удар («вумф»), толчок, надпись — один раз на полторы секунды
-func _alarm() -> void:
-	_thump = 1.0
+## Срыв: глухой удар («вумф»), толчок, надпись — сразу предупреждает о лавине
+func _alarm(chase := false) -> void:
 	if _player and is_instance_valid(_player) and _in_valley(_player.global_position):
-		_warn_t = 1.6
-		if not bool(_player.get("fp_view")):
-			_player.add_shake(0.18)
+		_warn_t = 3.8 if chase else 2.2
+		_player.add_shake((0.14 if chase else 0.1) if bool(_player.get("fp_view")) else (0.24 if chase else 0.18))
 
 
 ## Свои дроны (и боты на хосте): накрыло ли, несёт, завалило
@@ -766,8 +814,7 @@ func _local_hits(_delta: float) -> void:
 				var sv := Vector3(f2.flow_dir.z, 0.0, -f2.flow_dir.x)
 				var gust := sin(_time * 7.3 + float(key)) * (0.6 + 0.4 * sin(_time * 2.1))
 				d.apply_wind(sv * gust * 7.0 * ck)
-				if not bool(d.get("fp_view")):
-					d.add_shake(0.015 + 0.03 * ck)
+				d.add_shake((0.008 + 0.018 * ck) if bool(d.get("fp_view")) else (0.015 + 0.03 * ck))
 			var h2: Array = f2.hit_test(d.global_position)
 			if h2[0]:
 				# уносит далеко: друзьям придётся бежать искать по маячку
@@ -841,13 +888,16 @@ func _build_hud() -> void:
 
 
 func _build_audio() -> void:
-	var gen := AudioStreamGenerator.new()
-	gen.mix_rate = 22050.0
-	gen.buffer_length = 0.25
-	_audio = AudioStreamPlayer.new()
-	_audio.stream = gen
-	_audio.volume_db = -60.0
-	add_child(_audio)
+	# Низкочастотный слой и удары подготовлены заранее. Аудиопоток движка
+	# воспроизводит их без генерации тысяч отсчётов на игровом потоке.
+	_snd_surge = AudioStreamPlayer.new()
+	_snd_surge.stream = SURGE
+	_snd_surge.volume_db = -80.0
+	add_child(_snd_surge)
+	_snd_hull = AudioStreamPlayer.new()
+	_snd_hull.stream = HULL_HIT
+	_snd_hull.max_polyphony = 2
+	add_child(_snd_hull)
 	# шаг 137: записанные звуки (freesound, CC0): рёв лавины рядом, ветер из снежной пыли
 	_snd_roar = _loop_player("res://assets/avalanche/roar.ogg")
 	if ResourceLoader.exists("res://assets/avalanche/rumble.ogg"):
@@ -867,6 +917,26 @@ func _loop_player(path: String) -> AudioStreamPlayer:
 	return ap
 
 
+## Первый разлом слышен именно от очага, затем его перекрывает гул движущейся массы.
+func _release_sound(f: Node3D) -> void:
+	var ap := AudioStreamPlayer3D.new()
+	ap.stream = RELEASE
+	ap.unit_size = 140.0
+	ap.max_distance = 950.0 if f.far else 520.0
+	ap.max_db = -4.5
+	ap.volume_db = -4.5
+	ap.pitch_scale = 0.82 if f.far else (0.90 if f.kind == FLOW.K.CHASE else 1.0)
+	f.add_child(ap)
+	ap.global_position = f.front_center() + Vector3.UP * 3.0
+	ap.finished.connect(ap.queue_free)
+	if f.far and is_instance_valid(_player):
+		# Удалённый щелчок приходит позже видимого срыва.
+		var delay := ap.global_position.distance_to(_player.global_position) / 343.0
+		get_tree().create_timer(delay, false, true).timeout.connect(ap.play)
+	else:
+		ap.play()
+
+
 ## Шаг 137: далёкий срыв — глухой раскат с того склона (3D: слышно, откуда)
 func _far_sound(f: Node3D) -> void:
 	if _rumble_stream == null:
@@ -875,7 +945,8 @@ func _far_sound(f: Node3D) -> void:
 	ap.stream = _rumble_stream
 	ap.unit_size = 160.0
 	ap.max_distance = 2000.0
-	ap.volume_db = 6.0
+	ap.volume_db = -7.0
+	ap.max_db = -5.0
 	ap.attenuation_model = AudioStreamPlayer3D.ATTENUATION_LOGARITHMIC
 	f.add_child(ap)
 	ap.global_position = (f as Node3D).call("front_center") + Vector3.UP * 20.0
@@ -892,23 +963,33 @@ func _update_hud(delta: float) -> void:
 	# ближайшая лавина
 	var near := 1e9
 	var inside_flow := false
-	var chase_on := false
+	var surge := 0.0
+	var roar := 0.0
+	var impact := 0.0
 	var cloud := 0.0
 	var pre := 0.0                         # гул перед срывом (ещё до того, как поток пошёл)
 	for f in flows:
 		if not is_instance_valid(f) or (f.stopped and f._age_after > 3.0):
 			continue
 		if me:
-			near = minf(near, me.global_position.distance_to(f.front_center()))
+			var distance: float = f.distance_to_front(me.global_position)
+			near = minf(near, distance)
+			var head := 1.0 - smoothstep(0.0, 265.0, distance)
+			var bass := 1.0 - smoothstep(0.0, 405.0, distance)
+			var onset := smoothstep(-0.15, 1.5, float(f.t))
+			var tail := 1.0 - smoothstep(0.0, 3.0, float(f._age_after))
+			var force := clampf(float(f.speed) / 17.0, 0.0, 1.0)
+			if f.t < 0.0:
+				pre = maxf(pre, bass * (1.0 + f.t / maxf(f.warn, 0.1)))
+			surge = maxf(surge, bass * onset * tail * (0.54 + 0.46 * force))
+			roar = maxf(roar, head * head * onset * tail * (0.48 + 0.52 * force))
+			impact = maxf(impact, (1.0 - smoothstep(1.0, 26.0, distance)) * onset * tail)
 			if f.hit_test(me.global_position)[0]:
 				inside_flow = true
 			cloud = maxf(cloud, f.cloud_test(me.global_position))
-		if f.t < 0.0:
-			pre = maxf(pre, 1.0 - (-f.t) / maxf(f.warn, 0.1))
-		if f.kind == FLOW.K.CHASE and not f.stopped:
-			chase_on = true
 	var swept: bool = me != null and me.get("snow") != null and me.snow.swept
 	var buried: bool = me != null and me.get("snow") != null and me.snow.buried
+	var enclosed := me != null and me.get("snow") != null and int(me.snow.capsule) >= 0
 	var wt := 0.0
 	if swept or buried:
 		wt = 0.0                          # в потоке и в сугробе — свой экран (snow_state.gd)
@@ -918,84 +999,59 @@ func _update_hud(delta: float) -> void:
 		wt = (1.0 - near / 40.0) * 0.15
 	wt = maxf(wt, cloud * 0.15) if not (swept or buried) else wt
 	_white.color.a = move_toward(_white.color.a, wt, delta * 2.5)
-	if me and _in_valley(me.global_position):
+	if me and not buried and _in_valley(me.global_position):
 		# земля дрожит: чем ближе поток, тем сильнее; перед срывом — нарастает
 		# шаг 137: тряска — только когда лавина совсем рядом и слабая (раньше экран дрожал с 240 м)
 		var shk := 0.05 * (1.0 - near / 70.0) if near < 70.0 else 0.0
 		shk = maxf(shk, pre * 0.03)
+		# Короткая дрожь в момент прохождения головы, тише внутри убежища.
+		shk += impact * (0.025 if enclosed else 0.058) * (0.72 + 0.28 * sin(_time * 17.0))
+		if swept:
+			shk = maxf(shk, 0.09)
 		if shk > 0.0:
-			if not bool(me.get("fp_view")):
-				me.add_shake(shk)
+			me.add_shake(shk * 0.6 if bool(me.get("fp_view")) else shk)
 	_warn_t -= delta
 	_warn.visible = _warn_t > 0.0 and not buried
 	_warn.modulate.a = clampf(_warn_t / 0.4, 0.0, 1.0)
-	_warn.text = "ЛАВИНА!"
-	_rumble = move_toward(_rumble, maxf(clampf(1.0 - near / 320.0, 0.0, 1.0), pre * 0.7), delta * 0.9)
-	# шаг 137: рёв лавины нарастает по мере приближения; ветер — в снежной пыли и в потоке
-	var roar_k := clampf(1.0 - near / 260.0, 0.0, 1.0)
-	roar_k = roar_k * roar_k
+	_warn.text = "ЛАВИНА! БЕГИ В УКРЫТИЕ!" if (_chase_flow != null and is_instance_valid(_chase_flow) and not _chase_flow.stopped) else "ЛАВИНА!"
+	# Сквозь снег и стенки капсулы проходят главным образом низкие частоты.
+	var air := maxf(cloud, 1.0 if (inside_flow or swept) else 0.0)
+	var muffled := buried or enclosed
+	var low := maxf(pre * 0.46, surge)
 	if swept:
-		roar_k = 1.0
-	elif buried:
-		roar_k = 0.0
-	_set_loop(_snd_roar, roar_k * 0.95, delta)
-	_set_loop(_snd_wind, clampf(maxf(cloud, 1.0 if (inside_flow or swept) else 0.0) * 0.8 + roar_k * 0.25, 0.0, 1.0), delta)
+		low = 1.0
+		roar = 1.0
+	if low > 0.0 or _snd_surge.playing:
+		_snd_surge.pitch_scale = lerpf(0.84, 1.045, low) * (0.74 if muffled else 1.0)
+		_snd_roar.pitch_scale = lerpf(0.85, 1.03, roar)
+	_set_loop(_snd_surge, low * (0.23 if muffled else 0.46) + 0.045 * impact, delta)
+	_set_loop(_snd_roar, roar * (0.038 if muffled else 0.315), delta)
+	_set_loop(_snd_wind, maxf(air, 0.28 * roar) * (0.018 if muffled else 0.24), delta)
 	if buried:
 		var sh: bool = me.snow.shallow
 		_shelter_say(("Завалило по грудь! ЛКМ / ПКМ по очереди — откапывайся  %d%%" % roundi(me.snow.dig_progress * 100.0)) if sh \
-			else "Завалило с головой — самому не выбраться. Маячок мигает: жди, друг откопает (E)")
+			else "Завалило с головой — самому не выбраться. Жди, друг откопает (E)")
 	_shelter_t -= delta
 	_shelter_lbl.visible = _shelter_t > 0.0
 	_shelter_lbl.text = _shelter_msg
-	_thump = maxf(_thump - delta * 0.7, 0.0)
-	_pump_audio()
 
 
 func _set_loop(ap: AudioStreamPlayer, k: float, delta: float) -> void:
 	if ap == null or ap.stream == null:
 		return
 	var cur := db_to_linear(ap.volume_db)
-	var v := move_toward(cur, k, delta * 0.8)
+	if k < 0.0001 and not ap.playing:
+		return
+	var v := lerpf(cur, k, 1.0 - exp(-delta * (7.5 if k > cur else 3.8)))
 	ap.volume_db = linear_to_db(maxf(v, 0.0001))
 	if v > 0.002 and not ap.playing:
-		ap.play(randf() * 10.0)
+		ap.play(randf() * ap.stream.get_length())
 	elif v <= 0.002 and ap.playing:
 		ap.stop()
 
 
-func _pump_audio() -> void:
-	var lvl := maxf(_rumble, _thump)
-	if lvl < 0.01:
-		if _audio.playing:
-			_audio.stop()
-			_gen = null
-		return
-	if not _audio.playing:
-		_audio.play()
-		_gen = _audio.get_stream_playback() as AudioStreamGeneratorPlayback
-	if _gen == null:
-		return
-	_audio.volume_db = linear_to_db(clampf(lvl, 0.001, 1.0)) - 2.0
-	var n := _gen.get_frames_available()
-	var me = _player
-	var in_cap: bool = me != null and is_instance_valid(me) and me.get("snow") != null and int(me.snow.capsule) >= 0
-	var muffle: bool = in_cap or (me != null and is_instance_valid(me) and me.get("snow") != null and me.snow.buried)
-	var cut := (0.005 if in_cap else 0.008) if muffle else 0.02
-	var gain := 0.55 if in_cap else 1.0
-	for i in n:
-		var w := randf() * 2.0 - 1.0
-		_lp1 += (w - _lp1) * cut
-		_lp2 += (_lp1 - _lp2) * 0.03
-		_lk += (w - _lk) * 0.06
-		_kenv *= 0.99865
-		_throb += 1.0 / 22050.0
-		var am := 0.8 + 0.2 * sin(_throb * TAU * 5.5) * sin(_throb * TAU * 0.7)
-		var v := clampf(_lp2 * (16.0 + 30.0 * _thump) * am * gain + _lk * _kenv * 2.2, -1.0, 1.0)
-		_gen.push_frame(Vector2(v, v))
-
-
 # ---------------------------------------------------------------------------
-#  Обстановка долины (у всех одинаковая — по зерну)
+#  Декорации и препятствия
 # ---------------------------------------------------------------------------
 
 func _decor() -> void:
@@ -1013,7 +1069,7 @@ func _decor() -> void:
 	var snowm := StandardMaterial3D.new()
 	snowm.albedo_color = Color(0.92, 0.95, 1.0)
 	snowm.roughness = 0.95
-	# вешки вдоль тропы (оранжевые с чёрными полосами) — через 20 м, по очереди слева/справа
+	# вешки вдоль тропы (оранжевые с чёрными полосами) — одним MultiMesh на вешки и одним на полосы
 	var pm := CylinderMesh.new()
 	pm.top_radius = 0.05
 	pm.bottom_radius = 0.06
@@ -1024,6 +1080,8 @@ func _decor() -> void:
 	bm.bottom_radius = 0.065
 	bm.height = 0.18
 	bm.material = dark
+	var pole_xfs: Array[Transform3D] = []
+	var band_xfs: Array[Transform3D] = []
 	var k := 0
 	var s := -W.CALM + 6.0
 	while s < W.LENGTH - 5.0:
@@ -1036,47 +1094,62 @@ func _decor() -> void:
 			k += 1
 			s += 20.0
 			continue
-		var pole := MeshInstance3D.new()
-		pole.mesh = pm
-		pole.position = q + Vector3.UP * 1.0
-		add_child(pole)
+		pole_xfs.append(Transform3D(Basis.IDENTITY, q + Vector3.UP * 1.0))
 		for b in 3:
-			var band := MeshInstance3D.new()
-			band.mesh = bm
-			band.position = q + Vector3.UP * (0.6 + b * 0.55)
-			add_child(band)
+			band_xfs.append(Transform3D(Basis.IDENTITY, q + Vector3.UP * (0.6 + b * 0.55)))
 		k += 1
 		s += 20.0
-	# скалы на склонах (выходы породы) и валуны у подножия
-	for i in 90:
+	for pair_m in [[pm, pole_xfs], [bm, band_xfs]]:
+		var mmi := MultiMeshInstance3D.new()
+		var mm := MultiMesh.new()
+		mm.transform_format = MultiMesh.TRANSFORM_3D
+		mm.mesh = pair_m[0]
+		var arr_x: Array[Transform3D] = pair_m[1]
+		mm.instance_count = arr_x.size()
+		for xi in arr_x.size():
+			mm.set_instance_transform(xi, arr_x[xi])
+		mmi.multimesh = mm
+		mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		mmi.visibility_range_end = 280.0
+		add_child(mmi)
+	_rock_bins = [[], [], [], []]
+	_rock_cols = []
+	var use_rmat := rock_mat if rock_mat else rock_std
+	# скалы на склонах (выходы породы) и валуны у подножия + высоко в кулуарах гор
+	for i in 130:
 		var s2 := rng.randf_range(5.0, W.LENGTH - 10.0)
 		if absf(s2 - W.RIFT_S) < W.RIFT_HW + 6.0:
 			continue
 		var sd := 1.0 if rng.randf() < 0.5 else -1.0
-		var d := rng.randf_range(2.0, 70.0)
+		var d := rng.randf_range(2.0, 155.0)
 		var x := W.center_x(s2) + sd * (W.half_w(s2) + d)
 		var z := W.z_of(s2)
-		var sz := rng.randf_range(1.5, 4.5) * (1.0 + d / 60.0)
-		_rock(Vector3(x, _gy(x, z) - sz * 0.3, z), sz, rng, rock_mat if rock_mat else rock_std, d < 6.0)
+		var sz := rng.randf_range(1.6, 4.8) * (1.0 + d / 70.0)
+		_rock(Vector3(x, _gy(x, z) - sz * 0.3, z), sz, rng, use_rmat, d < 6.0)
 	# скальный гребень в конце: тут лавина выдыхается
-	for i in 26:
-		var u := float(i) / 25.0 * 2.0 - 1.0
+	for i in 34:
+		var u := float(i) / 33.0 * 2.0 - 1.0
 		if absf(u) < 0.14:
 			continue
 		var s3 := W.SAFE_S + 14.0 + rng.randf_range(-3.0, 3.0)
-		var x3 := W.center_x(s3) + u * (W.half_w(s3) + 20.0)
+		var x3 := W.center_x(s3) + u * (W.half_w(s3) + 24.0)
 		var z3 := W.z_of(s3)
-		var sz3 := rng.randf_range(2.5, 4.5)
-		_rock(Vector3(x3, _gy(x3, z3) - 0.6, z3), sz3, rng, rock_mat if rock_mat else rock_std, true)
+		var sz3 := rng.randf_range(2.5, 4.8)
+		_rock(Vector3(x3, _gy(x3, z3) - 0.6, z3), sz3, rng, use_rmat, true)
 	# таблички
-	_sign(W.path_point(12.0), "ЛАВИНООПАСНО!\nОдин рывок, прыжок или удар —\nи склон сорвётся. Только шагом!\nКапсулы у тропы и ниши в скалах —\nукрытие на одного (E)")
-	_sign(W.path_point(W.TRIGGER_S - 12.0), "ДАЛЬШЕ СНЕГ СОЙДЁТ САМ —\nи будет сходить снова!\nБегом не спастись:\nпрячься в капсулу (E).\nВ конце — разлом и мост:\nопускать лебёдкой вдвоём")
+	_sign(W.path_point(12.0), "ЛАВИНООПАСНО!\nОдин рывок, прыжок или удар —\nи склон сорвётся. Только шагом!\nКапсулы у тропы (E) —\nукрытие на одного")
+	_sign(W.path_point(W.TRIGGER_S - 12.0), "ДАЛЬШЕ СНЕГ СОЙДЁТ САМ —\nи будет сходить снова!\nБегом не спастись:\nпрячься в капсулу (E).\nВ конце — разлом и мост:\nодин крутит лебёдку (E), другой бежит")
 	_sign(W.path_point(W.SAFE_S + 12.0), "ЗА РАЗЛОМОМ ЛАВИНА\nНЕ ДОСТАЁТ")
 	_sign(W.path_point(W.RIFT_S - W.RIFT_HW - 9.0), "РАЗЛОМ! Мост опускает лебёдка:\nодин держит E и крутит —\nостальные бегут по мосту.\nОтпустил — мост поднимается.\nНа том берегу — вторая лебёдка")
 	bridge = Node3D.new()
 	bridge.set_script(BRIDGE)
 	bridge.name = "Drawbridge"
 	add_child(bridge)
+	if layer and bridge.head != Vector3.ZERO:
+		layer.no_zones.append([Vector2(bridge.head.x, bridge.head.z), 5.5, 9.5])
+		if not bridge._stand.is_empty():
+			var ws: Vector3 = bridge._stand[0]
+			layer.no_zones.append([Vector2(ws.x, ws.z), 3.0, 6.5])
 	# контрольные точки: у входа и за гребнем
 	_checkpoint(-W.CALM * 0.6, "Передышка", "Дальше Лавинная долина: иди шагом и смотри на горы. Сошла лавина — сразу беги к капсуле")
 	_checkpoint(W.SAFE_S + 20.0, "Скальный гребень", "Лавина позади. Контрольная точка")
@@ -1106,7 +1179,8 @@ func _decor() -> void:
 		add_child(r)
 		idx += 1
 	# шаг 66: зона погони — скальные гряды с проходами, валуны, ледяные проплешины (трещины — в рельефе)
-	_chase_zone(rock_mat if rock_mat else rock_std)
+	_chase_zone(use_rmat)
+	_flush_rocks(use_rmat)
 
 
 func _gy(x: float, z: float) -> float:
@@ -1122,8 +1196,8 @@ func _chase_zone(mat: Material) -> void:
 		var s0: float = rg[0]
 		var side: float = rg[1]
 		var hw := W.half_w(s0)
-		var g0 := hw - 30.0
-		var g1 := hw - 12.0
+		var g0 := hw - 38.0
+		var g1 := hw - 16.0
 		for sx: float in [-1.0, 1.0]:
 			var d := W.PASS_HALF
 			while d < hw + 8.0:
@@ -1141,12 +1215,12 @@ func _chase_zone(mat: Material) -> void:
 	# валуны на дне (тропа свободна)
 	var placed := 0
 	var tries := 0
-	while placed < 46 and tries < 900:
+	while placed < 60 and tries < 1000:
 		tries += 1
 		var s2 := rng.randf_range(342.0, W.RIFT_S - W.RIFT_HW - 10.0)
 		var hw2 := W.half_w(s2)
 		var dx2 := rng.randf_range(-hw2 + 5.0, hw2 - 5.0)
-		var sz2 := rng.randf_range(1.8, 3.6)
+		var sz2 := rng.randf_range(1.8, 3.8)
 		if absf(dx2) < 5.0 + sz2 * 0.65 or _near_feature(s2, dx2, sz2 * 0.65 + 4.0):
 			continue
 		var x2 := W.center_x(s2) + dx2
@@ -1706,7 +1780,7 @@ func _ice_patch(s0: float, dx0: float, ax: float, az: float, pm: PhysicsMaterial
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	body.add_child(mi)
 	var shape := ConcavePolygonShape3D.new()
-	shape.backface_collision = true
+	shape.backface_collision = false
 	shape.set_faces(faces)
 	var cs := CollisionShape3D.new()
 	cs.shape = shape
@@ -1715,12 +1789,21 @@ func _ice_patch(s0: float, dx0: float, ax: float, az: float, pm: PhysicsMaterial
 
 
 func _rock(at: Vector3, size: float, rng: RandomNumberGenerator, mat: Material, solid: bool) -> void:
+	var sc := Vector3(size, size * rng.randf_range(0.5, 0.9), size * rng.randf_range(0.7, 1.1))
+	var yaw := rng.randf() * TAU
+	if not _rock_bins.is_empty():
+		var xf := Transform3D(Basis(Vector3.UP, yaw).scaled(sc), at)
+		(_rock_bins[rng.randi() % _rock_bins.size()] as Array).append(xf)
+		if solid:
+			_rock_cols.append([at + Vector3.UP * size * 0.35, size * 0.65])
+		return
 	var mi := MeshInstance3D.new()
 	mi.mesh = CHUNK.build(rng.randi(), mat)
-	mi.scale = Vector3(size, size * rng.randf_range(0.5, 0.9), size * rng.randf_range(0.7, 1.1))
-	mi.rotation.y = rng.randf() * TAU
+	mi.scale = sc
+	mi.rotation.y = yaw
 	mi.position = at
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mi.visibility_range_end = 560.0
 	add_child(mi)
 	if solid:
 		var body := StaticBody3D.new()
@@ -1731,6 +1814,39 @@ func _rock(at: Vector3, size: float, rng: RandomNumberGenerator, mat: Material, 
 		cs.shape = sp
 		body.add_child(cs)
 		add_child(body)
+
+
+func _flush_rocks(mat: Material) -> void:
+	for bi in _rock_bins.size():
+		var list: Array = _rock_bins[bi]
+		if list.is_empty():
+			continue
+		var mm := MultiMesh.new()
+		mm.transform_format = MultiMesh.TRANSFORM_3D
+		# На гребне и у тропы — обломки породы без шипов модели заморозки.
+		mm.mesh = FLOW.chunk_meshes()[bi]
+		mm.instance_count = list.size()
+		for i in list.size():
+			mm.set_instance_transform(i, (list[i] as Transform3D).scaled_local(Vector3(1.7, 2.4, 1.68)))
+		var mmi := MultiMeshInstance3D.new()
+		mmi.multimesh = mm
+		mmi.material_override = mat
+		mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		mmi.visibility_range_end = 560.0
+		add_child(mmi)
+	if not _rock_cols.is_empty():
+		var body := StaticBody3D.new()
+		body.name = "ValleyRockColliders"
+		add_child(body)
+		for rc in _rock_cols:
+			var cs := CollisionShape3D.new()
+			var sp := SphereShape3D.new()
+			sp.radius = float(rc[1])
+			cs.shape = sp
+			body.add_child(cs)
+			cs.global_position = rc[0]
+	_rock_bins.clear()
+	_rock_cols.clear()
 
 
 func _sign(at: Vector3, text: String) -> void:
@@ -1967,13 +2083,17 @@ func _rock_piece(parent: Node3D, center: Vector3, size: Vector3, seed: int, mat:
 # ---------------------------------------------------------------------------
 
 func _prewarm() -> void:
+	if DisplayServer.get_name() == "headless":
+		return
 	var cam: Camera3D = null
 	for k in 600:
+		if not is_inside_tree():
+			return
 		cam = get_viewport().get_camera_3d()
 		if cam != null:
 			break
 		await get_tree().process_frame
-	if cam == null or _prewarmed:
+	if not is_inside_tree() or cam == null or _prewarmed:
 		return
 	_prewarmed = true
 	var root := Node3D.new()
@@ -1982,6 +2102,11 @@ func _prewarm() -> void:
 	root.position = Vector3(0.0, 0.0, -1.0)
 	var a := FLOW.prewarm_node()
 	root.add_child(a)
+	var ice := MeshInstance3D.new()
+	ice.mesh = SERACS[0]
+	ice.material_override = _serac_material()
+	ice.scale = Vector3.ONE * 0.004
+	root.add_child(ice)
 	if layer:
 		root.add_child(layer.prewarm_node())
 	# капсулы (корпус, обивка, стекло, плед) и снежный экран «несёт лавина» — тоже заранее
@@ -2078,7 +2203,9 @@ func _update_capsules(delta: float) -> void:
 	_knock_t -= delta
 	if close and _knock_t <= 0.0:
 		_knock_t = randf_range(0.12, 0.55)
-		_kenv = randf_range(0.5, 1.0)
+		_snd_hull.volume_db = randf_range(-13.0, -8.0)
+		_snd_hull.pitch_scale = randf_range(0.81, 1.18)
+		_snd_hull.play()
 		var lc: OmniLight3D = capsules[int(me.snow.capsule)][4]
 		lc.light_energy = randf_range(0.7, 1.0)
 
@@ -2095,7 +2222,7 @@ uniform float cut_y = -99.0;
 varying vec3 mp;
 void vertex() { mp = VERTEX; }
 void fragment() {
-	if (distance(mp, hole) < hole_r || mp.y < cut_y) { discard; }
+	if ((mp.z > 0.0 && distance(mp.xy, hole.xy) < hole_r && hole_r > 0.5) || (hole_r < 0.5 && distance(mp, hole) < hole_r) || mp.y < cut_y) { discard; }
 	ALBEDO = albedo;
 	METALLIC = metallic;
 	ROUGHNESS = roughness;
@@ -2112,7 +2239,7 @@ uniform float cut_y = -99.0;
 varying vec3 mp;
 void vertex() { mp = VERTEX; }
 void fragment() {
-	if (distance(mp, hole) < hole_r || mp.y < cut_y) { discard; }
+	if ((mp.z > 0.0 && distance(mp.xy, hole.xy) < hole_r && hole_r > 0.5) || (hole_r < 0.5 && distance(mp, hole) < hole_r) || mp.y < cut_y) { discard; }
 	float a = atan(mp.x, mp.z);
 	vec2 uv = vec2(a * 3.2, mp.y * 3.2);
 	vec2 d = vec2(uv.x + uv.y, uv.x - uv.y);
@@ -2120,7 +2247,7 @@ void fragment() {
 	float seam = smoothstep(0.43, 0.5, max(abs(f.x), abs(f.y)));
 	float puff = 1.0 - dot(f, f) * 1.6;
 	float btn = 1.0 - smoothstep(0.035, 0.06, length(abs(f) - 0.5));
-	vec3 leather = vec3(0.46, 0.21, 0.12);
+	vec3 leather = vec3(0.38, 0.126, 0.058);
 	vec3 c = leather * (0.62 + 0.42 * puff) * (1.0 - seam * 0.45);
 	c = mix(c, vec3(0.75, 0.6, 0.35), btn * 0.8);
 	ALBEDO = c;
@@ -2181,6 +2308,39 @@ static func plaid_texture() -> ImageTexture:
 	return _plaid
 
 
+# Детали собраны в три общих меша. Альфа цвета вершины задаёт свечение без прозрачности.
+const WINTER_TRIM := """
+shader_type spatial;
+uniform bool outer_shell = false;
+void vertex() {
+	// За обивкой не видны обратные стороны наружной крыши и фонарей.
+	if (outer_shell && length(CAMERA_POSITION_WORLD.xz - MODEL_MATRIX[3].xz) < 0.88) {
+		VERTEX = vec3(0.0);
+	}
+}
+void fragment() {
+	vec3 base = pow(COLOR.rgb, vec3(2.2));
+	ALBEDO = base;
+	ROUGHNESS = 0.73;
+	EMISSION = base * (1.0 - COLOR.a) * 2.8;
+}
+"""
+var _trim: ShaderMaterial
+var _shell_trim: ShaderMaterial
+
+
+func _winter_detail(parent: Node3D, model: Mesh, distance: float, exterior := false) -> void:
+	if not _trim:
+		_trim = ShaderMaterial.new()
+		_trim.shader = Shader.new()
+		_trim.shader.code = WINTER_TRIM
+		_shell_trim = _trim.duplicate()
+		_shell_trim.set_shader_parameter("outer_shell", true)
+	var mi := _part_mi(parent, model, _shell_trim if exterior else _trim, Vector3.ZERO, Vector3.ZERO, Vector3.ONE)
+	mi.visibility_range_end = distance
+	mi.visibility_range_end_margin = 3.0
+
+
 func _capsule(s: float, lat: float) -> void:
 	var cx := W.center_x(s)
 	var z := W.z_of(s)
@@ -2195,10 +2355,10 @@ func _capsule(s: float, lat: float) -> void:
 	root.transform = xf
 	add_child(root)
 	var orange := StandardMaterial3D.new()
-	orange.albedo_color = Color(0.95, 0.45, 0.08)
+	orange.albedo_color = Color(0.93, 0.66, 0.26)
 	orange.roughness = 0.55
 	var dark := StandardMaterial3D.new()
-	dark.albedo_color = Color(0.12, 0.13, 0.15)
+	dark.albedo_color = Color(0.05, 0.245, 0.19)
 	dark.roughness = 0.7
 	var brass := StandardMaterial3D.new()
 	brass.albedo_color = Color(0.78, 0.6, 0.3)
@@ -2218,7 +2378,7 @@ func _capsule(s: float, lat: float) -> void:
 	cyl.radial_segments = 40
 	cyl.cap_top = false
 	cyl.cap_bottom = false
-	var hull := hull_material(Color(0.56, 0.6, 0.64), 0.75, 0.38, Vector3(0.08, 0.0, 1.05), 0.2)
+	var hull := hull_material(Color(0.74, 0.085, 0.12), 0.16, 0.39, Vector3(0.08, 0.0, 1.05), 0.63)
 	_part_mi(root, cyl, hull, Vector3(0.0, 0.85, 0.0), Vector3(0.0, 0.0, PI * 0.5), Vector3.ONE)
 	# торцы — полусферы куполом наружу (целые сферы торчали бы внутрь)
 	var cap := SphereMesh.new()
@@ -2226,7 +2386,7 @@ func _capsule(s: float, lat: float) -> void:
 	cap.height = 2.1
 	cap.radial_segments = 32
 	cap.rings = 10
-	var hull2 := hull_material(Color(0.56, 0.6, 0.64), 0.75, 0.38, Vector3(0.0, 0.0, 99.0), 0.0)
+	var hull2 := hull_material(Color(0.74, 0.085, 0.12), 0.16, 0.39, Vector3(0.0, 0.0, 99.0), 0.0)
 	hull2.set_shader_parameter("cut_y", 0.0)          # внутреннюю половину не рисую
 	for sx in [-1.3, 1.3]:
 		_part_mi(root, cap, hull2, Vector3(sx, 0.85, 0.0), Vector3(0.0, 0.0, -PI * 0.5 * signf(sx)), Vector3(1.0, 0.45, 1.0))
@@ -2234,15 +2394,15 @@ func _capsule(s: float, lat: float) -> void:
 	var band := CylinderMesh.new()
 	band.top_radius = 1.08
 	band.bottom_radius = 1.08
-	band.height = 0.2
+	band.height = 0.15
 	band.radial_segments = 32
 	band.cap_top = false                 # трубки без донышек — изнутри не перегораживают
 	band.cap_bottom = false
-	for sx in [-0.95, 0.95]:
+	for sx in [-1.125, 1.125]:
 		_part_mi(root, band, orange, Vector3(sx, 0.85, 0.0), Vector3(0.0, 0.0, PI * 0.5), Vector3.ONE)
 	var band2 := band.duplicate() as CylinderMesh
 	band2.height = 0.07
-	for sx in [-1.1, 1.1]:
+	for sx in [-1.25, 1.25]:
 		_part_mi(root, band2, dark, Vector3(sx, 0.85, 0.0), Vector3(0.0, 0.0, PI * 0.5), Vector3.ONE)
 	# изнутри — стёганая обивка (с дыркой под иллюминатор)
 	var icyl := CylinderMesh.new()
@@ -2253,37 +2413,34 @@ func _capsule(s: float, lat: float) -> void:
 	icyl.rings = 6
 	icyl.cap_top = false
 	icyl.cap_bottom = false
-	_part_mi(root, icyl, quilt_material(Vector3(0.08, 0.0, 1.0), 0.19), Vector3(0.0, 0.85, 0.0), Vector3(0.0, 0.0, PI * 0.5), Vector3.ONE)
+	_part_mi(root, icyl, quilt_material(Vector3(0.08, 0.0, 1.0), 0.63), Vector3(0.0, 0.85, 0.0), Vector3(0.0, 0.0, PI * 0.5), Vector3.ONE)
 	var qcap := quilt_material(Vector3(0.0, 0.0, 99.0), 0.0)
 	qcap.set_shader_parameter("cut_y", 0.0)
 	for sx in [-1.3, 1.3]:
 		_part_mi(root, cap, qcap, Vector3(sx, 0.85, 0.0), Vector3(0.0, 0.0, -PI * 0.5 * signf(sx)), Vector3(0.965, 0.42, 0.965))
-	# иллюминатор в корпусе: стекло и латунная рамка
-	var gd := CylinderMesh.new()
-	gd.top_radius = 0.2
-	gd.bottom_radius = 0.2
-	gd.height = 0.01
-	_part_mi(root, gd, glass, Vector3(0.0, 0.93, 1.03), Vector3(PI * 0.5, 0.0, 0.0), Vector3.ONE)
-	var pr := TorusMesh.new()
-	pr.inner_radius = 0.19
-	pr.outer_radius = 0.25
-	pr.rings = 20
-	_part_mi(root, pr, brass, Vector3(0.0, 0.93, 0.985), Vector3(PI * 0.5, 0.0, 0.0), Vector3(1.0, 0.5, 1.0))
-	# рама люка и люк на петле сверху (в люке — тоже окошко)
-	var ring := TorusMesh.new()
-	ring.inner_radius = 0.6
-	ring.outer_radius = 0.74
-	ring.rings = 24
-	_part_mi(root, ring, orange, Vector3(0.0, 0.93, 1.09), Vector3(PI * 0.5, 0.0, 0.0), Vector3(1.0, 0.6, 1.0))
+	# Сквозной вход. Обечайка соединяет обшивку с внутренней подкладкой.
+	var liner := CylinderMesh.new()
+	liner.top_radius = 0.628
+	liner.bottom_radius = 0.628
+	liner.height = 0.404
+	liner.cap_top = false
+	liner.cap_bottom = false
+	liner.radial_segments = 48
+	var gasket := dark.duplicate() as StandardMaterial3D
+	gasket.cull_mode = BaseMaterial3D.CULL_DISABLED
+	_part_mi(root, liner, gasket, Vector3(0, 0.93, 0.893), Vector3(PI * 0.5, 0, 0), Vector3.ONE)
+	_winter_detail(root, preload("res://assets/avalanche/winter_shell.res"), 132.0, true)
+	_winter_detail(root, preload("res://assets/avalanche/winter_lining.res"), 24.0)
 	var pivot := Node3D.new()
 	pivot.position = Vector3(0.0, 1.55, 1.07)
 	root.add_child(pivot)
+	_winter_detail(pivot, preload("res://assets/avalanche/winter_hatch.res"), 48.0)
 	var door := CylinderMesh.new()
 	door.top_radius = 0.62
 	door.bottom_radius = 0.62
 	door.height = 0.1
 	door.radial_segments = 28
-	_part_mi(pivot, door, hull_material(Color(0.6, 0.63, 0.67), 0.75, 0.35, Vector3(0.0, 0.0, -0.07), 0.17), Vector3(0.0, -0.62, 0.03), Vector3(PI * 0.5, 0.0, 0.0), Vector3.ONE)
+	_part_mi(pivot, door, hull_material(Color(0.055, 0.33, 0.25), 0.18, 0.43, Vector3(0.0, 0.0, -0.07), 0.17), Vector3(0.0, -0.62, 0.03), Vector3(PI * 0.5, 0.0, 0.0), Vector3.ONE)
 	var gd2 := CylinderMesh.new()
 	gd2.top_radius = 0.18
 	gd2.bottom_radius = 0.18
@@ -2309,9 +2466,12 @@ func _capsule(s: float, lat: float) -> void:
 	skid.size = Vector3(2.6, 0.3, 0.14)
 	for sz in [-0.6, 0.6]:
 		_part_mi(root, skid, dark, Vector3(0.0, -0.32, sz), Vector3.ZERO, Vector3.ONE)
+	# Мелкие детали внутри закрыты корпусом уже в нескольких метрах от люка.
+	var cabin := Node3D.new()
+	root.add_child(cabin)
 	var cush := BoxMesh.new()
 	cush.size = Vector3(1.5, 0.16, 1.2)
-	_part_mi(root, cush, fabric, Vector3(0.0, -0.06, -0.05), Vector3.ZERO, Vector3.ONE)
+	_part_mi(cabin, cush, fabric, Vector3(0.0, -0.06, -0.05), Vector3.ZERO, Vector3.ONE)
 	var plaid := StandardMaterial3D.new()
 	plaid.albedo_texture = plaid_texture()
 	plaid.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST
@@ -2319,8 +2479,8 @@ func _capsule(s: float, lat: float) -> void:
 	plaid.roughness = 0.95
 	var pb := BoxMesh.new()
 	pb.size = Vector3(0.55, 0.14, 0.42)
-	_part_mi(root, pb, plaid, Vector3(-0.85, 0.09, -0.35), Vector3(0.0, 0.25, 0.0), Vector3.ONE)
-	_part_mi(root, pb, plaid, Vector3(-0.83, 0.2, -0.33), Vector3(0.0, 0.1, 0.0), Vector3(0.95, 0.8, 0.95))
+	_part_mi(cabin, pb, plaid, Vector3(-0.85, 0.09, -0.35), Vector3(0.0, 0.25, 0.0), Vector3.ONE)
+	_part_mi(cabin, pb, plaid, Vector3(-0.83, 0.2, -0.33), Vector3(0.0, 0.1, 0.0), Vector3(0.95, 0.8, 0.95))
 	var green := StandardMaterial3D.new()
 	green.albedo_color = Color(0.16, 0.36, 0.22)
 	green.metallic = 0.5
@@ -2333,17 +2493,17 @@ func _capsule(s: float, lat: float) -> void:
 	th.top_radius = 0.065
 	th.bottom_radius = 0.07
 	th.height = 0.34
-	_part_mi(root, th, green, Vector3(0.9, 0.19, 0.45), Vector3.ZERO, Vector3.ONE)
+	_part_mi(cabin, th, green, Vector3(0.9, 0.19, 0.45), Vector3.ZERO, Vector3.ONE)
 	var thc := CylinderMesh.new()
 	thc.top_radius = 0.072
 	thc.bottom_radius = 0.072
 	thc.height = 0.08
-	_part_mi(root, thc, silver, Vector3(0.9, 0.4, 0.45), Vector3.ZERO, Vector3.ONE)
+	_part_mi(cabin, thc, silver, Vector3(0.9, 0.4, 0.45), Vector3.ZERO, Vector3.ONE)
 	var cup := CylinderMesh.new()
 	cup.top_radius = 0.055
 	cup.bottom_radius = 0.045
 	cup.height = 0.08
-	_part_mi(root, cup, silver, Vector3(0.74, 0.06, 0.55), Vector3.ZERO, Vector3.ONE)
+	_part_mi(cabin, cup, silver, Vector3(0.74, 0.06, 0.55), Vector3.ZERO, Vector3.ONE)
 	var bulb_mat := StandardMaterial3D.new()
 	bulb_mat.albedo_color = Color(1.0, 0.85, 0.55)
 	bulb_mat.emission_enabled = true
@@ -2352,18 +2512,21 @@ func _capsule(s: float, lat: float) -> void:
 	var bulb2 := SphereMesh.new()
 	bulb2.radius = 0.06
 	bulb2.height = 0.12
-	_part_mi(root, bulb2, bulb_mat, Vector3(0.0, 1.66, -0.45), Vector3.ZERO, Vector3.ONE)
+	_part_mi(cabin, bulb2, bulb_mat, Vector3(0.0, 1.66, -0.45), Vector3.ZERO, Vector3.ONE)
 	var cage := TorusMesh.new()
 	cage.inner_radius = 0.075
 	cage.outer_radius = 0.09
-	_part_mi(root, cage, brass, Vector3(0.0, 1.66, -0.45), Vector3.ZERO, Vector3.ONE)
-	_part_mi(root, cage, brass, Vector3(0.0, 1.66, -0.45), Vector3(PI * 0.5, 0.0, 0.0), Vector3.ONE)
+	_part_mi(cabin, cage, brass, Vector3(0.0, 1.66, -0.45), Vector3.ZERO, Vector3.ONE)
+	_part_mi(cabin, cage, brass, Vector3(0.0, 1.66, -0.45), Vector3(PI * 0.5, 0.0, 0.0), Vector3.ONE)
 	var lamp := OmniLight3D.new()
-	lamp.light_color = Color(1.0, 0.75, 0.45)
+	lamp.light_color = Color(1.0, 0.65, 0.34)
 	lamp.light_energy = 1.3
 	lamp.omni_range = 3.2
+	lamp.distance_fade_enabled = true
+	lamp.distance_fade_begin = 16.0
+	lamp.distance_fade_length = 6.0
 	lamp.position = Vector3(0.0, 1.5, -0.4)
-	root.add_child(lamp)
+	cabin.add_child(lamp)
 	var wood := StandardMaterial3D.new()
 	wood.albedo_color = Color(0.4, 0.26, 0.14)
 	var frame := BoxMesh.new()
@@ -2371,11 +2534,11 @@ func _capsule(s: float, lat: float) -> void:
 	var ph := MeshInstance3D.new()
 	ph.mesh = frame
 	ph.material_override = wood
-	root.add_child(ph)
+	cabin.add_child(ph)
 	# фото — на стенке справа от люка, смотрит внутрь
-	var wall_p := Vector3(0.62, 1.05, 0.78)
+	var wall_p := Vector3(0.62, 1.05, -0.92)
 	ph.position = wall_p
-	ph.basis = Basis.looking_at(Vector3(0.0, 0.18, 1.0).normalized(), Vector3.UP)
+	ph.basis = Basis.looking_at(Vector3(0.0, 0.18, -1.0).normalized(), Vector3.UP)
 	var pic := Label3D.new()
 	pic.text = "Борея-7\nдома ждут"
 	pic.font_size = 11
@@ -2393,8 +2556,12 @@ func _capsule(s: float, lat: float) -> void:
 	pic_bg.material_override = paper
 	pic_bg.position = wall_p + ph.basis.z * 0.011
 	pic_bg.basis = ph.basis
-	root.add_child(pic_bg)
-	root.add_child(pic)
+	cabin.add_child(pic_bg)
+	cabin.add_child(pic)
+	for detail in cabin.get_children():
+		if detail is GeometryInstance3D:
+			detail.visibility_range_end = 24.0
+			detail.visibility_range_end_margin = 3.0
 	# мачта с мигалкой и надпись — видно издалека
 	var pole := CylinderMesh.new()
 	pole.top_radius = 0.045
@@ -2406,23 +2573,26 @@ func _capsule(s: float, lat: float) -> void:
 	bmat.emission_enabled = true
 	bmat.emission = Color(1.0, 0.5, 0.1)
 	var bulb := SphereMesh.new()
-	bulb.radius = 0.13
+	bulb.radius = 0.098
 	bulb.height = 0.26
-	_part_mi(root, bulb, bmat, Vector3(0.9, 4.15, -0.4), Vector3.ZERO, Vector3.ONE)
+	_part_mi(root, bulb, bmat, Vector3(0.9, 3.98, -0.4), Vector3.ZERO, Vector3.ONE)
 	var bl := OmniLight3D.new()
 	bl.light_color = Color(1.0, 0.55, 0.15)
 	bl.light_energy = 1.2
 	bl.omni_range = 7.0
+	bl.distance_fade_enabled = true
+	bl.distance_fade_begin = 34.0
+	bl.distance_fade_length = 10.0
 	bl.position = Vector3(0.9, 4.3, -0.4)
 	root.add_child(bl)
 	var lb := Label3D.new()
 	lb.text = "КАПСУЛА\nна одного"
-	lb.font_size = 44
+	lb.font_size = 33
 	lb.outline_size = 10
-	lb.modulate = Color(1.0, 0.7, 0.25)
+	lb.modulate = Color(1.0, 0.88, 0.6)
 	lb.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-	lb.position = Vector3(0.0, 3.3, 0.3)
-	lb.visibility_range_end = 220.0
+	lb.position = Vector3(0.0, 3.05, 0.3)
+	lb.visibility_range_end = 300.0
 	root.add_child(lb)
 	# опора: сплошная «пилюля»
 	var body := StaticBody3D.new()
@@ -2448,6 +2618,8 @@ func _part_mi(parent: Node3D, mesh: Mesh, mat: Material, pos: Vector3, rot: Vect
 	mi.position = pos
 	mi.rotation = rot
 	mi.scale = sc
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mi.visibility_range_end = 260.0
 	parent.add_child(mi)
 	return mi
 

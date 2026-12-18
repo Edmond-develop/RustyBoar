@@ -7,12 +7,44 @@ shader_type canvas_item;
 uniform float frost : hint_range(0.0, 1.0) = 0.0;
 uniform float wet : hint_range(0.0, 1.0) = 0.0;
 uniform float splash : hint_range(0.0, 1.0) = 0.0;
+uniform float frozen : hint_range(0.0, 1.0) = 0.0;
+uniform float jolt : hint_range(0.0, 1.0) = 0.0;
+uniform float freeze_flash : hint_range(0.0, 1.0) = 0.0;
 uniform float aspect = 1.777;
 
+vec2 h22(vec2 p) {
+	vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
+	p3 += dot(p3, p3.yzx + 33.33);
+	return fract((p3.xx + p3.yz) * p3.zy);
+}
+
+// Грани кристалла Вороного: x = расстояние до ребра, y = id грани
+vec2 crystal_cells(vec2 p) {
+	vec2 ip = floor(p);
+	vec2 fp = fract(p);
+	float f1 = 8.0;
+	float f2 = 8.0;
+	float id = 0.0;
+	for (int y = -1; y <= 1; y++) {
+		for (int x = -1; x <= 1; x++) {
+			vec2 g = vec2(float(x), float(y));
+			vec2 o = h22(ip + g);
+			vec2 r = g + o - fp;
+			float d = dot(r, r);
+			if (d < f1) {
+				f2 = f1;
+				f1 = d;
+				id = o.x;
+			} else if (d < f2) {
+				f2 = d;
+			}
+		}
+	}
+	return vec2(sqrt(f2) - sqrt(f1), id);
+}
+
 float h21(vec2 p) {
-	p = fract(p * vec2(123.34, 456.21));
-	p += dot(p, p + 45.32);
-	return fract(p.x * p.y);
+	return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
 }
 
 float noise(vec2 p) {
@@ -57,14 +89,15 @@ void fragment() {
 	float edge = length(c) / length(vec2(aspect, 1.0) * 0.5);       // 0 в центре, 1 в углу
 	vec4 col = vec4(0.0);
 
-	// иней с краёв
+	// иней с краёв (мягкие морозные узоры без квадратных стыков)
 	if (frost > 0.01) {
-		float n = fbm(uv * vec2(aspect, 1.0) * 5.0);
-		float reach = mix(1.05, 0.45, frost);
-		float m = smoothstep(reach, reach + 0.18, edge + (n - 0.5) * 0.35);
-		float fern = 1.0 - abs(noise(uv * vec2(aspect, 1.0) * 38.0 + n * 4.0) * 2.0 - 1.0);
-		fern = pow(fern, 5.0);
-		float a = m * (0.35 + 0.55 * fern) * (0.6 + 0.4 * frost);
+		float ang_f = atan(c.y, c.x);
+		float n = fbm(uv * vec2(aspect, 1.0) * 4.5 + 3.7);
+		float n2 = fbm(vec2(cos(ang_f) * 3.2 + sin(ang_f * 5.0) * 0.35, sin(ang_f) * 3.2) + edge * 2.4);
+		float reach = mix(1.06, 0.62, frost);
+		float m = smoothstep(reach, reach + 0.24, edge + (n - 0.5) * 0.22);
+		float feather = smoothstep(0.38, 0.82, n * 0.6 + n2 * 0.4);
+		float a = m * (0.20 + 0.45 * feather) * (0.45 + 0.45 * frost);
 		col = mix(col, vec4(0.86, 0.94, 1.0, a), a);
 	}
 	// капли воды
@@ -81,6 +114,22 @@ void fragment() {
 		float w = fbm(uv * vec2(aspect, 1.0) * 3.0 + TIME * 2.0);
 		float a = splash * (0.45 + 0.35 * w);
 		col = mix(col, vec4(0.55, 0.75, 0.82, a), a);
+	}
+	// кристальные грани льда по краям экрана + резкая вспышка замерзания (в 1-м лице сразу ясно, что ты в глыбе)
+	if (frozen > 0.01) {
+		float ang = atan(c.y, c.x);
+		vec2 vc = crystal_cells(c * 4.8 + vec2(3.1, 7.4));
+		vec2 vc_fine = crystal_cells(c * 11.5 - vec2(1.7, 5.2));
+		float plate_edge = 1.0 - smoothstep(0.0, 0.085, vc.x);
+		float fine_crack = (1.0 - smoothstep(0.0, 0.055, vc_fine.x)) * 0.55;
+		float shards = abs(sin(ang * 7.0 + 0.6)) * 0.14 + abs(cos(ang * 13.0 - 1.1)) * 0.07;
+		float frame = smoothstep(0.36, 0.94, edge + shards);
+		float inner_veil = smoothstep(0.18, 0.72, edge) * 0.16;
+		float ring_flash = freeze_flash * (0.28 + 0.42 * smoothstep(0.0, 0.55, edge + plate_edge * 0.4));
+		float fa = clamp(frozen * (frame * (0.42 + 0.24 * vc.y + 0.34 * plate_edge + fine_crack) + inner_veil) + ring_flash, 0.0, 0.88);
+		vec3 ice_deep = mix(vec3(0.18, 0.54, 0.80), vec3(0.40, 0.76, 0.96), vc.y);
+		vec3 fcol = mix(ice_deep, vec3(0.90, 0.98, 1.0), clamp(plate_edge * 0.78 + fine_crack * 0.5 + jolt * 0.55 + freeze_flash * 0.65, 0.0, 1.0));
+		col = mix(col, vec4(fcol, fa), fa);
 	}
 	COLOR = col;
 }

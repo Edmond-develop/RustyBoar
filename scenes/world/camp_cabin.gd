@@ -20,6 +20,7 @@ const DOOR_W := 1.9               ## ширина дверного проёма
 const DOOR_H := 2.4
 var WIN_Z := [-1.8, 1.8]          ## окна на боковых стенах (вдоль u)
 var YARD_R := 13.0                ## радиус двора (частокол)
+var roof_kit: Mesh
 var sign_text := "ИЗБА «БОРЕЯ-4»\nкамин, похлёбка, тепло"
 var cp_title := "Лагерь «Борея-4»"
 var cp_sub := "Контрольная точка. За частоколом не дует; в избе — камин и похлёбка"
@@ -34,8 +35,7 @@ var fire_pos := Vector3.ZERO
 var pot: Node3D
 var seats: Array[Node3D] = []
 
-var _fire_light: OmniLight3D
-var _fire_mats: Array = []
+const HEARTH_MODEL := preload("res://scenes/world/heat_source.gd")
 var _t := 0.0
 
 
@@ -179,15 +179,22 @@ func _cabin(gmin: float) -> void:
 		for z in WIN_Z:
 			_window(s, z)
 	# крыша (вальмовая) со снегом и потолок с балками
-	var rs := Vector3((HALF_W + 0.7) * 1.4142, 1.0, (HALF_D + 0.7) * 1.4142)
-	var roof := CylinderMesh.new()
-	roof.top_radius = 0.0
-	roof.bottom_radius = 1.0
-	roof.height = 1.0
-	roof.radial_segments = 4
-	roof.rings = 1
-	waste.put(roof, Transform3D(Basis(r * rs.x, Vector3.UP * 2.4, u * rs.z) * Basis(Vector3.UP, PI * 0.25), L(0, WALL_H + 1.2, 0)), "wood_dark")
-	waste.put(roof, Transform3D(Basis(r * rs.x * 0.92, Vector3.UP * 2.2, u * rs.z * 0.92) * Basis(Vector3.UP, PI * 0.25), L(0, WALL_H + 1.38, 0)), "snowblock")
+	if roof_kit:
+		var shell := MeshInstance3D.new()
+		shell.mesh = roof_kit
+		shell.transform = Transform3D(b, floor_c)
+		shell.lod_bias = 0.72
+		add_child(shell)
+	else:
+		var rs := Vector3((HALF_W + 0.7) * 1.4142, 1.0, (HALF_D + 0.7) * 1.4142)
+		var roof := CylinderMesh.new()
+		roof.top_radius = 0.0
+		roof.bottom_radius = 1.0
+		roof.height = 1.0
+		roof.radial_segments = 4
+		roof.rings = 1
+		waste.put(roof, Transform3D(Basis(r * rs.x, Vector3.UP * 2.4, u * rs.z) * Basis(Vector3.UP, PI * 0.25), L(0, WALL_H + 1.2, 0)), "wood_dark")
+		waste.put(roof, Transform3D(Basis(r * rs.x * 0.92, Vector3.UP * 2.2, u * rs.z * 0.92) * Basis(Vector3.UP, PI * 0.25), L(0, WALL_H + 1.38, 0)), "snowblock")
 	waste.box(Vector3(HALF_W * 2.0, 0.08, HALF_D * 2.0), L(0, WALL_H, 0), b, "cab_floor")
 	waste.solid_box(L(0, WALL_H + 0.1, 0), Vector3(HALF_W * 2.0 + 0.4, 0.2, HALF_D * 2.0 + 0.4), b, sb)
 	for z in [-3.0, -1.0, 1.0, 3.0]:
@@ -215,6 +222,13 @@ func _cabin(gmin: float) -> void:
 	sign.modulate = Color(1.0, 0.85, 0.55)
 	sign.billboard = BaseMaterial3D.BILLBOARD_FIXED_Y
 	sign.position = L(0, 3.5, HALF_D + 0.5)
+	if roof_kit:
+		sign.billboard = BaseMaterial3D.BILLBOARD_DISABLED
+		sign.transform = Transform3D(b, L(0, 3.46, 3.683))
+		sign.font_size = 56
+		sign.pixel_size = 0.004
+		sign.outline_size = 2
+		sign.visibility_range_end = 48.0
 	add_child(sign)
 
 
@@ -306,45 +320,14 @@ func _interior() -> void:
 	for s in [-1.0, 1.0]:
 		waste.box(Vector3(0.06, 1.45, 0.6), L(s * 0.76, 0.75, fz - 0.02), b, "soot")
 	waste.box(Vector3(1.6, 0.06, 0.62), L(0, 1.48, fz - 0.02), b, "soot")
-	waste.box(Vector3(2.9, 0.1, 0.75), L(0, 0.05, fz + 0.72), b, "cab_stone")
+	waste.box(Vector3(2.9, 0.1, 1.36), L(0, 0.05, fz + 0.415), b, "cab_stone")
 	waste.solid_box(L(0, 0.95, fz), Vector3(2.65, 1.9, 0.8), b, waste._solids)
-	# дрова, угли и огонь
-	for k in 3:
-		var a := L(-0.35 + k * 0.08, 0.2 + k * 0.05, fz - 0.05 + k * 0.1)
-		waste.beam(a, a + r * 0.7, 0.07, "cab_logs", 7)
-	waste.box(Vector3(1.0, 0.06, 0.4), L(0, 0.1, fz), b, "ember")
-	for k in 4:
-		var fm := StandardMaterial3D.new()
-		fm.albedo_color = Color(1.0, 0.55, 0.12)
-		fm.emission_enabled = true
-		fm.emission = Color(1.0, 0.45, 0.08)
-		fm.emission_energy_multiplier = 4.0
-		var sm := SphereMesh.new()
-		sm.radius = 0.15
-		sm.height = 0.6
-		var fl := MeshInstance3D.new()
-		fl.mesh = sm
-		fl.material_override = fm
-		fl.position = L(-0.3 + k * 0.2, 0.42, fz + 0.02)
-		fl.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		add_child(fl)
-		_fire_mats.append([fm, fl, float(k) * 1.7])
-	var sparks := FX.particles(Color(1.0, 0.6, 0.2, 0.9), 14, 1.2, 0.025, 0.4, 1.0, Vector3(0, 0.6, 0), 25.0, false, true)
-	sparks.position = L(0, 0.5, fz)
-	sparks.emitting = true
-	add_child(sparks)
+	# Костёр вписан в топку. Точка оттаивания и ремонта остаётся на прежнем месте.
 	fire_pos = L(0, 0.4, fz + 0.3)
-	_fire_light = OmniLight3D.new()
-	_fire_light.light_color = Color(1.0, 0.6, 0.28)
-	_fire_light.light_energy = 2.6
-	_fire_light.omni_range = 9.0
-	_fire_light.shadow_enabled = false
-	_fire_light.position = L(0, 0.9, fz + 0.8)
-	add_child(_fire_light)
-	var heat := Node3D.new()
+	var heat := HEARTH_MODEL.new()
 	heat.name = "Hearth"
-	heat.add_to_group("heat_source")
-	heat.position = fire_pos
+	heat.hearth = true
+	heat.transform = Transform3D(b, fire_pos)
 	add_child(heat)
 	# на полке камина: часы, свечи, банки
 	waste.box(Vector3(0.3, 0.3, 0.16), L(0, 2.12, fz + 0.35), b, "wood_dark")
@@ -359,7 +342,7 @@ func _interior() -> void:
 	pot = Node3D.new()
 	pot.set_script(POT)
 	pot.name = "CampPot"
-	pot.position = L(0.0, 0.1, fz + 0.62)
+	pot.position = L(-0.88, 0.1, fz + 0.74)
 	add_child(pot)
 	# ковёр перед камином и подушки полукругом — сесть у огня
 	var rz := -1.8
@@ -624,19 +607,6 @@ func _yard() -> void:
 	cp.set("subtitle", cp_sub)
 	cp.position = cpp
 	add_child(cp)
-
-
-func _process(delta: float) -> void:
-	_t += delta
-	var fl := 0.8 + 0.2 * sin(_t * 7.0) + 0.1 * sin(_t * 13.3)
-	if _fire_light:
-		_fire_light.light_energy = 2.6 * fl
-	for e in _fire_mats:
-		var m: StandardMaterial3D = e[0]
-		var mi: MeshInstance3D = e[1]
-		var ph: float = e[2]
-		m.emission_energy_multiplier = 3.0 + 1.5 * sin(_t * 9.0 + ph)
-		mi.scale = Vector3(1.0, 0.85 + 0.25 * sin(_t * 8.0 + ph), 1.0)
 
 
 func _physics_process(delta: float) -> void:

@@ -1,20 +1,11 @@
 extends Node3D
 ## Шаг 103: пропасть 66 м поперёк тропы (скальные стены с полками и наледью; не обойти) и СТАРЫЙ ПОДВЕСНОЙ МОСТ ~70 м.
-## В настиле 7 дыр по 3 м. Переходят командой, у каждого своя роль:
-##   * ЛЕБЁДКА у края (держи E) — натягивает мост. Отпустил — храповик проскальзывает, мост провисает (до 5.5 м),
-##     по нему идут волны: крен, раскачка, подбрасывает. Пройти можно — перебежками между качками, приседая; ошибся — срыв;
-##   * ПОРЫВЫ ВЕТРА: гул заранее, потом мост бросает вбок — присядь (Ctrl);
-##   * СТРАХОВКА ОДНА: верёвка от КРЮКА у начала моста (E — пристегнуться; ЛКМ — забить крюк, до 5 ударов).
-##     Кто на страховке — НОСИЛЬЩИК: только он берёт доски (E у штабеля — стопка на спину, 6 шт.) и только он
-##     перелезает дыры по канатам (E у края дыры; ЛКМ/ПКМ по очереди — перехват; на порыве и крене — замри, иначе сорвёшься).
-##     За дырой он кидает доски НАЗАД (Q) по одной тем, кто чинит;
-##   * РЕМОНТНИКИ ловят доску (пустые руки, стоять у края дыры) и прибивают (ЛКМ): одна доска — полтора метра настила,
-##     на дыру — две. Никто не поймал, порыв — доска в пропасть;
-##   * двоим ближе 2 м друг к другу на мосту нельзя: доски трещат и ломаются под ногами;
-##   * СОРВАЛСЯ на страховке — маятником назад, удар о стену (можно лишиться руки/ноги), висишь и раскачиваешься.
-##     Руки слабеют: 15 с, если перехватываться (ЛКМ/ПКМ), иначе 6 с — потом срыв и гибель. Вытянет только напарник
-##     (держит E у крюка). Длинный срыв вырывает плохо забитый крюк. Без страховки — сразу в пропасть;
-##   * на той стороне E у столба — отстегнуться (верёвка уползёт назад к крюку). На мосту не прыгнуть и не бежать.
+## В четырёх разрушенных пролётах уцелело по одной доске. На неё можно прыгнуть.
+## Один игрок идёт со страховкой. Напарники натягивают мост и вытягивают сорвавшегося.
+## На дальнем берегу берут по одному щиту (E) и бросают его ремонтнику (Q).
+## ЛКМ укладывает щит на одно или два соседних пустых места и запускает три удара.
+## Одиночные пропуски SINGLES перешагивают. При перегрузке настил ломается.
+## Геометрию в _frame и shaders/bridge_deform.gdshaderinc меняем синхронно.
 
 const M := preload("res://scenes/world/mountain_layout.gd")
 const WOOD_TEX := "res://assets/bridge/wood_planks_diff_1k.jpg"
@@ -82,6 +73,10 @@ var _span_t := PackedFloat32Array()
 var _span_snd := PackedFloat32Array()
 var _sync_t := 0.0
 var _clock := 0.0
+# Первая форма колебаний пролёта: добавочный прогиб (м) и крен (рад).
+var _load_offset := Vector2.ZERO
+var _load_velocity := Vector2.ZERO
+var _drive_speed := [0.0, 0.0]
 var _gust_t := 12.0
 var _gust_st := 0                  ## 0 тихо, 1 гул (скоро), 2 дует
 var _gust_e := 0.0
@@ -90,8 +85,8 @@ var _slot_cs: Array[CollisionShape3D] = []
 var _rail_cs: Array[CollisionShape3D] = []
 var _dangles: Array = []
 var _crank: Array[Node3D] = []
+var _timber: ShaderMaterial
 var _wood_old: Material
-var _wood_new: Material
 var _hemp: Material
 var _line_mat: Material
 var _bundles := {}
@@ -117,7 +112,6 @@ var _line_last := PackedVector3Array()
 var _ver := 0
 var _noise: FastNoiseLite
 var _cliff_mat: ShaderMaterial
-var _stack_node: Node3D
 var _grip := {}                    ## pid → руки (1 — свежие), пока висит
 var _deck_prev := {}               ## pid → [кадр, t, середина настила] — чтобы настил нёс стоящего
 var _cp_set := {}
@@ -151,6 +145,8 @@ func build() -> void:
 	_noise.fractal_octaves = 2
 	_cliff_mat = ShaderMaterial.new()
 	_cliff_mat.shader = load("res://shaders/chasm_rock.gdshader")
+	_cliff_mat.set_shader_parameter("stone", preload("res://assets/ropeway/rocks/textures/rock_face_03_diff_2k.jpg"))
+	_cliff_mat.set_shader_parameter("stone_nrm", preload("res://assets/ropeway/rocks/textures/rock_face_03_nor_gl_2k.jpg"))
 	_cliff_mat.set_shader_parameter("top_y", M.height(M.CHASM_U))
 	var ice_m := StandardMaterial3D.new()
 	ice_m.albedo_color = Color(0.72, 0.87, 1.0, 0.82)
@@ -177,6 +173,7 @@ func build() -> void:
 		P0.y = M.height(u)
 		P0 += din * WALL_OUT
 		var hedge := _lip(u, din, kk, lat0, lat1)
+		_bank_scree(u, din, kk, hedge, lat0, lat1)
 		P0.y = float(hedge[0]) + kk * WALL_OUT - 0.04
 		# под мостом верх стены ниже настила (настил на том берегу идёт вниз к пропасти)
 		var e_a := ua - 1.6 / M.len_per_u(M.CHASM_U)
@@ -191,7 +188,7 @@ func build() -> void:
 			if absf(lx - -1.0) < 2.0:
 				tp = minf(tp, dy_w - 0.5)
 			tops.append(tp)
-		_cliff(P0, M.outward(u), w, -t * sg, tops, floor_y, 3 if sg < 0.0 else 8, -1.0 - lat0)
+		var wall := _cliff(P0, M.outward(u), w, -t * sg, tops, floor_y, 3 if sg < 0.0 else 8, -1.0 - lat0)
 		# сосульки под кромкой
 		var rng := RandomNumberGenerator.new()
 		rng.seed = 7311 + int(sg)
@@ -206,10 +203,15 @@ func build() -> void:
 		imm.mesh = cone
 		imm.instance_count = 70
 		for k in 70:
-			var lt := rng.randf_range(2.0, w - 2.0)
-			var ln := rng.randf_range(0.5, 2.4) * (1.6 if rng.randf() < 0.12 else 1.0)
-			var dd := rng.randf_range(0.6, 2.2) if k % 3 else rng.randf_range(6.0, 9.0)
-			var ip := P0 + M.outward(u) * lt + Vector3.DOWN * (dd + ln * 0.5) - t * sg * (_woff(lt, dd, 3 if sg < 0.0 else 8, -999.0) + 0.12)
+			# Корень сосульки лежит на ребре реальной сетки, включая уступы и вырез жёлоба.
+			var ix := rng.randi_range(1, wall.size() - 2)
+			var row := rng.randi_range(1, 3) if k % 3 else 6
+			var col: PackedVector3Array = wall[ix]
+			if col[0].y - col[-1].y < 6.0:
+				imm.set_instance_transform(k, Transform3D(Basis.from_scale(Vector3.ZERO), col[0]))
+				continue
+			var ln := rng.randf_range(0.55, 2.8)
+			var ip := col[row].lerp(col[row + 1], rng.randf()) + Vector3.DOWN * (ln * 0.5 - 0.045)
 			imm.set_instance_transform(k, Transform3D(Basis.from_scale(Vector3(0.1 + ln * 0.07, ln, 0.1 + ln * 0.07)), ip))
 		var imi := MultiMeshInstance3D.new()
 		imi.multimesh = imm
@@ -230,40 +232,7 @@ func build() -> void:
 		var g := M._ground_raw(sp.x, sp.z, 0.0, 0.0)
 		tops.append(maxf(ca.y, g + 1.5) if not is_nan(g) else ca.y)
 	_cliff(ca, eax, ew, oc, tops, floor_y, 15, -999.0)
-	# дно: темнота и туман
-	var deep := MeshInstance3D.new()
-	var dm := BoxMesh.new()
-	dm.size = Vector3(M.half_in(M.CHASM_U) + M.half_out(M.CHASM_U) + M.CHASM_IN + M.CHASM_OUT + 6.0, 0.2, M.CHASM_W + 2.0)
-	deep.mesh = dm
-	var dmat := StandardMaterial3D.new()
-	dmat.albedo_color = Color(0.02, 0.04, 0.08)
-	dmat.roughness = 1.0
-	deep.material_override = dmat
-	var dmid := (M.half_out(M.CHASM_U) + M.CHASM_OUT - M.half_in(M.CHASM_U) - M.CHASM_IN) * 0.5
-	deep.transform = Transform3D(Basis(oc, Vector3.UP, -tc), M.point(M.CHASM_U) + oc * dmid + Vector3.DOWN * 75.6)
-	# шаг 145: дно выреза — рельеф; тёмная плита лежит на нём и только над вырезом у тропы
-	# (наружу склон ниже дна — там плита и туман висели бы в воздухе, их было видно снизу)
-	var m_lat0 := -(M.half_in(M.CHASM_U) + M.CHASM_IN)
-	var m_lat1 := M.half_out(M.CHASM_U) + 8.0
-	var m_mid := (m_lat0 + m_lat1) * 0.5
-	dm.size = Vector3(m_lat1 - m_lat0, 0.2, M.CHASM_W + 2.0)
-	deep.transform = Transform3D(Basis(oc, Vector3.UP, -tc), M.point(M.CHASM_U) + oc * m_mid + Vector3.DOWN * 75.4)
-	add_child(deep)
-	var msh := load("res://shaders/abyss_mist.gdshader") as Shader
-	if msh:
-		for lv in [[-40.0, 0.22], [-47.0, 0.3], [-54.0, 0.4], [-61.0, 0.55], [-68.0, 0.8]]:
-			var mist := MeshInstance3D.new()
-			var pm := PlaneMesh.new()
-			pm.size = Vector2(m_lat1 - m_lat0, dm.size.z)
-			mist.mesh = pm
-			var mm2 := ShaderMaterial.new()
-			mm2.shader = msh
-			mm2.set_shader_parameter("mist_color", Color(0.34, 0.42, 0.55).lerp(Color(0.04, 0.06, 0.1), (-float(lv[0]) - 40.0) / 28.0))
-			mm2.set_shader_parameter("density", float(lv[1]))
-			mist.material_override = mm2
-			mist.transform = Transform3D(Basis(oc, Vector3.UP, -tc), M.point(M.CHASM_U) + oc * m_mid + Vector3.UP * float(lv[0]))
-			mist.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-			add_child(mist)
+	_build_ravine(tc, oc, floor_y)
 	# мост — ближе к скале; концы настила на полках (по 1.6 м за кромкой)
 	var lat := -1.0
 	var ea := ua - 1.6 / M.len_per_u(M.CHASM_U)
@@ -334,9 +303,9 @@ func build() -> void:
 	var wu1 := ea - 1.4 / M.len_per_u(M.CHASM_U)
 	var wu2 := eb + 1.4 / M.len_per_u(M.CHASM_U)
 	near_winch = M.point(wu1) + M.outward(wu1) * (lat + DECK_HW + 1.7)
-	near_winch.y = M.height(wu1)
+	near_winch.y = mtn._gy(near_winch.x, near_winch.z)
 	far_winch = M.point(wu2) + M.outward(wu2) * (lat + DECK_HW + 1.7)
-	far_winch.y = M.height(wu2)
+	far_winch.y = mtn._gy(far_winch.x, far_winch.z)
 	_build_winch(near_winch, _th)
 	_build_winch(far_winch, -_th)
 	# шаг 106: держат лебёдку, стоя сбоку лицом к рукояти
@@ -346,11 +315,15 @@ func build() -> void:
 	# шаг 105: доски — только на том берегу (штабель справа от схода с моста)
 	var pu := eb + 4.5 / M.len_per_u(M.CHASM_U)
 	pile_pos = M.point(pu) + M.outward(pu) * 1.6
-	pile_pos.y = M.ground(pile_pos.x, pile_pos.z, 0.0, 0.0)
+	pile_pos.y = mtn._gy(pile_pos.x, pile_pos.z)
+	for dz in [-0.6, 0.6]:
+		for dx in [-0.77, 0.77]:
+			var corner: Vector3 = pile_pos + _th * dz + _side * dx
+			pile_pos.y = maxf(pile_pos.y, mtn._gy(corner.x, corner.z))
 	_build_pile(pile_pos)
 	var hu := ea - 1.3 / M.len_per_u(M.CHASM_U)
 	hook_pos = M.point(hu) + M.outward(hu) * (lat - DECK_HW - 1.0)
-	hook_pos.y = M.height(hu) + 0.45
+	hook_pos.y = mtn._gy(hook_pos.x, hook_pos.z) + 0.48
 	_build_hook(hook_pos)
 	mtn.add_hold("CHA", hook_pos - _th * 0.7 + Vector3.DOWN * 0.45, 1.0)
 	_tag(hook_pos + Vector3.UP * 1.6, "СТРАХОВКА — одна, на один переход\nE — пристегнуться", Color(1.0, 0.82, 0.3))
@@ -363,8 +336,53 @@ func build() -> void:
 	_build_line()
 	_update_pile()
 	var su := ea - 8.0 / M.len_per_u(M.CHASM_U)
-	mtn.sign_at(M.point(su) + M.outward(su) * 2.6, "СТАРЫЙ МОСТ — 70 м. Посередине настил разрушен!\nСтраховка ОДНА и на ОДИН переход (крюк справа, у скалы, E).\nВ дырах осталось по доске — пристёгнутый прыгает по ним\n(или лезет по канатам, E). Сорвётся — вытягивайте (E у крюка).\nна том берегу берёт доски (E) и кидает (Q) вам.\nЛовите и чините дыры (ЛКМ). Досок — с запасом в 3.\nЛебёдка (E) натягивает мост. Ветер — присядь.\nБлиже 2 м друг к другу — доски ломаются!", Color(1.0, 0.6, 0.3))
+	var post := M.point(su) + M.outward(su) * 2.6
+	post.y = mtn._gy(post.x, post.z) - 0.12
+	mtn.sign_at(post, "СТАРЫЙ МОСТ — 70 м. Посередине настил разрушен!\nСтраховка ОДНА и на ОДИН переход (крюк справа, у скалы, E).\nВ дырах осталось по доске — пристёгнутый прыгает по ним\n(или лезет по канатам, E). Сорвётся — вытягивайте (E у крюка).\nна том берегу берёт доски (E) и кидает (Q) вам.\nЛовите и чините дыры (ЛКМ). Досок — с запасом в 3.\nЛебёдка (E) натягивает мост. Ветер — присядь.\nБлиже 2 м друг к другу — доски ломаются!", Color(1.0, 0.6, 0.3))
 	GATE.make(self, M.point(M.CHASM_U))
+
+
+# Камни утоплены в рельеф, без отдельной плоскости под ногами.
+func _build_ravine(along: Vector3, across: Vector3, floor_y: float) -> void:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 61174
+	var scatter := MultiMesh.new()
+	scatter.transform_format = MultiMesh.TRANSFORM_3D
+	scatter.mesh = mtn.builder._rock_meshes[1]
+	scatter.instance_count = 186
+	var count := 0
+	var center := M.point(M.CHASM_U)
+	for i in scatter.instance_count:
+		var side := rng.randf_range(-22.0, 22.0)
+		var dist := rng.randf_range(4.0, 29.0) * (-1.0 if i % 2 else 1.0)
+		var pos := center + across * side + along * (dist + 3.4 * sin(side * 0.19))
+		pos.y = mtn._gy(pos.x, pos.z)
+		if pos.y < floor_y - 23.0 or pos.y > floor_y + 1.0:
+			continue
+		var r := rng.randf_range(0.27, 2.17) * (0.66 + absf(dist) * 0.018)
+		var b := Basis(Vector3.UP, rng.randf() * TAU).scaled(Vector3(r, r * rng.randf_range(0.55, 1.25), r * 1.38))
+		scatter.set_instance_transform(count, Transform3D(b, pos - Vector3.UP * r * 0.3))
+		count += 1
+	scatter.visible_instance_count = count
+	var stones := MultiMeshInstance3D.new()
+	stones.multimesh = scatter
+	stones.material_override = mtn.rock_mat()
+	stones.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	stones.visibility_range_end = 145.0
+	add_child(stones)
+	# Один объём с ослаблением по глубине, без пересечения горизонтальных слоёв.
+	var mist := MeshInstance3D.new()
+	var volume := BoxMesh.new()
+	volume.size = Vector3(65.0, 80.0, M.CHASM_W + 8.0)
+	var mat := ShaderMaterial.new()
+	mat.shader = preload("res://shaders/ravine_haze.gdshader")
+	mat.set_shader_parameter("half_size", volume.size * 0.5)
+	mist.mesh = volume
+	mist.material_override = mat
+	mist.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mist.visibility_range_end = 145.0
+	mist.transform = Transform3D(Basis(across, Vector3.UP, across.cross(Vector3.UP)), center + Vector3.DOWN * 58.0)
+	add_child(mist)
 
 
 ## Насколько скала выступает в пропасть: x — вдоль стены, d — глубина от кромки. Слои-полки, выступы,
@@ -381,7 +399,7 @@ func _woff(x: float, d: float, sd: int, chute: float) -> float:
 
 
 ## Скальная стена: P0 — верхний угол, ax — вдоль, nin — в пропасть; tops — высота верха по столбцам (пусто — ровно)
-func _cliff(P0: Vector3, ax: Vector3, width: float, nin: Vector3, tops: PackedFloat32Array, bottom_y: float, sd: int, chute: float) -> void:
+func _cliff(P0: Vector3, ax: Vector3, width: float, nin: Vector3, tops: PackedFloat32Array, bottom_y: float, sd: int, chute: float) -> Array:
 	if _ter_n == null:
 		_ter_n = get_tree().get_first_node_in_group("terrain")
 	var nx := int(ceil(width / 1.6))
@@ -392,14 +410,14 @@ func _cliff(P0: Vector3, ax: Vector3, width: float, nin: Vector3, tops: PackedFl
 	for ix in nx + 1:
 		var x := width * ix / nx
 		var top := tops[ix] if tops.size() > ix else P0.y
-		var bot_y := minf(bottom_y, top - 0.3)          # шаг 145: где склон ниже дна — стена не висит
+		var bot_y := minf(bottom_y - 24.0, top - 0.3)          # шаг 145: где склон ниже дна — стена не висит
 		var cp := P0 + ax * x
 		var gn := M._ground_raw(cp.x - nin.x * 3.0, cp.z - nin.z * 3.0, 0.0, 0.0)
 		if _ter_n and not is_nan(gn):
 			gn = minf(gn, float(_ter_n.height_at(cp.x - nin.x * 3.0, cp.z - nin.z * 3.0)))   # с вырезом пропасти с выступами
 		# перед стеной — провал ниже дна (там витком ниже пропасть с выступами): снизу стена висела бы «лезвием»
 		var gf: float = float(_ter_n.height_at(cp.x + nin.x * 3.0, cp.z + nin.z * 3.0)) if _ter_n else bottom_y
-		if gf < bottom_y - 6.0:
+		if gf < bottom_y - 6.0 and (gf < bottom_y - 23.0 or is_nan(M.chasm_cut(cp.x + nin.x * 3.0, cp.z + nin.z * 3.0))):
 			gn = -INF
 		if not is_nan(gn) and gn < bottom_y + 2.0:
 			bot_y = top - 0.3          # вырезать там нечего (склон и так ниже дна) — стены нет
@@ -447,6 +465,7 @@ func _cliff(P0: Vector3, ax: Vector3, width: float, nin: Vector3, tops: PackedFl
 	cs.shape = shp
 	body.add_child(cs)
 	add_child(body)
+	return cols
 
 
 func _rope_shader(base: Color, tracer: Color, fleck: Color, strands: float, pitch: float, laid: float) -> Material:
@@ -465,8 +484,10 @@ func _rope_shader(base: Color, tracer: Color, fleck: Color, strands: float, pitc
 
 
 func _build_bridge() -> void:
+	_timber = ShaderMaterial.new()
+	_timber.shader = preload("res://shaders/bridge_finish.gdshader")
+	_timber.set_shader_parameter("grain", preload("res://assets/bridge/wood_planks_diff_1k.jpg"))
 	_wood_old = _plank_mat(Color(0.62, 0.58, 0.55), 0.93)    # шаг 132: фото-текстура досок
-	_wood_new = _plank_mat(Color(1.2, 1.08, 0.95), 0.82)
 	_hemp = _rope_shader(Color(0.56, 0.44, 0.28), Color(0.3, 0.22, 0.13), Color(0.6, 0.48, 0.3), 3.0, 9.0, 1.0)
 	_line_mat = _rope_shader(Color(0.93, 0.33, 0.07), Color(0.05, 0.09, 0.26), Color(0.96, 0.86, 0.18), 16.0, 170.0, 0.0)
 	var rng := RandomNumberGenerator.new()
@@ -485,9 +506,7 @@ func _build_bridge() -> void:
 	var mm := MultiMesh.new()
 	mm.transform_format = MultiMesh.TRANSFORM_3D
 	mm.use_custom_data = true
-	var box := BoxMesh.new()
-	box.size = Vector3.ONE
-	mm.mesh = box
+	mm.mesh = preload("res://assets/bridge/deck_slat.res")
 	mm.instance_count = N
 	for k in N:
 		mm.set_instance_transform(k, Transform3D.IDENTITY)
@@ -507,6 +526,7 @@ func _build_bridge() -> void:
 		var bs := BoxShape3D.new()
 		bs.size = Vector3(DECK_HW * 2.0, 0.14, pl + 0.03)
 		cs.shape = bs
+		cs.disabled = true
 		body.add_child(cs)
 		_slot_cs.append(cs)
 	for sgi in 2:
@@ -514,6 +534,7 @@ func _build_bridge() -> void:
 			var rc := CollisionShape3D.new()
 			var rb := BoxShape3D.new()
 			rb.size = Vector3(0.14, 0.75, _L / RSEG + 0.05)
+			rc.disabled = true
 			rc.shape = rb
 			body.add_child(rc)
 			_rail_cs.append(rc)
@@ -529,13 +550,7 @@ func _build_bridge() -> void:
 	var smm := MultiMesh.new()
 	smm.transform_format = MultiMesh.TRANSFORM_3D
 	smm.use_custom_data = true
-	var cyl := CylinderMesh.new()
-	cyl.top_radius = 0.013
-	cyl.bottom_radius = 0.013
-	cyl.height = 1.0
-	cyl.radial_segments = 6
-	cyl.rings = 1
-	smm.mesh = cyl
+	smm.mesh = preload("res://assets/bridge/hanger.res")
 	var cnt := (N / 4 + 1) * 2
 	smm.instance_count = cnt
 	var q := 0
@@ -549,6 +564,12 @@ func _build_bridge() -> void:
 	smi.material_override = _susp_mm
 	smi.custom_aabb = aabb
 	add_child(smi)
+	for mat: ShaderMaterial in [_wood_mm, _rope_mm, _susp_mm]:
+		mat.set_shader_parameter("br_a", _a)
+		mat.set_shader_parameter("br_b", _b)
+		mat.set_shader_parameter("br_side", _side)
+		mat.set_shader_parameter("br_len", _L)
+		mat.set_shader_parameter("br_e", _end_e)
 	for gi in GAPS.size():
 		var g: Array = GAPS[gi]
 		for j2 in 2:
@@ -559,37 +580,57 @@ func _build_bridge() -> void:
 			dmi.material_override = _wood_old
 			add_child(dmi)
 			var gk := float(int(g[0]) + (0 if j2 == 0 else int(g[1]) - int(g[0]) - 1))
-			_dangles.append([dmi, gi, (gk + 0.5) / N, -1.0 if j2 == 0 else 1.0, rng.randf_range(1.0, 1.35)])
-	# опоры: рамы из бруса с раскосами, канаты обмотаны вокруг стоек, каменные пяты
-	var post_m := StandardMaterial3D.new()
-	post_m.albedo_color = Color(0.27, 0.21, 0.16)
-	post_m.roughness = 0.92
-	for e in [[_a, -1.0], [_b, 1.0]]:
-		var ep: Vector3 = e[0]
-		var dir: float = e[1]
-		var root := Node3D.new()
-		add_child(root)
-		root.global_transform = Transform3D(Basis(_side, Vector3.UP, _side.cross(Vector3.UP).normalized() * 1.0), ep + _th * dir * 0.55)
-		var zs := signf(root.global_basis.z.dot(_th * dir))        # локальная ось «от моста»
-		for sg3 in [-1.0, 1.0]:
-			var x3: float = sg3 * (DECK_HW + 0.16)
-			_box(root, post_m, Vector3(0.22, 3.0, 0.22), Vector3(x3, 1.3, 0.0), Vector3(0.0, 0.0, -sg3 * 0.05))
-			_box(root, post_m, Vector3(0.14, 2.7, 0.14), Vector3(x3, 1.05, zs * 0.95), Vector3(-zs * 0.72, 0.0, 0.0))
-			_box(root, mtn.rock_mat(), Vector3(0.75, 0.5, 0.8), Vector3(x3, 0.05, 0.0), Vector3(0.0, sg3 * 0.3, 0.0))
-			_box(root, mtn.rock_mat(), Vector3(0.6, 0.4, 0.6), Vector3(x3 + sg3 * 0.1, 0.0, zs * 1.9), Vector3(0.0, 0.5, 0.0))
-			for hy in [RAIL_H - 0.02, 0.06]:
-				for qw in 3:
-					var wr := MeshInstance3D.new()
-					var tor := TorusMesh.new()
-					tor.inner_radius = 0.135
-					tor.outer_radius = 0.185
-					tor.rings = 14
-					tor.ring_segments = 6
-					wr.mesh = tor
-					wr.material_override = _hemp
-					root.add_child(wr)
-					wr.position = Vector3(x3, hy + qw * 0.045, 0.0)
-		_box(root, post_m, Vector3(2.5, 0.2, 0.2), Vector3(0.0, 2.72, 0.0), Vector3.ZERO)
+			_dangles.append([dmi, int(gk), (gk + 0.5) / N, -1.0 if j2 == 0 else 1.0, rng.randf_range(1.0, 1.35)])
+	for i in 2:
+		var frame := _frame(float(i))
+		var out_dir := _th * (-1.0 if i == 0 else 1.0)
+		var base := frame.origin + out_dir * 0.55
+		var portal := _part(self, preload("res://assets/bridge/portal.res"))
+		portal.material_override = _timber
+		portal.global_transform = Transform3D(Basis(Vector3.UP.cross(out_dir), Vector3.UP, out_dir), base)
+		for sg in [-1.0, 1.0]:
+			var post: Vector3 = base + _side * sg * 1.09
+			_tie(frame * Vector3(sg * (DECK_HW + 0.06), RAIL_H, 0), post + Vector3.UP * 1.05, 0.032)
+			_tie(frame * Vector3(sg * BEARER, -0.106, 0), post + Vector3.UP * 0.15, 0.041)
+
+
+func _part(parent: Node3D, model: Mesh) -> MeshInstance3D:
+	var part := MeshInstance3D.new()
+	part.mesh = model
+	parent.add_child(part)
+	return part
+
+
+func _tie(a: Vector3, b: Vector3, radius: float) -> void:
+	var link := _part(self, ArrayMesh.new())
+	link.material_override = _hemp
+	link.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_tube(link, PackedVector3Array([a, a.lerp(b, 0.5) + Vector3.DOWN * 0.025, b]), radius, 8)
+
+
+const BEARER := 0.706
+# Осыпь на кромке, вне прохода и точек работы с лебёдкой.
+func _bank_scree(u: float, din: Vector3, slope: float, heights: PackedFloat32Array, lo: float, hi: float) -> void:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = int(u * 100000.0)
+	var group := MultiMesh.new()
+	group.transform_format = MultiMesh.TRANSFORM_3D
+	group.mesh = mtn.builder._rock_meshes[1]
+	group.instance_count = 36
+	for i in group.instance_count:
+		var lat := rng.randf_range(1.05, 2.48) if i % 2 == 0 else rng.randf_range(-3.05, -2.37)
+		var d := rng.randf_range(0.12, 1.52)
+		var h := _lip_h(heights, lo, hi, lat) + slope * d
+		var r := rng.randf_range(0.08, 0.39)
+		var center := _lip_p(u, din, lat, d, h - 0.25 * r)
+		var shape := Basis(Vector3.UP, rng.randf() * TAU).scaled(Vector3(r, r * 0.72, r * 1.23))
+		group.set_instance_transform(i, Transform3D(shape, center))
+	var rocks := MultiMeshInstance3D.new()
+	rocks.multimesh = group
+	rocks.material_override = mtn.rock_mat()
+	rocks.visibility_range_end = 82.0
+	rocks.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(rocks)
 
 
 const LIP_STEP := 0.75
@@ -629,21 +670,31 @@ func _lip(u: float, din: Vector3, kk: float, lat0: float, lat1: float) -> Packed
 			var b0 := _lip_p(u, din, lb, d0, float(he[i + 1]) + kk * d0)
 			var a1 := _lip_p(u, din, la, d1, float(he[i]) + kk * d1)
 			var b1 := _lip_p(u, din, lb, d1, float(he[i + 1]) + kk * d1)
-			for v in [a0, a1, b1, a0, b1, b0]:
+			if jj == 0:
+				a0.y = minf(a0.y, mtn._gy(a0.x, a0.z) - 0.12)
+				b0.y = minf(b0.y, mtn._gy(b0.x, b0.z) - 0.12)
+			# Оба берега смотрят вверх: направление в ущелье у них противоположное.
+			var top := [a0, a1, b1, a0, b1, b0]
+			if din.cross(M.outward(u)).y > 0.0:
+				top.reverse()
+			for v in top:
 				st.set_uv(Vector2(v.x, v.z) * 0.25)
 				st.add_vertex(v)
 		# передний край кромки — вниз на 1.2 м (сливается со стеной)
 		var f0 := _lip_p(u, din, la, WALL_OUT, float(he[i]) + kk * WALL_OUT)
 		var f1 := _lip_p(u, din, lb, WALL_OUT, float(he[i + 1]) + kk * WALL_OUT)
 		if not cut:
-			for v2 in [f0, f1, f1 + Vector3.DOWN * 1.2, f0, f1 + Vector3.DOWN * 1.2, f0 + Vector3.DOWN * 1.2]:
+			var front := [f0, f1, f1 + Vector3.DOWN * 1.2, f0, f1 + Vector3.DOWN * 1.2, f0 + Vector3.DOWN * 1.2]
+			if din.cross(M.outward(u)).y < 0.0:
+				front.reverse()
+			for v2 in front:
 				st.set_uv(Vector2(v2.x + v2.z, v2.y) * 0.25)
 				st.add_vertex(v2)
 	st.generate_normals()
 	var mesh := st.commit()
 	var mi := MeshInstance3D.new()
 	mi.mesh = mesh
-	mi.material_override = _cliff_mat
+	mi.material_override = mtn.rock_mat()
 	add_child(mi)
 	var body := StaticBody3D.new()
 	var cs := CollisionShape3D.new()
@@ -672,7 +723,7 @@ func _crank_stand(i: int) -> Vector3:
 	var cr: Node3D = _crank[i]
 	var xs: Vector3 = (cr.get_parent() as Node3D).global_basis.x.normalized()
 	var p := cr.global_position + xs * 0.62
-	var g := M.ground(p.x, p.z, 0.0, 0.0)
+	var g: float = mtn._gy(p.x, p.z)
 	p.y = g if not is_nan(g) else (cr.get_parent() as Node3D).global_position.y
 	return p
 
@@ -693,17 +744,6 @@ func _solid(size: Vector3, xf: Transform3D, mat: Material) -> void:
 	b.add_child(mi)
 	add_child(b)
 	b.global_transform = xf
-
-
-func _box(par: Node3D, mat: Material, size: Vector3, pos: Vector3, rot: Vector3) -> void:
-	var mi := MeshInstance3D.new()
-	var bm := BoxMesh.new()
-	bm.size = size
-	mi.mesh = bm
-	mi.material_override = mat
-	par.add_child(mi)
-	mi.position = pos
-	mi.rotation = rot
 
 
 func _bridge_aabb() -> AABB:
@@ -734,11 +774,11 @@ func _static_ropes() -> ArrayMesh:
 	var U := PackedVector2Array()
 	var T := PackedFloat32Array()
 	var I := PackedInt32Array()
-	var sides := 10
-	var rings := 97
-	for r in [[-1.0, RAIL_H, 0.024], [1.0, RAIL_H, 0.024], [-1.0, -0.05, 0.032], [1.0, -0.05, 0.032]]:
+	var sides := 8
+	var rings := N + 1
+	for r in [[-1.0, RAIL_H, 0.032], [1.0, RAIL_H, 0.032], [-1.0, -0.106, 0.041], [1.0, -0.106, 0.041]]:
 		var base := V.size()
-		var lx := float(r[0]) * (DECK_HW + 0.06)
+		var lx := float(r[0]) * (BEARER if r[1] < 0.0 else DECK_HW + 0.06)
 		var hy := float(r[1])
 		var rr := float(r[2])
 		for i in rings:
@@ -784,19 +824,13 @@ func _fr(t: float) -> Transform3D:
 	return f
 
 
-## Крюк страховки: железный шлямбур в камне + кольцо; рядом молоток на камне
+## Крепление страховки с кольцом, подвижным штифтом и бухтой верёвки.
 func _build_hook(at: Vector3) -> void:
+	var anchor := _part(self, preload("res://assets/bridge/anchor.res"))
+	anchor.global_transform = Transform3D(Basis(_th, Vector3.UP, -_side), at)
 	var met := StandardMaterial3D.new()
-	met.albedo_color = Color(0.42, 0.43, 0.46)
-	met.metallic = 0.85
-	met.roughness = 0.35
-	var stone := MeshInstance3D.new()
-	var sb := BoxMesh.new()
-	sb.size = Vector3(0.9, 0.7, 0.8)
-	stone.mesh = sb
-	stone.material_override = mtn.rock_mat()
-	add_child(stone)
-	stone.global_position = at + Vector3.DOWN * 0.3
+	met.albedo_color = Color(0.66, 0.69, 0.7)
+	met.metallic = 0.78
 	var pin := MeshInstance3D.new()
 	var pc := CylinderMesh.new()
 	pc.top_radius = 0.03
@@ -807,26 +841,11 @@ func _build_hook(at: Vector3) -> void:
 	add_child(pin)
 	pin.global_position = at + Vector3.UP * 0.12
 	pin.set_meta("hook_pin", true)
-	var ring := MeshInstance3D.new()
-	var tor := TorusMesh.new()
-	tor.inner_radius = 0.05
-	tor.outer_radius = 0.085
-	ring.mesh = tor
-	var ym := StandardMaterial3D.new()
-	ym.albedo_color = Color(0.95, 0.78, 0.2)
-	ym.metallic = 0.9
-	ym.roughness = 0.3
-	ym.emission_enabled = true
-	ym.emission = Color(0.45, 0.32, 0.05)
-	ring.material_override = ym
-	add_child(ring)
-	ring.global_position = at + Vector3.UP * 0.3
-	ring.global_basis = Basis(_th, PI * 0.5)
 	_hook_pin = pin
 	# бухта верёвки (пока страховка свободна)
 	_coil = Node3D.new()
 	add_child(_coil)
-	_coil.global_position = at + _th * -0.35 + Vector3.DOWN * 0.02
+	_coil.global_position = at - _th * 0.494 + Vector3.UP * 0.056
 	for k in 4:
 		var rr := MeshInstance3D.new()
 		var tr := TorusMesh.new()
@@ -858,64 +877,16 @@ func _build_line() -> void:
 
 
 func _build_winch(at: Vector3, face: Vector3) -> void:
-	var met := StandardMaterial3D.new()
-	met.albedo_color = Color(0.32, 0.34, 0.36)
-	met.metallic = 0.7
-	met.roughness = 0.45
-	var root := Node3D.new()
-	add_child(root)
-	root.global_position = at
-	var xs := _side
-	var zs := -face
-	if xs.cross(Vector3.UP).dot(zs) < 0.0:
-		xs = -xs
-	root.global_basis = Basis(xs, Vector3.UP, zs)
-	for sx in [-0.45, 0.45]:
-		var leg := MeshInstance3D.new()
-		var lb := BoxMesh.new()
-		lb.size = Vector3(0.1, 1.0, 0.5)
-		leg.mesh = lb
-		leg.material_override = met
-		root.add_child(leg)
-		leg.position = Vector3(sx, 0.5, 0.0)
-	var drum := MeshInstance3D.new()
-	var dc := CylinderMesh.new()
-	dc.top_radius = 0.2
-	dc.bottom_radius = 0.2
-	dc.height = 0.8
-	drum.mesh = dc
-	drum.material_override = _hemp
-	root.add_child(drum)
-	drum.position = Vector3(0.0, 0.85, 0.0)
-	drum.rotation = Vector3(0.0, 0.0, PI * 0.5)
+	var root := _part(self, preload("res://assets/bridge/capstan.res"))
+	root.global_transform = Transform3D(Basis(face.cross(Vector3.UP), Vector3.UP, -face), at)
+	var drum := _part(root, preload("res://assets/bridge/spool.res"))
+	drum.position = Vector3.UP * 0.85
 	var crank := Node3D.new()
-	root.add_child(crank)
-	crank.position = Vector3(0.52, 0.85, 0.0)
-	var arm := MeshInstance3D.new()
-	var ab := BoxMesh.new()
-	ab.size = Vector3(0.05, 0.34, 0.06)
-	arm.mesh = ab
-	arm.material_override = met
-	crank.add_child(arm)
-	arm.position = Vector3(0.0, 0.15, 0.0)
-	var grip := MeshInstance3D.new()
-	var gc := CylinderMesh.new()
-	gc.top_radius = 0.035
-	gc.bottom_radius = 0.035
-	gc.height = 0.22
-	grip.mesh = gc
-	grip.material_override = met
-	crank.add_child(grip)
-	grip.position = Vector3(0.1, 0.3, 0.0)
-	grip.rotation = Vector3(0.0, 0.0, PI * 0.5)
+	drum.add_child(crank)
+	crank.position = Vector3.RIGHT * 0.56
 	_crank.append(crank)
-	var cab := MeshInstance3D.new()
-	cab.mesh = ArrayMesh.new()
-	cab.material_override = _hemp
-	add_child(cab)
-	var to := (_a if face.dot(_th) > 0.0 else _b) + _side * (DECK_HW + 0.12) + Vector3.UP * 0.9
-	var fr := at + Vector3.UP * 0.85
-	_tube(cab, PackedVector3Array([fr, (fr + to) * 0.5 + Vector3.DOWN * 0.08, to]), 0.016, 6)
+	var end := (_a if face.dot(_th) > 0.0 else _b) - face * 0.55
+	_tie(drum.global_position + Vector3.UP * 0.2, end + _side * 1.09 + Vector3.UP * RAIL_H, 0.023)
 
 
 func _tag(at: Vector3, text: String, col: Color) -> Label3D:
@@ -925,7 +896,10 @@ func _tag(at: Vector3, text: String, col: Color) -> Label3D:
 	lb.outline_size = 10
 	lb.modulate = col
 	lb.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-	lb.pixel_size = 0.0045
+	lb.pixel_size = 0.0039
+	lb.no_depth_test = true
+	lb.visibility_range_end = 14.0
+	lb.visibility_range_end_margin = 1.0
 	add_child(lb)
 	lb.global_position = at
 	return lb
@@ -939,18 +913,18 @@ func _build_pile(at: Vector3) -> void:
 	for z in [-0.5, 0.5]:
 		var sl := MeshInstance3D.new()
 		var sb := BoxMesh.new()
-		sb.size = Vector3(0.16, 0.16, 1.2)
+		sb.size = Vector3(0.19, 1.05, 1.2)
 		sl.mesh = sb
 		sl.material_override = _wood_old
 		add_child(sl)
-		sl.global_position = at + _side * z + Vector3.UP * 0.08
+		sl.global_position = at + _side * z - Vector3.UP * 0.425
 		sl.global_basis = Basis(Vector3.UP, atan2(_th.x, _th.z))
 	for k in PILE_N:
 		var b := _board_mesh()
 		add_child(b)
 		var row := k % 2
 		var lev := k / 2
-		b.global_position = at + _th * (float(row) - 0.5) * 0.52 + Vector3.UP * (0.23 + lev * 0.078) + _side * rng.randf_range(-0.05, 0.05)
+		b.global_position = at + _th * (float(row) - 0.5) * 0.52 + Vector3.UP * (0.155 + lev * 0.0785) + _side * rng.randf_range(-0.05, 0.05)
 		b.global_basis = Basis(Vector3.UP, yaw + rng.randf_range(-0.04, 0.04))
 		_pile_boards.append(b)
 
@@ -997,55 +971,44 @@ func _plank_mat(tint: Color, rough: float) -> Material:
 
 
 func _board_mesh() -> Node3D:
-	var root := Node3D.new()
-	for x in [-0.12, 0.12]:
-		var pm := MeshInstance3D.new()
-		var bm := BoxMesh.new()
-		bm.size = Vector3(0.22, 0.04, 1.5)
-		pm.mesh = bm
-		pm.material_override = _wood_new
-		root.add_child(pm)
-		pm.position = Vector3(x, 0.0, 0.0)
-	for z in [-0.52, 0.52]:
-		var cm := MeshInstance3D.new()
-		var cb := BoxMesh.new()
-		cb.size = Vector3(0.5, 0.035, 0.08)
-		cm.mesh = cb
-		cm.material_override = _wood_old
-		root.add_child(cm)
-		cm.position = Vector3(0.0, -0.036, z)
-	return root
+	var board := MeshInstance3D.new()
+	board.mesh = preload("res://assets/bridge/patch.res")
+	board.material_override = _timber
+	return board
 
 
 func _hammer_mesh() -> Node3D:
-	var root := Node3D.new()
-	var h := MeshInstance3D.new()
-	var hb := BoxMesh.new()
-	hb.size = Vector3(0.03, 0.03, 0.32)
-	h.mesh = hb
-	h.material_override = _wood_new
-	root.add_child(h)
-	h.position = Vector3(0.0, 0.0, -0.12)
-	var head := MeshInstance3D.new()
-	var hd := BoxMesh.new()
-	hd.size = Vector3(0.05, 0.13, 0.05)
-	head.mesh = hd
-	var met := StandardMaterial3D.new()
-	met.albedo_color = Color(0.3, 0.31, 0.33)
-	met.metallic = 0.8
-	met.roughness = 0.4
-	head.material_override = met
-	root.add_child(head)
-	head.position = Vector3(0.0, 0.0, -0.27)
-	return root
+	var hammer := MeshInstance3D.new()
+	hammer.mesh = preload("res://assets/bridge/mallet.res")
+	return hammer
 
 
 # ---------------------------------------------------------------------------
 #  Геометрия моста: провис, раскачка, крен (натяжение + порыв)
 # ---------------------------------------------------------------------------
 
+func _deck_response(delta: float) -> void:
+	var target := Vector2.ZERO
+	for player in get_tree().get_nodes_in_group("player"):
+		var pos: Vector3 = player.global_position
+		var t := _t_of(pos)
+		if t <= _end_e or t >= 1.0 - _end_e or absf((pos - _a).dot(_side)) > 3.0 or player.is_dead:
+			continue
+		var lp := _local(pos)
+		if absf(lp.x) > DECK_HW + 0.12 or lp.y < -0.24 or lp.y > 0.26 or not on_deck(player):
+			continue
+		var mass := 1.18 if carry.has(player.peer_id) or stack_pid == player.peer_id else 1.0
+		var weight := mass * sin(PI * _u(t)) * (1.0 - smoothstep(0.055, 0.26, lp.y))
+		target += Vector2(0.16, -0.092 * lp.x) * weight
+	target = target.limit_length(0.39) * (1.0 - tension * 0.68)
+	var dt := minf(delta, 0.033)
+	var omega := 9.0 + tension * 4.0
+	_load_velocity += ((target - _load_offset) * omega * omega - _load_velocity * omega * 1.11) * dt
+	_load_offset += _load_velocity * dt
+
+
 func _sag() -> float:
-	return lerpf(5.5, 0.7, tension) + 0.3 * gust
+	return lerpf(5.5, 0.7, tension) + 0.3 * gust + _load_offset.x
 
 
 ## Насколько мост «гуляет» без натяжения (0 — натянут)
@@ -1054,12 +1017,12 @@ func _wave() -> float:
 
 
 func _roll() -> float:
-	return deg_to_rad(22.0) * _wave() * sin(phase) + deg_to_rad(17.0) * gust * gust_dir * (0.75 + 0.25 * sin(phase * 2.7))
+	return _load_offset.y + deg_to_rad(19.0) * _wave() * sin(phase) + deg_to_rad(17.0) * gust * gust_dir * (0.75 + 0.25 * sin(phase * 2.7))
 
 
 ## Крен в точке t: общий + бегущая по мосту волна (шаг 103)
 func _roll_at(t: float) -> float:
-	return (_roll() + deg_to_rad(15.0) * _wave() * sin(phase * 1.9 - t * 7.0)) * sin(PI * _u(t))
+	return (_roll() + deg_to_rad(12.0) * _wave() * sin(phase * 1.9 - t * 7.0)) * sin(PI * _u(t))
 
 
 ## Концы настила лежат на каменных пятах прямо; гнётся только пролёт между ними (шаг 105)
@@ -1080,6 +1043,8 @@ func _frame(t: float) -> Transform3D:
 	var o := _a.lerp(_b, t) + Vector3.DOWN * S * 4.0 * u * (1.0 - u) + _side * sx * sw \
 		+ Vector3.UP * 0.4 * _wave() * sin(phase * 1.3 - t * 9.0) * sw
 	var tg := (_b - _a) + (Vector3.DOWN * S * 4.0 * (1.0 - 2.0 * u) + _side * sx * PI * cos(PI * u)) * ins
+	var phi := phase * 1.3 - t * 9.0
+	tg.y += 0.4 * _wave() * (PI * cos(PI * u) * ins * sin(phi) - 9.0 * sw * cos(phi))
 	tg = tg.normalized()
 	var sd := (_side - tg * _side.dot(tg)).normalized()
 	var up := tg.cross(sd)
@@ -1432,10 +1397,17 @@ func _req_hook(_pid: int) -> void:
 func _req_fill(pid: int, k0: int, k1: int) -> void:
 	if not multiplayer.is_server() or not carry.has(pid):
 		return
+	# Два ремонтника могут одновременно положить щит в одну дыру.
+	if k0 < 0 or k1 > N or k0 >= k1 or k1 - k0 > BOARD_SLOTS:
+		return
+	var worker: Node3D = mtn.drone_by_id(pid)
+	if worker == null or worker.is_dead or absf(_t_of(worker.global_position) * N - (k0 + k1) * 0.5) > 5.0:
+		return
 	var s2 := slots.duplicate()
-	for k in range(maxi(k0, 0), mini(k1, N)):
-		if s2[k] == 0:
-			s2[k] = 2
+	for k in range(k0, k1):
+		if s2[k] != 0:
+			return
+		s2[k] = 2
 	var c := carry.duplicate()
 	c.erase(pid)
 	_rpc_all("_set_slots", [s2, k0, k1, 0])
@@ -1552,17 +1524,22 @@ func _set_line(pid: int, lv: int, reel_from: Vector3) -> void:
 
 @rpc("authority", "call_local", "reliable")
 func _set_slots(arr: PackedByteArray, k0: int, k1: int, why: int) -> void:
-	for k in N:
-		if arr[k] == 2 and slots[k] != 2:
-			_fill[k] = -0.06 * float(k - k0)
+	var previous := slots
 	slots = arr
 	if _planks_mm:
-		for k2 in N:
-			_plank_custom(k2)
+		for k in N:
+			if arr[k] == previous[k]:
+				continue
+			if arr[k] == 2:
+				_fill[k] = 0.0
+			else:
+				_fill.erase(k)
+			_plank_custom(k)
 		_ver += 1                                  # коллизию — пересобрать
 	var mid := _frame((float(k0 + k1) * 0.5) / N).origin
 	var me = Network.local_player
 	if why == 0:
+		SFX.play(self, mid, "thunk", -11.0, 0.93)
 		if me and near(me.global_position):
 			var open_more := (k1 < N and slots[k1] == 0) or (k0 > 0 and slots[k0 - 1] == 0)
 			mtn.say("Мост починен! Держите дистанцию — не ближе 2 м" if repaired() else ("Доска прибита — в эту дыру ещё одну!" if open_more else "Дыра закрыта! Носильщик — к следующей"))
@@ -1795,7 +1772,7 @@ func local(d: Node3D, hp: String, _holding: bool, delta: float) -> void:
 		d.global_position = d.global_position.lerp(stand, clampf(delta * 6.0, 0.0, 1.0))
 		d.velocity = Vector3.ZERO
 		var g26: Vector3 = cr.global_transform * Vector3(0.1, 0.3, 0.0)
-		var ang: float = fposmod(-cr.rotation.x / TAU, 1.0)
+		var ang: float = fposmod(-(cr.get_parent() as Node3D).rotation.x / TAU, 1.0)
 		d.snow.set_mpose(26, ang, g26, xs)
 		d.visual.rotation.y = atan2(xs.x, xs.z)
 		d.set("no_jump", false)
@@ -1809,7 +1786,7 @@ func local(d: Node3D, hp: String, _holding: bool, delta: float) -> void:
 		if fposmod(_clock, 0.7) < delta:
 			SFX.play(self, hook_pos, "rope", -8.0, 1.2)
 		return
-	if int(d.snow.mpose) in [9, 10] and hp == "":
+	if int(d.snow.mpose) in [9, 10, 26] and hp == "":
 		d.snow.set_mpose(0)
 	var carrying := carry.has(pid)
 	var carrier := stack_pid == pid and stack_n > 0
@@ -1841,7 +1818,7 @@ func local(d: Node3D, hp: String, _holding: bool, delta: float) -> void:
 			sd.y = 0.0
 			sd = sd.normalized()
 			var slide := absf(sin(_roll_at(l.z))) * 5.0 * (0.12 if sit else 1.0) * low
-			var push := gust * 1.9 * (0.05 if sit else 1.0) * low
+			var push := gust * 1.9 * (0.05 if sit else 1.0) * gust_dir
 			d.global_position += sd * (slide + push) * delta
 	if deck:
 		if carrying:
@@ -1986,9 +1963,10 @@ func _unclip(d: Node3D, pos: Vector3) -> Vector3:
 		if dir.length() < 0.05:
 			continue
 		var dn := dir.normalized()
-		var r := _ray(d, safe, at + dn * 0.45)
+		var clearance := 0.72 if hgt > 1.5 else 0.45
+		var r := _ray(d, safe, at + dn * clearance)
 		if not r.is_empty():
-			out += ((r["position"] as Vector3) - dn * 0.45) - at
+			out += ((r["position"] as Vector3) - dn * clearance) - at
 	return out
 
 
@@ -2031,21 +2009,23 @@ func _drive_lay(d: Node3D, t: float, data: Dictionary, _delta: float) -> void:
 	var pid := int(d.peer_id)
 	var kn := int(data["kn"])
 	var dirk := float(data["dir"])
-	var g2 := _frame((kn + 0.5 - dirk * 0.9) / N).origin
-	var stand := _frame((kn + 0.5 - dirk * 2.2) / N).origin
+	# Стоим на последней целой доске, даже когда уцелела ровно одна.
+	var frame := _frame((kn + 0.5) / N)
+	var g2 := frame * Vector3(0.0, 0.004, -dirk * 0.1)
+	var stand := _frame((kn + 0.5 - dirk) / N).origin
 	var p0: Vector3 = data["p0"]
 	d.global_position = p0.lerp(stand + Vector3.UP * 0.02, smoothstep(0.0, 1.0, clampf(t / 0.25, 0.0, 1.0)))
 	var to := _th * dirk
 	d.visual.rotation.y = atan2(-to.x, -to.z)
 	d.velocity = Vector3.ZERO
 	var k := clampf(t / LAY_T, 0.0, 0.999)
-	d.snow.set_mpose(23, 1.0 + k, g2, to)
+	d.snow.set_mpose(23, 1.0 + k, g2, frame.basis.y)
 	if k > 0.42:
-		var n_hit := int((k - 0.42) / 0.58 * 3.0 + 0.38)
+		var n_hit := int((k - 0.42) / 0.58 * 3.0 + 0.24)
 		if n_hit > int(data.get("hits", 0)) and n_hit <= 3:
 			data["hits"] = n_hit
-			SFX.play(self, g2, "thunk", -6.0, 1.6)
-			SFX.play(self, g2, "click", -10.0, 1.2)
+			SFX.play(self, g2, "thunk", -7.0, 1.03 + n_hit * 0.065)
+			SFX.play(self, g2, "click", -13.0, 1.38 - n_hit * 0.08)
 	if k >= 0.42 and not bool(data["sent"]):
 		data["sent"] = true
 		_ask("_req_fill", [pid, int(data["k0"]), int(data["k1"])])
@@ -2078,8 +2058,8 @@ func _drive_hammer(d: Node3D, t: float, data: Dictionary, _delta: float) -> void
 	d.velocity = Vector3.ZERO
 	var T := float(data["T"])
 	var k := clampf(t / T, 0.0, 0.999)
-	d.snow.set_mpose(23, 1.42 + k * 0.193, hook_pos + Vector3.UP * 0.12, to.normalized())
-	if k >= 0.62 and not bool(data.get("hit", false)):
+	d.snow.set_mpose(23, 1.42 + k * 0.193, hook_pos + Vector3.UP * (0.21 + 0.03 * (HOOK_MAX - hook_lv)), to.normalized())
+	if k >= 0.76 and not bool(data.get("hit", false)):
 		data["hit"] = true
 		SFX.play(self, hook_pos, "clank", -4.0, 1.3)
 		SFX.play(self, hook_pos, "thunk", -8.0, 1.8)
@@ -2320,6 +2300,7 @@ func visual(delta: float) -> void:
 	if not multiplayer.is_server():
 		phase += TAU / 3.6 * delta
 	_update_flying(delta)
+	_deck_response(delta)
 	_fcache.clear()
 	_update_collision()
 	_update_waist()
@@ -2334,46 +2315,39 @@ func visual(delta: float) -> void:
 		var sm := mat as ShaderMaterial
 		if sm == null:
 			continue
-		sm.set_shader_parameter("br_a", _a)
-		sm.set_shader_parameter("br_b", _b)
-		sm.set_shader_parameter("br_side", _side)
 		sm.set_shader_parameter("br_sag", S)
 		sm.set_shader_parameter("br_sway", sx)
 		sm.set_shader_parameter("br_roll", ro)
-		sm.set_shader_parameter("br_len", _L)
-		sm.set_shader_parameter("br_e", _end_e)
 		sm.set_shader_parameter("br_wave", _wave())
 		sm.set_shader_parameter("br_phase", phase)
-	# укладываемые доски растут
+	# Щит опускается на несущие канаты и слегка оседает.
 	for k in _fill.keys():
 		_fill[k] = float(_fill[k]) + delta
 		_plank_custom(int(k))
-		if float(_fill[k]) > 1.0:
+		if float(_fill[k]) >= 0.15:
 			_fill.erase(k)
 			_plank_custom(int(k))
 	for dg in _dangles:
 		var dmi: MeshInstance3D = dg[0]
-		var g: Array = GAPS[int(dg[1])]
-		var any_hole := false
-		for k2 in range(int(g[0]), int(g[1])):
-			if slots[k2] == 0:
-				any_hole = true
-		dmi.visible = any_hole
-		if any_hole:
+		dmi.visible = slots[int(dg[1])] == 0
+		if dmi.visible:
 			var f5 := _frame(float(dg[2]))
 			var sgd := float(dg[3])
-			var hinge := f5 * Vector3(sgd * (DECK_HW - 0.05), -0.04, 0.0)
-			var b5 := f5.basis.rotated(f5.basis.z, -sgd * (float(dg[4]) + 0.1 * sin(_clock * 1.3 + float(dg[2]) * 20.0) + 0.4 * gust))
+			var hinge := f5 * Vector3(sgd * BEARER, -0.09, 0.0)
+			var angle := float(dg[4]) + 0.12 * sin(_clock * 2.4 + float(dg[2]) * 20.0) + 0.27 * gust
+			var b5 := f5.basis.rotated(f5.basis.z, sgd * angle - _roll_at(float(dg[2])))
 			var ext := ((dmi.mesh as BoxMesh).size.x) * 0.5
 			dmi.global_transform = Transform3D(b5, hinge - b5.x * sgd * ext)
 	for ci in _crank.size():
-		if mtn.is_active("CHW" if ci == 0 else "CHW2"):
-			_crank[ci].rotation.x -= delta * 5.0
+		var turning: bool = mtn.is_active("CHW" if ci == 0 else "CHW2")
+		var speed := move_toward(float(_drive_speed[ci]), 5.0 if turning else 0.0, 26.0 * delta)
+		_drive_speed[ci] = speed
+		if speed > 0.0:
+			(_crank[ci].get_parent() as Node3D).rotate_x(-delta * speed)
 	if _hook_pin:
 		_hook_pin.global_position = hook_pos + Vector3.UP * (0.06 + 0.03 * (HOOK_MAX - hook_lv))
 	_update_line(delta)
 	_update_bundles()
-	_update_stack()
 	_update_hammers()
 
 
@@ -2397,6 +2371,8 @@ func _update_collision() -> void:
 		for kk in range(kc - 10, kc + 11):
 			if kk >= 0 and kk < N:
 				want[kk] = true
+	if want.is_empty():
+		return
 	for k3 in want.keys():
 		var cs := _slot_cs[k3]
 		var ok := slots[k3] > 0
@@ -2440,8 +2416,17 @@ func _update_flying(delta: float) -> void:
 			var drift: Vector3 = e[6]
 			drift += _side * gust * gust_dir * 2.0 * delta
 			e[6] = drift
-			n.global_position = from.lerp(to, k) + Vector3.UP * sin(PI * k) * (0.8 + from.distance_to(to) * 0.1) + drift
-			n.global_basis = Basis(Vector3.UP, float(e[3]) * 3.0) * Basis(Vector3.RIGHT, float(e[3]) * 5.0)
+			var target := to
+			var catcher: Node3D = mtn.drone_by_id(int(e[5])) if int(e[5]) >= 0 else null
+			if catcher and catcher.global_position.distance_to(to) < 2.6:
+				target = to.lerp(catcher.global_position + Vector3.UP * 1.23 - catcher.visual.global_basis.z.normalized() * 0.57, smoothstep(0.38, 1.0, k))
+			var duration := float(e[4])
+			var arc := 0.5 * 9.81 * duration * duration * k * (1.0 - k)
+			n.global_position = from.lerp(target, k) + Vector3.UP * arc + drift * (1.0 - k)
+			var lateral := (to - from).cross(Vector3.UP).normalized()
+			if lateral.length_squared() > 0.5:
+				var basis := Basis(Vector3.UP.cross(lateral), Vector3.UP, lateral)
+				n.global_basis = basis.rotated(lateral, -sin(PI * k) * (0.32 + k * 0.9))
 		else:
 			var cp := int(e[5])
 			var cd: Node3D = mtn.drone_by_id(cp) if cp >= 0 else null
@@ -2450,10 +2435,10 @@ func _update_flying(delta: float) -> void:
 				_flying.remove_at(i)
 				SFX.play(self, to, "thunk", -6.0, 1.3)
 				continue
-			if cp >= 0 and k < 1.6:
+			if cp >= 0 and k < 1.1:
 				continue                       # ждём, поймал ли (хост)
 			# не поймали — падает в пропасть
-			var vy := -9.8 * (float(e[3]) - float(e[4]))
+			var vy := (to.y - from.y) / float(e[4]) - 9.81 * (float(e[3]) - 0.5 * float(e[4]))
 			n.global_position += Vector3(0.0, vy * delta, 0.0) + _side * 0.8 * delta
 			n.rotate_x(delta * 4.0)
 			if float(e[3]) > float(e[4]) + 3.0:
@@ -2499,22 +2484,31 @@ func _update_line(delta: float) -> void:
 			P[i] = pts[i]
 			O[i] = pts[i]
 	else:
-		var L := clampf(start.distance_to(end) * 1.03 + 0.6, 0.5, 78.0)
+		var slack := 1.0 if d != null else 1.0 - smoothstep(0.0, 1.0, _reel)
+		var L := clampf(start.distance_to(end) * 1.024 + 0.5 * slack, 0.05, 78.0)
 		var seg := L / (n - 1)
 		var dt := clampf(delta, 1.0 / 120.0, 1.0 / 30.0)
-		var grav := Vector3(0.0, -9.8 * dt * dt, 0.0)
+		var grav := Vector3.DOWN * 9.81 * dt * dt
+		var wind := _side * (gust * gust_dir * 6.0 + 0.72 * sin(phase + 0.3)) * dt * dt
+		if P[n - 1].distance_squared_to(end) > 4.0:
+			# Телепорт, повторное пристёгивание или переход издалека.
+			for i in n:
+				P[i] = start.lerp(end, float(i) / (n - 1))
+				O[i] = P[i]
 		for i in range(1, n - 1):
-			var v := (P[i] - O[i]) * 0.98
+			var v := (P[i] - O[i]) * exp(-1.65 * dt)
 			O[i] = P[i]
-			P[i] += v + grav
+			P[i] += v + grav + wind * (0.5 + 0.5 * sin(i * 0.33 - phase))
 		P[0] = start
 		P[n - 1] = end
 		var gy := PackedFloat32Array()
 		gy.resize(n)
 		for i in n:
 			gy[i] = _line_ground(P[i])
-		for it in 14:
-			for i in n - 1:
+		for it in 12:
+			# Меняем направление прохода: натяжение расходится от обоих концов.
+			for j in n - 1:
+				var i := j if it % 2 == 0 else n - 2 - j
 				var dv := P[i + 1] - P[i]
 				var ln := dv.length()
 				if ln < 0.00001 or ln < seg:
@@ -2552,14 +2546,14 @@ func _update_line(delta: float) -> void:
 func _line_ground(p: Vector3) -> float:
 	var t := _t_of(p)
 	if t < 0.0:
-		return _a.y - 0.04 if _flat(p, hook_pos) > 0.6 else hook_pos.y
+		return _a.y + (_b.y - _a.y) * t - 0.035 if _flat(p, hook_pos) > 0.6 else hook_pos.y + 0.045
 	if t > 1.0:
-		return _b.y - 0.04
+		return _b.y + (_b.y - _a.y) * (t - 1.0) - 0.035
 	var k := _slot_of(t)
 	var f := _fr((k + 0.5) / N)
 	var lp := f.affine_inverse() * p
 	if slots[k] > 0 and absf(lp.x) < DECK_HW:
-		return (f * Vector3(lp.x, 0.012, 0.0)).y
+		return (f * Vector3(lp.x, 0.018, lp.z)).y
 	return -1e9
 
 
@@ -2593,42 +2587,7 @@ func _smooth(P: PackedVector3Array) -> PackedVector3Array:
 	return C
 
 
-## Стопка досок на спине носильщика (ребёнок модели): видно, сколько осталось
-func _update_stack() -> void:
-	var d: Node3D = null              # шаг 130: на спине больше не носим — доска в руках (_update_bundles)
-	if d == null:
-		if _stack_node != null and is_instance_valid(_stack_node):
-			_stack_node.queue_free()
-		_stack_node = null
-		return
-	var vis := d.visual as Node3D
-	if _stack_node == null or not is_instance_valid(_stack_node) or _stack_node.get_parent() != vis:
-		if _stack_node != null and is_instance_valid(_stack_node):
-			_stack_node.queue_free()
-		_stack_node = Node3D.new()
-		vis.add_child(_stack_node)
-		# вязанка поперёк спины: щиты лежат друг на друге, концы торчат в стороны; две верёвки
-		for k in STACK_MAX:
-			var b := _board_mesh()
-			_stack_node.add_child(b)
-			b.position = Vector3(0.0, 0.04 + k * 0.08, 0.0)
-			b.rotation = Vector3(0.0, PI * 0.5, 0.0)
-		for x in [-0.38, 0.38]:
-			var strap := MeshInstance3D.new()
-			var sb := BoxMesh.new()
-			sb.size = Vector3(0.05, 0.56, 0.54)
-			strap.mesh = sb
-			strap.material_override = _hemp
-			_stack_node.add_child(strap)
-			strap.position = Vector3(x, 0.24, 0.0)
-	var vs := vis.scale
-	var inv := Vector3(1.0 / maxf(vs.x, 0.01), 1.0 / maxf(vs.y, 0.01), 1.0 / maxf(vs.z, 0.01))
-	_stack_node.transform = Transform3D(Basis(Vector3.RIGHT, 0.1).scaled(inv), Vector3(0.0, 0.74, 0.42) * inv)
-	for k2 in STACK_MAX:
-		(_stack_node.get_child(k2) as Node3D).visible = k2 < stack_n
-
-
-## Связка в руках: ребёнок модели (идёт вместе с телом — не дрожит); кладу — опускается к дыре
+## Щит опирается на ладони, при укладке переходит в систему координат настила.
 func _update_bundles() -> void:
 	var held: Array = carry.keys()
 	if stack_pid >= 0:
@@ -2659,7 +2618,7 @@ func _update_bundles() -> void:
 		# шаг 131: несу — доска лежит ровно на ладонях (ставлю её по кистям каждый кадр): руки не проходят сквозь неё,
 		# покачивается вместе с руками на ходу
 		var su = d.get("suit")
-		if mk < 1.0 and int(d.snow.mpose) == 23 and su != null and su.has_method("hand_point"):
+		if mk < 1.42 and int(d.snow.mpose) == 23 and su != null and su.has_method("hand_point"):
 			var hl: Vector3 = su.hand_point(0)
 			var hr: Vector3 = su.hand_point(1)
 			var xa := hr - hl
@@ -2671,15 +2630,20 @@ func _update_bundles() -> void:
 					upv = -upv
 					xa = -xa
 				fwv = upv.cross(xa).normalized()
-				bn.global_transform = Transform3D(Basis(fwv, upv, xa), (hl + hr) * 0.5 + upv * 0.09 + fwv * 0.17)
-				continue
+				bn.global_transform = Transform3D(Basis(fwv, upv, xa), (hl + hr) * 0.5 + upv * 0.108 + fwv * 0.17)
+				if mk < 1.0:
+					continue
 		if mk >= 1.0 and mk < 2.0:
 			var ph := mk - 1.0
-			bn.visible = ph < 0.45
-			if ph > 0.3:
-				var gpt: Vector3 = d.snow.mpose_pt
-				var gl := vis.global_transform.affine_inverse() * (gpt + Vector3.UP * 0.05)
-				loc = (loc * 1.0).lerp(gl * vs, smoothstep(0.3, 0.42, ph))
+			bn.visible = ph < 0.42
+			var up: Vector3 = d.snow.mpose_dir
+			var right := vis.global_basis.x.normalized()
+			var front := up.cross(right).normalized()
+			var board_basis := Basis(front, up, front.cross(up))
+			var reach := smoothstep(0.28, 0.42, ph)
+			var goal: Vector3 = d.snow.mpose_pt + up * 0.085 + front * 0.1
+			bn.global_transform = bn.global_transform.interpolate_with(Transform3D(board_basis, goal), reach)
+			continue
 		elif mk >= 2.0:
 			var e := smoothstep(0.1, 0.45, mk - 2.0)
 			loc = Vector3(0.0, 1.2 + 0.3 * e, -0.52 - 0.35 * e)
@@ -2690,21 +2654,26 @@ func _update_bundles() -> void:
 func _update_hammers() -> void:
 	for pid5 in _hammers.keys():
 		var d3: Node3D = mtn.drone_by_id(int(pid5))
-		if d3 == null or int(d3.snow.mpose) != 23 or float(d3.snow.mpose_k) < 1.4 or float(d3.snow.mpose_k) >= 2.0:
+		if d3 == null or int(d3.snow.mpose) != 23 or float(d3.snow.mpose_k) < 1.42 or float(d3.snow.mpose_k) >= 2.0:
 			(_hammers[pid5] as Node3D).queue_free()
 			_hammers.erase(pid5)
 	for d4 in get_tree().get_nodes_in_group("player"):
 		var mk := float(d4.snow.mpose_k)
-		if int(d4.snow.mpose) == 23 and mk >= 1.4 and mk < 2.0 and d4.get("suit") != null:
+		if int(d4.snow.mpose) == 23 and mk >= 1.42 and mk < 2.0 and d4.get("suit") != null:
 			var pid6 := int(d4.peer_id)
 			var hm: Node3D = _hammers.get(pid6)
 			if hm == null:
 				hm = _hammer_mesh()
 				add_child(hm)
 				_hammers[pid6] = hm
+			var fw := -(d4.visual as Node3D).global_basis.z.normalized()
+			var swing: Transform3D = d4.suit.bridge_strike(mk, d4.snow.mpose_pt, d4.snow.mpose_dir, fw)
+			# В момент удара целимся в настил, при замахе сохраняем хват.
 			var fp: Vector3 = d4.suit.fist_pos(1)
-			var fw := -(d4.visual as Node3D).global_basis.z
-			hm.global_transform = Transform3D(Basis.looking_at((fw + Vector3.DOWN * 0.6).normalized(), Vector3.UP), fp)
+			var beat := fposmod((mk - 1.42) * 3.0 / 0.58, 1.0)
+			var hit := smoothstep(0.52, 0.74, beat) * (1.0 - smoothstep(0.8, 1.0, beat))
+			var grip := fp + (swing.origin - fp).limit_length(0.089) * hit
+			hm.global_transform = Transform3D(swing.basis, grip)
 
 
 ## Трубка по точкам; UV вдоль — в метрах; касательные — для рельефа прядей
