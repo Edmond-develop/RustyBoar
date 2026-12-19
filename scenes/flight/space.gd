@@ -13,7 +13,7 @@ var _origin:=Vector3.ZERO
 var _begun:=false
 var _dust:GPUParticles3D
 var wake:=ShaderMaterial.new()
-var shimmer:=OmniLight3D.new()
+var shimmer:OmniLight3D
 
 func setup(stones:Array,course:Array):
 	var we:=WorldEnvironment.new()
@@ -24,25 +24,34 @@ func setup(stones:Array,course:Array):
 	mat.set_shader_parameter("clouds",WEATHER)
 	env.sky.sky_material=mat
 	env.ambient_light_source=Environment.AMBIENT_SOURCE_COLOR
-	env.ambient_light_color=Color(.49,.61,.88)
-	env.ambient_light_energy=.79
+	env.ambient_light_color=Color(.54,.57,.67)
+	env.ambient_light_energy=.32
 	env.tonemap_mode=Environment.TONE_MAPPER_FILMIC
-	env.tonemap_exposure=.92
+	env.tonemap_exposure=.81
 	env.glow_enabled=true
-	env.glow_intensity=.74
+	env.glow_intensity=.295
+	env.ssao_enabled=true
+	env.ssao_radius=.49
+	env.ssao_intensity=3.1
+	env.ssao_power=1.86
+	env.ssao_light_affect=.76
+	env.ssr_enabled=true
+	env.ssr_max_steps=96
+	env.ssr_depth_tolerance=.175
 	we.environment=env
 	add_child(we)
 	var key:=DirectionalLight3D.new()
 	key.rotation_degrees=Vector3(-32.,-127.,0.)
 	key.light_color=Color(1.,.79,.58)
 	key.light_energy=2.24
+	key.light_specular=.43
 	key.shadow_enabled=true
 	key.directional_shadow_max_distance=58.
 	add_child(key)
 	var rim:=DirectionalLight3D.new()
 	rim.rotation_degrees=Vector3(-24.,52.,0.)
 	rim.light_color=Color(.42,.64,1.)
-	rim.light_energy=.94
+	rim.light_energy=.26
 	add_child(rim)
 	var sphere:=SphereMesh.new()
 	sphere.radius=528.
@@ -100,7 +109,7 @@ func setup(stones:Array,course:Array):
 	add_child(_dust)
 	_dust.emitting=false
 
-func update_world(dist:float,offset:Vector2,velocity:Vector2,dt:float):
+func update_world(dist:float,offset:Vector2,velocity:Vector2,dt:float,cleared:float):
 	if _begun: return
 	_time+=dt
 	_origin=Vector3(-offset.x,-offset.y,dist)
@@ -108,14 +117,14 @@ func update_world(dist:float,offset:Vector2,velocity:Vector2,dt:float):
 	_angle=lerpf(_angle,-velocity.x*.008,1.-exp(-dt*5.))
 	for r in rocks:
 		var dz:float=r.position.z+dist
-		r.visible=dz<4.
+		r.visible=dz<4. and -r.position.z-7.>cleared+.01
 		if dz> -238. and r.visible:
 			r.rotate_y(dt*.084)
 			r.rotate_x(dt*.062)
 	world.position=Vector3(132.-dist*.086,78.-dist*.054,-2168.+dist)+Vector3(-offset.x,-offset.y,0.)
 	world.rotation.y=_time*.009
 	world.rotation.z=-.22+_angle
-	_dust.emitting=dist>0.
+	_dust.emitting=dist>0. and get_parent().pilot!=0
 
 func entry(t:float,camera:Camera3D):
 	if not _begun:
@@ -142,6 +151,7 @@ func entry(t:float,camera:Camera3D):
 			if index==4:
 				trail.rotation=Vector3(-PI*.5,0.,0.)
 				trail.position=Vector3(0.,-.77,3.)
+		shimmer=OmniLight3D.new()
 		shimmer.position=Vector3(1.,2.,-10.4)
 		shimmer.omni_range=19.
 		shimmer.light_color=Color(1.,.21,.03)
@@ -165,3 +175,42 @@ func entry(t:float,camera:Camera3D):
 	env.fog_light_color=Color(.29,.64,1.).lerp(Color(1.,.55,.29),heat)
 	env.fog_sky_affect=heat*.73
 	env.fog_light_energy=.41*heat
+
+# Shards inherit the incoming velocity and a radial component from the strike.
+func fragment(point:Vector3,energy:float):
+	var rng:=RandomNumberGenerator.new()
+	rng.seed=roundi(energy*10000.)
+	var flash:=OmniLight3D.new()
+	add_child(flash)
+	flash.position=point
+	flash.light_color=Color("#ffb057")
+	flash.omni_range=15.
+	flash.light_energy=24.*energy
+	var tween:=flash.create_tween()
+	tween.tween_property(flash,"light_energy",0.,.39)
+	tween.tween_callback(flash.queue_free)
+	for i in range(12+int(energy*16.)):
+		var shard:=RigidBody3D.new()
+		shard.gravity_scale=0.
+		shard.linear_damp_mode=RigidBody3D.DAMP_MODE_REPLACE
+		shard.angular_damp_mode=RigidBody3D.DAMP_MODE_REPLACE
+		shard.collision_layer=128
+		shard.collision_mask=128
+		var radius:=rng.randf_range(.058,.49)*sqrt(energy)
+		var skin:=MeshInstance3D.new()
+		skin.mesh=rocks[i%4].mesh
+		skin.material_override=rocks[0].material_override
+		skin.scale=Vector3(radius,.69*radius,radius*1.14)
+		shard.add_child(skin)
+		var col:=CollisionShape3D.new()
+		var sphere:=SphereShape3D.new()
+		sphere.radius=radius*.79
+		col.shape=sphere
+		shard.add_child(col)
+		shard.mass=maxf(.03,radius**3*40.)
+		var normal:=Vector3(cos(i*2.4),sin(i*2.4),rng.randf_range(-.91,-.1)).normalized()
+		shard.position=point+normal*rng.randf_range(.55,2.)+Vector3.FORWARD*1.5
+		shard.linear_velocity=normal*(3.+sqrt(energy)*rng.randf_range(3.,11.))
+		shard.angular_velocity=normal.cross(Vector3.BACK)*rng.randf_range(1.,6.)
+		add_child(shard)
+		get_tree().create_timer(5.).timeout.connect(shard.queue_free)

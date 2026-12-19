@@ -13,7 +13,7 @@ func run():
 	network.play_offline()
 	await scene_changed
 	var game=current_scene
-	game.interact(1)
+	game.interact(1,true)
 	print("accepted ",game.accepted)
 	await shot("order")
 	while not game.surface: await process_frame

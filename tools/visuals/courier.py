@@ -1,13 +1,18 @@
-"""Blender 5.2. Positive Y points forward, Z up. Cabin floor is Z=0."""
+"""Blender 4.5+. Positive Y points forward, Z up. Cabin floor is Z=0."""
 from pathlib import Path
 import sys, random
 sys.path.insert(0,str(Path(__file__).parent))
 from rocket_parts import *
+import flight_hardware as hardware
+import bridge_mk2 as mk
+import orbital_bay as bay
+import avionics
+import rescue_capsule
 from mathutils import noise
 mats.extend([material("Ivory",(.58,.65,.69),.38,.33),
              material("Blue steel",(.055,.105,.156),.51,.39),
              material("Rubber",(.008,.011,.022),.05,.74),
-             material("Frost",(.69,.94,1.),.08,.32,4.2),
+             material("Frost",(.69,.94,1.),.08,.32,2.1),
              material("Service",(.96,.055,.014),.2,.32,3.8)])
 def finish(name,bevel=0):
     save(name)
@@ -30,7 +35,7 @@ def oblong(a,b,r,m):
 
 # Pressure hull, windows are actual openings between double-skinned frames.
 box((0,-.8,-.25),(10.1,14.4,.42),1)
-box((0,-.8,4.58),(10.1,14.4,.36),9)
+bay.roof()
 box((0,-7.95,2.2),(10,.26,4.45),9)
 for side in (-1,1):
     x=side*4.97
@@ -44,18 +49,9 @@ for side in (-1,1):
         box((x*.977,2.3,z),(.22,8,.112),3)
     for y in (-6.77,-2.62):
         box((x*.958,y,2.14),(.32,1.66,3.91),8)
-    for i in range(6):
-        y=-6.66+i*2.35
-        box((x*.75,y,4.28),(2.19,2.25,.25),8)
-        box((x*.53,y,4.32),(.43,2.28,.21),1)
-        box((x*.53,y,4.20),(.118,1.92,.053),11)
-    for j in range(3):
-        oblong((side*(3.25+j*.26),-7.8,4.),(side*(3.25+j*.26),6.,4.),.089,3 if j!=1 else 2)
     for j in range(8):
         y=j*1.7-6.75
-        box((3.53*side,y,3.99),(1.2,.115,.3),1)
         box((side*4.57,y,.3),(.46,1.68,.56),9)
-        box((side*4.28,y,.17),(.07,1.49,.065),5)
     box((side*4.77,-4.66,1.48),(.18,1.95,2.94),1)
 for z in (.32,4.16):
     box((0,6.32,z),(10.06,.36,.67),8)
@@ -63,99 +59,24 @@ for z in (.32,4.16):
 for x in (-3.38,3.38):
     pipe((x,6.19,.47),(x*.76,6.19,4.21),.132,1,10)
     pipe((x,6.17,.47),(x*.76,6.17,4.21),.077,8,10)
-for j in range(7):
-    box((0,-6.8+j*1.99,4.29),(4.55,1.925,.22),9)
-    for x in (-1.9,1.9): box((x,-6.8+j*1.99,4.135),(.4,1.6,.09),1)
-for side in (-1,1):
-    for j in range(9):
-        x=side*4.58
-        box((x,j*1.48-6.91,.54),(.56,1.41,.11),3)
 finish("Cabin",.018)
-# Removable floor grilles, lift handles and illuminated service lines.
-for i in range(8):
-    for j in range(12):
-        x,y=(i-3.5)*1.18,(j-5.5)*1.18-.8
-        box((x,y,-.041),(1.165,1.165,.085),9 if i in (0,3,4,7) else 3)
-        box((x,y,.005),(1.088,1.088,.018),1 if i in (0,7) else 9)
-        if i in (0,7):
-            for k in range(7): box((x,y-.45+k*.15,.021),(.81,.057,.015),3)
-        else:
-            for a in (-1,1): box((x+a*.45,y,.021),(.061,.32,.015),1)
-            for a in (-1,1): box((x+.38*a,y-.445,.021),(.044,.045,.014),4)
-for side in (-1,1):
-    for j in range(12):
-        y=-7.26+j*1.18
-        box((side*1.19,y,.023),(.112,1.12,.032),2)
-        box((side*1.19,y,.042),(.038,.52,.011),6 if j%3==0 else 10)
-finish("Tread")
-# Pilot controls, recessed radar, dual linked sticks.
-box((0,5.31,.45),(4.96,1.47,.86),1)
-box((0,5.27,.85),(5.16,1.56,.19),8)
-box((0,4.66,1.018),(2.53,.39,.938),1)
-for sign in (-1,1):
-    box((sign*1.22,4.431,1.02),(.065,.044,.86),2)
-    box((sign*1.73,4.58,1.03),(.78,.32,.62),9)
-    for j in range(4):
-        for k in range(4):
-            box((sign*(1.46+k*.164),4.388,.839+j*.115),(.126,.066,.074),[1,5,2,6,3,1,1][(j+2*k)%7])
-    pipe((sign*1.29,4.31,.63),(sign*1.29,3.98,.96),.061,3)
-    pipe((sign*1.29,3.98,.96),(sign*1.29,4.02,1.31),.094,1)
-    pipe((sign*1.29,4.02,1.31),(sign*1.29,4.02,1.35),.087,6)
-    for y in (4.72,5.02,5.32):
-        box((sign*2.24,y,1.),(.35,.15,.1),3)
-        for j in range(3): box((sign*(2.115+j*.12),y,1.066),(.055,.074,.04),5)
-finish("Helm",.016)
-# Waybill terminal. Clear corridor along its right edge.
-box((-2.22,.56,.18),(2.55,.94,.33),1)
-box((-2.22,.56,.63),(2.27,.54,.88),8)
-box((-2.22,.44,1.55),(2.76,.36,1.49),1)
-for side in (-1,1):
-    box((-2.22+side*1.355,.35,1.54),(.115,.36,1.58),2)
-    box((-2.22+side*1.355,.152,1.52),(.044,.05,.79),6)
-box((-2.22,.133,.82),(2.69,.62,.146),9)
-for j in range(17):
-    box((-3.40+j*.147,-.02,.92),(.12,.133,.061),[3,3,1,3,5,1,6][j%7])
-finish("Dispatch",.022)
-# Airlock, safety reels, lockers and vacuum pack.
-for y in (-3.75,-5.56):
-    box((4.59,y,1.52),(.42,.23,3.),2)
-    box((4.35,y,1.56),(.08,.063,2.4),6)
-for i in range(7):
-    box((4.54,-4.66,.25+i*.415),(.34,1.64,.38),3)
-    box((4.34,-4.66,.25+i*.415),(.062,1.46,.08),1)
-for y in (-2.67,-6.76):
-    for j in range(4):
-        box((-4.44,y,.5+j*.84),(.62,1.68,.78),8)
-        box((-4.11,y,.5+j*.84),(.08,1.52,.62),3)
-        box((-4.04,y,.52+j*.84),(.075,.58,.12),1)
-        box((-4.04,y+.57,.52+j*.84),(.06,.06,.24),5)
-for x in (-3.42,-1.15,1.15,3.42):
-    box((x,-7.59,1.94),(2.12,.36,3.55),8)
-    for i in range(7):
-        box((x,-7.38,.58+i*.46),(1.92,.1,.38),1)
-        box((x-.41,-7.31,.58+i*.46),(.65,.04,.05),3)
-        box((x+.73,-7.31,.58+i*.46),(.13,.04,.07),6 if i%2 else 5)
-for i in range(2):
-    y=-2.6-i*2.08
-    box((3.91,y,.17),(.9,1.77,.29),1)
-    for side in (-1,1):
-        oblong((4.,y+.81*side,.23),(4.,y+.81*side,2.36),.065,2)
-box((4.12,-4.68,1.05),(.39,1.2,1.47),1)
-for r,x,m in [(.48,4.,3),(.39,3.91,2),(.27,3.84,1),(.18,3.76,6)]:
-    pipe((x,-4.68,1.),(x-.1,-4.68,1.),r,m,24)
-finish("Service",.014)
-for y in (-.26,.26):
-    cyl((0,y,0),.188,.38,1.32,8)
-    cyl((0,y,0),.195,.67,.91,2)
-    pipe((0,y*1.72,1.38),(-.13,y*2.08,.72),.121,8,14)
-    pipe((0,y*1.72,1.34),(-.056,y*1.86,1.19),.16,2)
-box((0,0,1.24),(.48,.72,.68),8)
-box((-.251,0,1.24),(.1,.45,.43),1)
-for y in (-.12,.12): box((-.32,y,1.28),(.055,.078,.31),5)
-lathe((0,0,0),[(1.54,.22),(1.65,.346),(1.96,.331),(2.083,.252),(2.13,.14)],8,24)
-lathe((0,0,0),[(1.71,.355),(1.85,.373),(1.99,.334)],7,24)
-cyl((0,0,0),.337,1.97,2.,5)
-finish("Vacuum")
+mk.palette()
+bay.palette()
+bay.deck(finish)
+bay.vault(finish)
+bay.freight(finish)
+bay.machinery(finish)
+bay.outfitting(finish)
+bay.suit_cover(finish)
+bay.gantry(finish)
+avionics.terminal(finish)
+avionics.helm(finish)
+mk.service(finish)
+rescue_capsule.build(finish)
+hardware.bridge(finish)
+hardware.chamber(finish)
+hardware.eva(finish)
+hardware.skin(finish)
 # Coaxial drive pods. Hull has open glazing at the front and along the sides.
 for side in (-1,1):
     for j in range(6):
@@ -182,11 +103,7 @@ for side in (-1,1):
         for k in (-1,1): box((side*5.68,y+k*.78,.12),(.11,.11,1.28),2)
         for k in range(6): box((side*5.66,y-.59+k*.236,.12),(.08,.15,1.09),3)
 box((0,-.8,-.52),(10.42,14.62,.84),9)
-box((0,-.8,4.86),(10.25,14.48,.5),8)
-for x in (-4.2,-1.41,1.41,4.2):
-    box((x,-.8,5.17),(2.73,14.26,.22),9)
-    for j in range(8):
-        box((x,-6.95+j*1.74,5.32),(2.54,1.59,.18),8 if j not in (2,6) else 2)
+bay.armour()
 for z in (4.38,.08):
     box((0,6.53,z),(10.26,.34,.92),1)
     box((0,6.74,z),(9.82,.11,.17),2)
@@ -233,20 +150,15 @@ for side in (-1,1):
         box((side*5.75,-y,.14),(.12,1.75,1.),3)
         for k in (-1,1):
             box((side*5.84,-y+k*.81,.14),(.12,.068,1.01),2)
-        for j in range(5): box((side*5.839,-y-.46+j*.23,.13),(.054,.11,.2),10)
-    for k in range(3):
-        oblong((side*(1.4+k*.21),-7.77,5.59),(side*(1.4+k*.21),.26,5.59),.067,4 if k==1 else 3)
-    for j in range(6):
-        box((side*1.71,-7.3+j*1.39,5.61),(.89,.119,.19),1)
+        if side<0:
+            for j in range(5): box((side*5.839,-y-.46+j*.23,.13),(.054,.11,.2),10)
+    for k in range(2):
+        oblong((side*(2.03+k*.19),-7.77,5.48),(side*(2.03+k*.19),.26,5.48),.064,3 if k else 1)
 for z,r,m in [(-.72,1.,1),(-.38,.98,3),(-.12,.93,8),(.07,.89,2)]:
     fin([(-5.3*r,5.88),(5.3*r,5.88),(4.65*r,8.65*r),(1.85*r,11.67*r),(-1.85*r,11.67*r),(-4.65*r,8.65*r)],z,.34,m)
-for j in range(3):
-    box((0.,-7.+j*2.55,5.53),(2.44,2.41,.42),8)
-    box((0.,-7.+j*2.55,5.76),(2.28,2.18,.15),3)
-    for k in range(6): box((0.,-7.89+j*2.55+k*.35,5.91),(1.94,.18,.19),1)
-lathe((0,0,5.01),[(-.8,1.25),(1.11,1.32),(4.8,.67),(7.6,.026)],8,24,(0,1,0))
+lathe((0,0,5.01),[(1.36,.146),(2.87,.579),(4.8,.542),(7.6,.026)],8,24,(0,1,0))
 for i in range(4):
-    lathe((0,0,5.01),[(.11+i*.25,1.34),(.23+i*.25,1.34)],2,24,(0,1,0))
+    lathe((0,0,5.01),[(2.92+i*.19,.609),(2.999+i*.19,.609)],2,24,(0,1,0))
 for side in (-1,1):
     points=[(-9.24,2.8),(-9.24,6.83),(-8.61,6.83),(-4.12,2.8)]
     idx=len(V)
@@ -269,6 +181,8 @@ for j in range(4):
         v.co.y*=.79+j*.073
     obj.data.update()
 bpy.ops.export_scene.gltf(filepath=str(root/'assets/expedition/courier.glb'),export_format='GLB',export_yup=True,export_materials='EXPORT')
-bpy.data.objects['Vacuum'].location=(3.91,-2.6,0)
+for key,pos in [('Shutter',(3.91,-2.6,0)),('StickL',(-1.161,4.207,.932)),('StickR',(1.161,4.207,.932)),('Grab',(8.241,5.17,4.59)),('Reel',(3.788,-4.68,1.16)),('Pump',(-3.59,-6.28,1.58)),('Lid',(-3.59,-2.74,1.58)),('Breaker',(-3.65,-2.74,1.54)),('Valve',(-3.59,-6.28,1.56)),('Clip',(3.39,-4.68,1.07)),('Seat',(7.55,4.7,4.1)),('BurnKey',(7.151,5.072,5.144)),('TrimKey',(7.949,5.072,5.144)),('Canopy',(7.55,4.7,4.1)),('Vacuum',(3.91,-2.6,.33)), ('Mouse',(-3.47,1.195,.901)), ('Tug',(7.55,4.7,4.1)), ('Arm',(3.91,-2.98,1.65)), ('Leg',(3.91,-2.76,1.066)), ('Driver',(3.43,-2.7,.58)), ('Socket',(3.43,-2.27,.58))]:
+    bpy.data.objects[key].location=pos
+bpy.data.objects['Mouse'].rotation_euler.z=pi/2
 for i in range(4): bpy.data.objects['Stone'+str(i)].location=(17,i*3,0)
 bpy.ops.wm.save_as_mainfile(filepath=str(Path(__file__).with_suffix('.blend')),compress=True)

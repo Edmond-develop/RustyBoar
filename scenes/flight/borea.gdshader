@@ -7,7 +7,7 @@ void fragment(){
 	vec3 n=normalize(p);
 	vec2 uv=vec2(atan(n.z,n.x)/6.2831853,asin(n.y)/3.1415927);
 	vec3 base=texture(weather,uv*vec2(4.,2.)).rgb;
-	vec3 ridge=texture(weather,uv*vec2(13.,6.)+base.rg*.12).rgb;
+	vec3 ridge=texture(weather,uv*vec2(12.,6.)+base.rg*.12).rgb;
 	float height=.53*base.r+.34*ridge.g+.13*texture(weather,uv*36.).r;
 	float land=smoothstep(.52,.539,height);
 	float frost=smoothstep(.36,.65,height*.5+abs(n.y)*.65+ridge.r*.13);

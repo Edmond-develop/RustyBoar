@@ -1,61 +1,85 @@
 extends Node3D
-## Six mechanical fasteners on the damaged inspection hatch.
-var bolts:Array[Node3D]=[]
-var scars:Array[MeshInstance3D]=[]
-var hot:=StandardMaterial3D.new()
-var cool:=StandardMaterial3D.new()
-var chrome:=StandardMaterial3D.new()
-var crack:=StandardMaterial3D.new()
+## A split skin with a heat-affected zone and a persistent rippled weld.
+var index:=-1
+var split:=MeshInstance3D.new()
+var leak:GPUParticles3D
+var completed:={}
+var heat:=ShaderMaterial.new()
+
+static func mist(p:GPUParticles3D,width:float,tint:Color):
+	var mat:=ShaderMaterial.new()
+	mat.shader=preload("res://scenes/flight/vapour.gdshader")
+	mat.set_shader_parameter("clouds",preload("res://assets/expedition/weather.png"))
+	mat.set_shader_parameter("tint",tint)
+	var sheet:=QuadMesh.new()
+	sheet.size=Vector2.ONE*width
+	sheet.material=mat
+	p.draw_pass_1=sheet
+	p.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
 func _ready():
-	hot.albedo_color=Color("#ef4513")
-	hot.emission_enabled=true
-	hot.emission=Color(1.,.092,.014)
-	cool.albedo_color=Color("#164266")
-	cool.emission_enabled=true
-	cool.emission=Color(.02,.66,.48)
-	chrome.albedo_color=Color("#d0ecff")
-	chrome.metallic=.63
-	crack.albedo_color=Color("#180e13")
-	for j in 6:
-		var head:=Node3D.new()
-		add_child(head)
-		head.position=Vector3(0.,-.31 if j<3 else .31,.58*((j%3)-1.))
-		bolts.append(head)
-		var cap:=CylinderMesh.new()
-		cap.top_radius=.088
-		cap.bottom_radius=.102
-		cap.height=.114
-		cap.radial_segments=6
-		var fastener:=MeshInstance3D.new()
-		fastener.mesh=cap
-		fastener.rotation.z=-PI*.5
-		head.add_child(fastener)
-		var bar:=MeshInstance3D.new()
-		var box:=BoxMesh.new()
-		box.size=Vector3(.026,.11,.025)
-		bar.mesh=box
-		bar.material_override=chrome
-		bar.position.x=.056
-		head.add_child(bar)
-		var seam:=MeshInstance3D.new()
-		add_child(seam)
-		seam.mesh=BoxMesh.new()
-		seam.material_override=crack
-		seam.position=Vector3(.012,.065*sin(1.7*j),-.59+.24*j)
-		seam.rotation.x=.48 if j%2 else -.48
-		seam.scale=Vector3(.033,.077,.337)
-		scars.append(seam)
+	heat.shader=preload("res://scenes/flight/fracture.gdshader")
+	heat.set_shader_parameter("metal",preload("res://assets/expedition/alloy.png"))
+	add_child(split)
+	leak=FX.particles(Color.WHITE,93,.59,.041,1.3,4.,Vector3.ZERO,19.,false)
+	leak.process_material.direction=Vector3.RIGHT
+	mist(leak,.29,Color(.73,.88,1.,.24))
+	add_child(leak)
 
-func update_plate(index:int,progress:float,working:bool)->Vector3:
-	visible=index>=0
+static func path(i:int,t:float)->Vector3:
+	var h:=.099*sin(t*9.+i)+.042*sin(t*25.+i*5.)+.017*sin(t*69.)+.09*(t-.5)
+	return Vector3(5.96,.14+h,-5.62+i*2.23+(t-.5)*1.473)
+
+static func target(i:int,t:float)->Vector3:
+	return path(i,t)+Vector3.RIGHT*.042
+
+func _skin(i:int,energy:float):
+	var st:=SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var columns:=[-1.,-.66,-.42,-.22,-.086,0.,.086,.22,.42,.66,1.]
+	var rng:=RandomNumberGenerator.new()
+	rng.seed=roundi(294.*energy)+i
+	for j in 121:
+		var t:=j/120.
+		var a:=path(i,t)
+		var taper:=pow(maxf(.0,sin(PI*t)),.54)
+		var depth:=taper*(.048+.036*energy)*rng.randf_range(.62,1.19)
+		for k in columns.size():
+			var u:float=columns[k]
+			var edge:=exp(-pow((absf(u)-.22)*6.,2.))
+			var p:=a
+			p.y+=u*(.24+rng.randf_range(-.023,.023))*taper
+			p.x+=edge*depth-.035*exp(-absf(u)*14.)-.043*absf(u)
+			st.set_uv(Vector2(t,u*.5+.5))
+			st.add_vertex(p)
+			if k>0 and j>0:
+				var n:=columns.size()
+				var b:=j*n+k
+				for v in [b-n-1,b-1,b,b-n-1,b,b-n]: st.add_index(v)
+	st.generate_normals()
+	split.mesh=st.commit()
+	split.material_override=heat
+
+func update_plate(i:int,progress:float,working:bool,energy:float)->Vector3:
+	if i!=index:
+		if i<0 and index>=0 and progress>=1.:
+			var bead:=split.duplicate() as MeshInstance3D
+			bead.material_override=heat.duplicate()
+			bead.material_override.set_shader_parameter("progress",1.1)
+			bead.material_override.set_shader_parameter("arc",false)
+			completed[index]=bead
+			get_parent().ship.add_child(bead)
+		index=i
+		if i>=0:
+			if completed.has(i):
+				completed[i].queue_free()
+				completed.erase(i)
+			_skin(i,energy)
+	visible=i>=0
+	leak.emitting=visible and progress<.99
 	if not visible: return Vector3.ZERO
-	position=Vector3(5.91,.14,-5.62+index*2.23)
-	for j in 6:
-		var k:=smoothstep(0.,1.,progress*6.-j)
-		bolts[j].rotation.x=TAU*2.*k
-		bolts[j].position.x=.072+(1.-k)*.129
-		bolts[j].get_child(0).material_override=cool if k>.99 else hot
-		scars[j].visible=k<.9
-	hot.emission_energy_multiplier=1.2 if working else .72+.57*sin(Time.get_ticks_msec()*.008)
-	return bolts[clampi(int(progress*6),0,5)].global_position+Vector3.RIGHT*.073
+	heat.set_shader_parameter("progress",progress)
+	heat.set_shader_parameter("arc",working)
+	leak.position=path(i,progress+.46*(1.-progress))
+	leak.amount_ratio=clampf((1.-progress)*energy,.06,1.)
+	return target(i,progress)
