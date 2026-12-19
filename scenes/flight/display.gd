@@ -74,7 +74,7 @@ func lift_panel(e,upper:bool):
 	line("Грузовой слева     /     Мастерская справа" if upper else "Штурвал     /     Шлюз",45,247,40)
 	tile(39,290,970,153,WELL,22)
 	var damage:bool=flight.breach>=0
-	var report:String="Пробоина   /   Узлы: %d из 3"%(3-e.faults()) if damage else e.summary()
+	var report:String=flight.Hatch.DAMAGE[flight.damage.grade]+"   /   Узлы: %d из 3"%(3-e.faults()) if damage else e.summary()
 	line(report,68,355,47,ALERT if damage or e.faults() else TEAL)
 	line("Запчасти: %d    /    Захваты: %d из 2"%[e.state.kits,[0,1,1,2][e.state.clamps]],68,411,38)
 	tile(39,482,970,120,AMBER,26)
@@ -116,6 +116,26 @@ func service_panel(e,i:int):
 			e.DRAIN:
 				bar=v
 				action=["Разряд", "Сброс давления", "Выбег"][i]+"   %d%%"%ceili(v*100.)
+			e.DIAGNOSE:
+				color=ALERT if s.retry[i] else AMBER
+				match i:
+					0:
+						info="Цепь F%d   /   "%[s.probe+1]+("Обрыв" if s.probe==s.blown else "0,2 Ом")
+						action="Q   Сменить цепь     E   Снять вставку"
+					1:
+						info="Воздух   /   Слева %d     Справа %d"%s.air
+						action="Q   Стравить слева     E   Справа"
+					2:
+						info="Шлицы   /   %d°   →   0°"%(s.teeth*30)
+						action="Q   Повернуть на 30°     E   Стопор"
+				tile(35,282,980,110,WELL,22)
+				line(title,40,78,59,color)
+				line(info,42,158,42)
+				var help:String=["Снимите вставку с обрывом","Чередуйте клапаны","Совместите метки"][i]
+				if s.retry[i]: help=["Исправна, проверьте другую", "Перекос, прокачайте заново", "Стопор не вошёл в паз"][i]
+				line(help,42,239,38,color)
+				line(action,59,355,41,PAPER)
+				return
 			e.EMPTY:
 				info="Контур отключён   /   Детали: %d"%s.kits
 				action="E    "+e.REPLACE[i] if s.kits>0 else "За деталями в мастерскую  ›"
@@ -149,7 +169,7 @@ func _draw():
 	var f=flight
 	var state=f.members.get(f.uid,{})
 	var broken:bool=f.breach>=0
-	var status:String="В корпусе пробоина" if broken else "Обшивка в норме"
+	var status:String="%02d   /   "%(f.breach+1)+f.Hatch.DAMAGE[f.damage.grade] if broken else "Обшивка в норме"
 	draw_rect(Rect2(Vector2.ZERO,size),BACK)
 	if kind.begins_with("unit"):
 		service_panel(f.systems,int(kind.trim_prefix("unit")))
@@ -206,9 +226,10 @@ func _draw():
 			tile(444,88,564,15,WELL,7)
 			tile(444,88,maxf(14.,564.*f.distance/f.LENGTH),15,TEAL,7)
 			if broken:
-				line("Сектор  %02d    /    Авария"%(f.breach+1),442,167,42,ALERT)
-				line("Скафандр в правом отсеке",442,229,35)
-				line("Узлы   /   Лифт на корме",442,284,35,TEAL)
+				line(status,442,155,40,ALERT)
+				line("Удар %d м/с    /    Отказы: %d"%[roundi(f.damage.normal_speed),f.systems.faults()],442,211,34,AMBER)
+				line("Скафандр справа",442,266,36)
+				if f.systems.faults(): line("К узлам через кормовой лифт",442,317,31,TEAL)
 			elif not f.accepted:
 				line("Примите заказ",442,189,49)
 				line("Терминал слева",442,268,42,AMBER)
@@ -229,7 +250,7 @@ func _draw():
 			line(status,35,158,62,ALERT if broken else PAPER)
 			var step:int=state.get("step",0)
 			line(["E    Надеть скафандр","E    Пристегнуть трос","E    Выйти за борт","E    Вернуться"][step] if broken or step else "Доступ при аварии",35,253,55,AMBER)
-			line("Удерживайте E у пробоины" if broken else ("Авария узлов   /   Лифт на корме" if f.systems.faults() else "Все системы в норме"),35,330,43)
+			line("E   Авто     /     ЛКМ   Вести по метке" if broken else ("Авария узлов   /   Лифт на корме" if f.systems.faults() else "Все системы в норме"),35,330,43)
 		"outside":
 			line("ШЛЮЗ     /     E    На борт",34,90,64,TEAL)
 			line("Зажать E    /    Space вверх    Ctrl вниз" if broken else "Ремонт завершён",34,192,46,AMBER)
@@ -238,7 +259,24 @@ func _draw():
 		_:
 			var id:=int(kind)
 			line("ОБШИВКА     /     %02d"%(id+1),38,96,60,TEAL)
-			line("E    Затянуть крепёж" if f.breach==id else "Герметично",38,212,80,ALERT if f.breach==id else TEAL)
-			if f.breach==id:
-				for j in 6:
-					tile(38+j*163,267,149,58,AMBER if f.repair*6./f.REPAIR_TIME>j+1 else WELL)
+			if f.breach!=id:
+				line("Герметично",38,212,80,TEAL)
+				return
+			var p:float=f.repair/f.REPAIR_TIME
+			var task:int=f.Hatch.task(f.damage.grade,p)
+			var label:String=f.Hatch.TASK[task]
+			if task==f.Hatch.TORQUE: label+="    %d / 6"%mini(6,1+int(f.Hatch.turn(f.damage.grade,p)))
+			if task==f.Hatch.PROOF:
+				if f.damage.loose>=0:
+					label="Утечка   /   Дотянуть болт"
+					p=f.damage.reseat
+				else:
+					var pressure:=clampi(roundi((p-.90)*750.),0,60)
+					label=("Опрессовка" if pressure<60 else "Выдержка")+"    %d кПа"%pressure
+			line(label,38,184,63,ALERT if f.damage.loose>=0 else AMBER)
+			var prompt:="E   Авто     /     ЛКМ   Вести по метке"
+			if state.get("trip",false): prompt="Перегрев   /   Охлаждение"
+			elif state.get("heat",0.)>.68: prompt="Нагрев   /   Отпустите ЛКМ"
+			line(prompt,38,260,46,ALERT if state.get("heat",0.)>.68 else PAPER)
+			tile(38,300,970,28,WELL,12)
+			tile(38,300,maxf(20.,970.*p),28,TEAL,10)

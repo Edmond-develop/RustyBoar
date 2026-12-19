@@ -61,7 +61,14 @@ var _recaptured:=false
 var ropes:={}
 var port_lights:=[]
 var tool:Node3D
-var plate:=preload("res://scenes/flight/repair.gd").new()
+const Hatch:=preload("res://scenes/flight/repair.gd")
+var plate:=Hatch.new()
+var damage:={"grade":Hatch.SPLIT,"normal_speed":0.,"sealed":0,"warped":false,"loose":-1,"reseat":0.}
+var patches:={}
+var sight:=Control.new()
+var bridge_lights:=[]
+var alarm:=OmniLight3D.new()
+var debris:GPUParticles3D
 var flare:GPUParticles3D
 var light:OmniLight3D
 var shutter:=ColorRect.new()
@@ -84,6 +91,7 @@ func _ready():
 	cam.far=8000.
 	cam.near=.042
 	cam.make_current()
+	plate.shard=ship.stones[1]
 	add_child(plate)
 	_screen_setup()
 	add_child(deck)
@@ -132,6 +140,15 @@ func _screen_setup():
 		lum.light_energy=row[2]
 		lum.omni_range=6.9
 		add_child(lum)
+		bridge_lights.append(lum)
+	alarm.light_color=Color("ff4819")
+	alarm.omni_range=9.
+	alarm.position=Vector3(1.,3.,-1.)
+	add_child(alarm)
+	debris=FX.particles(Color(1.,.51,.12),54,.65,.017,1.8,5.,Vector3.DOWN*6.,48.,true,true)
+	debris.position=Vector3(2.42,3.54,-4.2)
+	debris.process_material.direction=Vector3(-.6,-.65,.24)
+	add_child(debris)
 	tool=Node3D.new()
 	cam.add_child(tool)
 	for j in 5:
@@ -148,7 +165,7 @@ func _screen_setup():
 		tool.add_child(bit)
 		bit.rotation.x=-PI*.5
 		bit.position.z=-[.14,.32,.41,.526,.617][j]
-	tool.position=Vector3(.256,-.243,-.13)
+	tool.position=Vector3(.48,-.42,-.13)
 	tool.rotation=Vector3(.17,.24,0.)
 	flare=FX.particles(Color(.57,.95,1.),36,.42,.012,1.,2.8,Vector3.ZERO,69.,false,true)
 	add_child(flare)
@@ -165,6 +182,10 @@ func _screen_setup():
 	helmet.mouse_filter=Control.MOUSE_FILTER_IGNORE
 	visor.shader=preload("res://scenes/flight/visor.gdshader")
 	helmet.material=visor
+	overlay.add_child(sight)
+	sight.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	sight.mouse_filter=Control.MOUSE_FILTER_IGNORE
+	sight.draw.connect(_draw_sight)
 	overlay.add_child(shutter)
 	overlay.add_child(loading)
 	loading.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -183,7 +204,7 @@ func _spawn():
 	for i in ids.size():
 		var id:int=ids[i]
 		var pos:=Vector3(-1.73+i*1.29,.04,2.04+absf(i-1)*.14)
-		members[id]={"pos":pos,"yaw":0.,"step":0,"vel":Vector3.ZERO,"fix":false}
+		members[id]={"pos":pos,"yaw":0.,"step":0,"vel":Vector3.ZERO,"fix":false,"heat":0.,"trip":false}
 		var actor=Actor.instantiate()
 		actor.name=str(id)
 		actor.position=pos
@@ -258,6 +279,15 @@ func _unhandled_input(event:InputEvent):
 	elif event.is_action_pressed("interact") and Network.in_game:
 		if multiplayer.is_server(): interact(uid)
 		else: _request.rpc_id(1)
+
+	elif event.is_action_pressed("flight_dash") and Network.in_game and members.has(uid) and systems.below(members[uid].pos):
+		if multiplayer.is_server(): systems.use(uid,members[uid].pos,true)
+		else: _alternate.rpc_id(1)
+
+@rpc("any_peer","call_remote","reliable")
+func _alternate():
+	var id:=multiplayer.get_remote_sender_id()
+	if multiplayer.is_server() and entrance<0. and members.has(id): systems.use(id,members[id].pos,true)
 
 @rpc("any_peer","call_remote","reliable")
 func _request():
@@ -351,17 +381,18 @@ func _escape_direction()->Vector2:
 	return direction
 
 @rpc("any_peer","call_remote","unreliable_ordered")
-func _intent(axis:Vector2,heading:float,tilt:float,brake:bool,work:bool,rise:float):
+func _intent(axis:Vector2,heading:float,tilt:float,brake:bool,work:bool,rise:float,manual:bool):
 	if not multiplayer.is_server() or not axis.is_finite() or not is_finite(heading) or not is_finite(tilt) or not is_finite(rise): return
 	var id:=multiplayer.get_remote_sender_id()
 	if members.has(id):
-		commands[id]=[axis.limit_length(),heading,clampf(tilt,-1.43,1.43),brake,work,clampf(rise,-1.,1.),Time.get_ticks_msec()]
+		commands[id]=[axis.limit_length(),heading,clampf(tilt,-1.43,1.43),brake,work,clampf(rise,-1.,1.),Time.get_ticks_msec(),manual]
 
 @rpc("authority","call_remote","unreliable_ordered")
 func _snapshot(team:Dictionary,course_state:Dictionary):
 	members=team
 	systems.state=course_state.systems
-	if breach<0 and course_state.breach>=0: _shake=.52
+	damage=course_state.damage
+	if breach<0 and course_state.breach>=0: _impact_fx()
 	pilot=course_state.pilot
 	accepted=course_state.accepted
 	offset=course_state.offset
@@ -384,12 +415,12 @@ func _physics_process(dt:float):
 	_stick*=exp(-dt*9.)
 	if _stick.length_squared()<.0001: _stick=Vector2.ZERO
 	var brake:=Input.is_action_pressed("sprint") or (pilot==uid and Input.is_action_pressed("use_alt"))
-	var input:=[axis,yaw,pitch,brake,Input.is_action_pressed("interact"),Input.get_axis("quiet","jump"),Time.get_ticks_msec()]
+	var input:=[axis,yaw,pitch,brake,Input.is_action_pressed("interact"),Input.get_axis("quiet","jump"),Time.get_ticks_msec(),Input.is_action_pressed("flight_dash") and Input.mouse_mode==Input.MOUSE_MODE_CAPTURED]
 	_send-=dt
 	if not multiplayer.is_server():
 		if _send<=0. and entrance<0.:
 			_send=.033
-			_intent.rpc_id(1,axis,yaw,pitch,input[3],input[4],input[5])
+			_intent.rpc_id(1,axis,yaw,pitch,input[3],input[4],input[5],input[7])
 		return
 	commands[uid]=input
 	if entrance>=0.:
@@ -402,17 +433,36 @@ func _physics_process(dt:float):
 		simulate(dt)
 	if _send<=0. and Network.is_online():
 		_send=.033
-		_snapshot.rpc(members,{"pilot":pilot,"accepted":accepted,"offset":offset,"speed":speed,"drive":drive,"cooldown":dash_cooldown,"distance":distance,"drift":drift,"repair":repair,"breach":breach,"entrance":entrance,"systems":systems.state})
+		_snapshot.rpc(members,{"pilot":pilot,"accepted":accepted,"offset":offset,"speed":speed,"drive":drive,"cooldown":dash_cooldown,"distance":distance,"drift":drift,"repair":repair,"breach":breach,"entrance":entrance,"systems":systems.state,"damage":damage})
+
+func _on_target(pos:Vector3,heading:float,tilt:float)->bool:
+	if breach<0: return false
+	var to:=Hatch.origin(breach)+Hatch.target(damage.grade,repair/REPAIR_TIME,damage.loose)-pos-Vector3.UP*.14
+	var aim:=Basis(Vector3.UP,heading)*Basis(Vector3.RIGHT,tilt)*Vector3.FORWARD
+	return aim.dot(to)>0. and aim.cross(to).length()<.13
+
+func _draw_sight():
+	if not members.has(uid) or breach<0: return
+	var m:Dictionary=members[uid]
+	var center:=sight.size*.5
+	var col:=Screen.TEAL if _on_target(m.pos,yaw,pitch) else Screen.PAPER
+	sight.draw_circle(center,2.4,col)
+	sight.draw_arc(center,10.,0.,TAU,32,col,1.5,true)
+	if m.heat>0.:
+		sight.draw_arc(center,18.,-PI*.5,TAU*m.heat-PI*.5,48,Screen.ALERT if m.trip or m.heat>.72 else Screen.AMBER,4.,true)
 
 func simulate(dt:float):
 	dash_cooldown=maxf(0.,dash_cooldown-dt)
-	var staff:=0
+	var staff:=0.
+	var precise:=false
 	for id in members:
 		var m:Dictionary=members[id]
 		var cmd:Array=commands.get(id,[])
 		if cmd.is_empty() or Time.get_ticks_msec()-int(cmd[6])>450: cmd=[Vector2.ZERO,m.yaw,0.,false,false,0.,0]
 		m.yaw=cmd[1]
 		m.fix=false
+		m.heat=maxf(0.,m.heat-dt*.72)
+		if m.heat<=0.: m.trip=false
 		if pilot==id:
 			_fly(dt,cmd[0],cmd[3],cmd[5])
 			continue
@@ -427,10 +477,17 @@ func simulate(dt:float):
 			pos=pos.clamp(Vector3(6.34,-2.85,-7.),Vector3(15.,7.,-.91))
 			pos=ANCHOR+(pos-ANCHOR).limit_length(TETHER)
 			var hit:=pos+Vector3.UP*.1
-			if breach>=0 and cmd[4] and hit.distance_to(patch(breach))<2.32:
-				m.fix=true
-				vel*=exp(-dt*12.)
-				staff+=1
+			if breach>=0 and not m.trip and hit.distance_to(patch(breach))<2.32:
+				var focused:bool=cmd.size()>7 and cmd[7] and _on_target(pos,cmd[1],cmd[2])
+				if focused or cmd[4]:
+					m.fix=true
+					vel*=exp(-dt*12.)
+					staff+=1.
+					if focused:
+						precise=true
+						var welding:=Hatch.task(damage.grade,repair/REPAIR_TIME)==Hatch.WELD
+						m.heat=minf(1.,m.heat+dt*(1.85 if welding else .84))
+						m.trip=m.heat>=1.
 		else:
 			var desired:Vector3=turn*Vector3(axis.x,0.,axis.y)*(5.7 if cmd[3] else 3.8)
 			vel=vel.move_toward(desired,dt*24.)
@@ -449,8 +506,22 @@ func simulate(dt:float):
 		m.vel=vel
 	systems.tick(dt,members,commands)
 	if staff>0:
-		repair=minf(REPAIR_TIME,repair+dt*sqrt(float(staff)))
+		var rate:float=[1.9,1.,.68][damage.grade]
+		# A warped flange lifts at one corner under load. Only repeat the proof test.
+		if damage.loose>=0:
+			damage.reseat=minf(1.,damage.reseat+dt*sqrt(staff)*(1.55 if precise else .63))
+			if damage.reseat>=1.:
+				damage.loose=-1
+				repair=.90*REPAIR_TIME
+			return
+		if precise and Hatch.task(damage.grade,repair/REPAIR_TIME)!=Hatch.PROOF: rate*=3.
+		repair=minf(REPAIR_TIME,repair+dt*sqrt(staff)*rate)
+		if damage.warped and repair>=.96*REPAIR_TIME:
+			damage.warped=false
+			damage.loose=[0,2,3,5][(breach+roundi(damage.normal_speed))%4]
+			return
 		if repair>=REPAIR_TIME:
+			damage.sealed|=1<<breach
 			repairs+=1
 			breach=-1
 			for member in members.values(): member.fix=false
@@ -492,18 +563,52 @@ func _fly(dt:float,axis:Vector2,brake:bool,throttle:float):
 		if absf(stone.z-distance)>18.: continue
 		var delta:=Vector3(offset.x-stone.x,offset.y-stone.y,distance-stone.z)
 		if delta.length_squared()<pow(RADIUS+stone.w,2.):
-			breach=repairs%3
-			systems.impact(breach)
+			# Project the contact onto the three longitudinal service stations.
+			var normal:=delta.normalized()
+			breach=0 if normal.z<-.74 else (2 if normal.z>.35 else 1)
+			var lateral:=(offset-prev)/dt
+			var closing:=maxf(0.,-Vector3(lateral.x,lateral.y,speed).dot(normal))
+			damage.normal_speed=closing
+			damage.grade=Hatch.DENT if closing<14. else (Hatch.PUNCTURE if closing>=36. else Hatch.SPLIT)
+			damage.sealed &= ~(1<<breach)
+			damage.warped=closing>=48.
+			damage.loose=-1
+			damage.reseat=0.
+			if damage.grade!=Hatch.DENT:
+				systems.impact(breach,damage.grade==Hatch.PUNCTURE,roundi(closing+stone.w))
 			repair=0.
 			# Clear the impact on the side we were travelling towards.
 			distance=stone.z+(-20. if speed<0. else 20.)
 			_release_helm()
-			_shake=.55
+			_impact_fx()
 			return
 	if distance>=LENGTH:
 		distance=LENGTH
 		entrance=0.
 		_release_helm()
+
+func _impact_fx():
+	_shake=[.26,.51,.73][damage.grade]
+	_refresh=0.
+	if damage.grade!=Hatch.DENT: debris.restart()
+
+func _damage_lights():
+	var pulse:=.5+.5*sin(Time.get_ticks_msec()*.005)
+	alarm.visible=breach>=0 and not _lower
+	alarm.light_energy=(.6+damage.grade)*(.6+pulse*2.)
+	for bulb in bridge_lights:
+		var strength:float=bulb.get_meta("rated",bulb.light_energy)
+		if not bulb.has_meta("rated"): bulb.set_meta("rated",strength)
+		bulb.light_energy=strength*(.42 if systems.down(0) else 1.)
+	for i in 3:
+		port_lights[i].light_energy=(.62+pulse*.66) if breach==i else 0.
+		var sealed:bool=bool(damage.sealed & (1<<i))
+		if sealed and not patches.has(i):
+			var patch_node:=Hatch.new()
+			add_child(patch_node)
+			patch_node.update_plate(i,Hatch.SPLIT,1.,false)
+			patches[i]=patch_node
+		if patches.has(i): patches[i].visible=sealed and entrance<0. and not _lower
 
 func _wire(id:int,m:Dictionary):
 	var cable:MeshInstance3D=ropes[id]
@@ -551,8 +656,8 @@ func _process(dt:float):
 		_was_pilot=flying
 		_stick=Vector2.ZERO
 		_refresh=0.
-		yaw=-2.59 if breach>=0 else 0.
-		pitch=-.11
+		yaw=0.
+		pitch=-.23 if breach>=0 else -.11
 	if _lower!=systems.below(local.pos):
 		_lower=not _lower
 		_view_pos=local.pos
@@ -584,14 +689,17 @@ func _process(dt:float):
 	ship.rig.get_node("Vacuum").visible=local.step==0
 	visor.set_shader_parameter("suit",1. if local.step>0 else 0.)
 	tool.visible=vacuum
-	var fastener:=plate.update_plate(breach,repair/REPAIR_TIME,working)
-	flare.emitting=working
-	light.visible=working
-	if working:
+	sight.visible=vacuum and breach>=0 and local.pos.distance_to(patch(breach))<2.52
+	if sight.visible: sight.queue_redraw()
+	var fastener:=plate.update_plate(breach,damage.grade,repair/REPAIR_TIME,sight.visible and _on_target(local.pos,yaw,pitch),damage.loose,damage.reseat)
+	var welding:=working and Hatch.task(damage.grade,repair/REPAIR_TIME)==Hatch.WELD
+	flare.emitting=welding
+	light.visible=welding
+	if welding:
 		flare.position=fastener
 		light.position=flare.position
 		light.light_energy=2.5+sin(Time.get_ticks_msec()*.066)*1.6
-	for i in 3: port_lights[i].light_energy=(3.+sin(Time.get_ticks_msec()*.008)*1.4) if breach==i else 0.
+	_damage_lights()
 	if entrance<0.: space.belt.visible=not _lower
 	space.update_world(distance,offset,speed,dt)
 	if entrance>=0.:

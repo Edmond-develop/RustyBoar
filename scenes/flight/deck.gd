@@ -23,6 +23,8 @@ var valves:=[]
 var _last_state:Dictionary={}
 var _last_breach:=-2
 var _last_suit:=-1
+var sparks:=FX.particles(Color(1.,.51,.19),32,.52,.014,1.,3.,Vector3.DOWN*7.,58.,false,true)
+var mist:=FX.particles(Color(.53,.87,1.,.27),65,1.1,.066,1.6,3.,Vector3.UP*.56,18.,false)
 var rotor:=Node3D.new()
 var press:=Node3D.new()
 var panels:=[]
@@ -150,6 +152,13 @@ func _lift(f,upper:bool):
 	else: panels.append(panel)
 
 func _equipment():
+	add_child(sparks)
+	sparks.position=Vector3(1.48,3.8,-4.76)
+	sparks.process_material.direction=Vector3(.32,.08,.82)
+	preload("res://scenes/flight/impact_skin.gd").vapor(mist,.46)
+	add_child(mist)
+	mist.position=Vector3(-3.53,3.53,-4.78)
+	mist.process_material.direction=Vector3(.56,.48,.67)
 	# Reactor vessel and segmented bus bars.
 	_part(Vector3(0,2.52,-6.11),Vector3(2.62,5.08,2.62),HULL,true)
 	for j in 9:
@@ -226,22 +235,29 @@ func update_deck(e,dt:float,lower:bool,refresh:bool):
 				for panel in panels: panel.refresh()
 			else:
 				for i in 3:
-					if _last_state.value[i]!=s.value[i] or _last_state.retry[i]!=s.retry[i]: panels[i+1].refresh()
+					if _last_state.value[i]!=s.value[i] or _last_state.retry[i]!=s.retry[i] or (s.stage[i]==Systems.DIAGNOSE and _last_state!=s): panels[i+1].refresh()
 				if _last_state.press!=s.press: panels[Systems.WORK+1].refresh()
 		elif changed: bridge_panel.refresh()
 		_last_state=s.duplicate(true)
 		_last_breach=f.breach
 		_last_suit=suit
 	visible=lower
+	var t:=Time.get_ticks_msec()*.001
+	sparks.emitting=lower and s.stage[0]==Systems.TRIPPED and sin(t*6.)>-.18
+	mist.emitting=lower and s.stage[1] in [Systems.TRIPPED,Systems.DRAIN]
 	if not lower: return
 	var closed:=0.
 	match s.stage[1]:
 		Systems.DRAIN: closed=1.-s.value[1]
 		Systems.EMPTY,Systems.FIT: closed=1.
 		Systems.TUNE: closed=1.-s.value[1]
-	for valve in valves: valve.rotation.z=-closed*TAU*1.25
+	for j in 2:
+		var ratio:float=s.air[j]/3. if s.stage[1]==Systems.DIAGNOSE else closed
+		valves[j].rotation.z=-ratio*TAU*1.25
 	press.position.y=-.73*sin(PI*s.press/3.)
-	if s.stage[2]==Systems.TUNE: rotor.rotation.z=TAU*s.value[2]
+	rotor.position.x=4.35+(.076*sin(t*33.) if s.stage[2]==Systems.TRIPPED else 0.)
+	if s.stage[2]==Systems.DIAGNOSE: rotor.rotation.z=TAU*s.teeth/12.
+	elif s.stage[2]==Systems.TUNE: rotor.rotation.z=TAU*s.value[2]
 	elif not e.down(2) or s.stage[2]==Systems.DRAIN: rotor.rotate_z(dt*3.2*(s.value[2] if e.down(2) else 1.))
 	for i in 2: belts[i].visible=bool(s.clamps & (1<<i))
 	for core in cores: core.material_override=mats[RED if e.down(0) else MINT]

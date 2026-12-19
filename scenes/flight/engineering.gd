@@ -1,6 +1,6 @@
 extends RefCounted
 ## Host-owned maintenance state. One operator per live adjustment, no private inventory.
-enum { ONLINE, TRIPPED, DRAIN, EMPTY, FIT, TUNE, TEST }
+enum { ONLINE, TRIPPED, DRAIN, EMPTY, FIT, TUNE, TEST, DIAGNOSE }
 const NAMES := ["Электросеть", "Охлаждение", "Турбина"]
 const FAULTS := ["Сгорела вставка", "Течь на фланце", "Сорвана муфта"]
 const LOSS := ["Нет форсажа", "Тяга до 16 м/с", "Нет рывка"]
@@ -15,7 +15,7 @@ const LATCH := 4
 const X := [0., -4.35, 4.35, 12., -14., -10.]
 const LEVEL := -80.
 const BAYS := [Rect2(-7.52,-7.,1.04,5.25), Rect2(-7.52,1.75,1.04,5.25), Rect2(6.48,-7.,1.04,5.25), Rect2(6.48,1.75,1.04,5.25)]
-var state := {"stage":[ONLINE,ONLINE,ONLINE], "value":[0.,0.,0.], "retry":[false,false,false], "kits":1, "clamps":0, "press":0.}
+var state := {"severe":[false,false,false], "probe":0, "blown":1, "air":[3,3], "teeth":0, "stage":[ONLINE,ONLINE,ONLINE], "value":[0.,0.,0.], "retry":[false,false,false], "kits":1, "clamps":0, "press":0.}
 var operators := [0,0,0]
 var grace := [0.,0.,0.]
 
@@ -51,21 +51,60 @@ func summary()->String:
 		if down(i): return NAMES[i]+"   /   "+LOSS[i]
 	return "Все системы в норме"
 
-func impact(sector:int):
+func impact(sector:int,severe:=false,load_index:=0):
 	if state.clamps!=3: state.kits=0
 	state.clamps=0
+	_trip(sector,severe,load_index)
+	if severe: _trip((sector+1)%3,true,load_index)
+
+func _trip(sector:int,severe:bool,load_index:int):
 	# The protection relay diverts a repeat hit to the next active circuit.
 	for n in 3:
 		var i:=(sector+n)%3
 		if down(i): continue
+		state.severe[i]=severe
+		match i:
+			0:
+				state.probe=0
+				state.blown=1+load_index%3
+			1: state.air=[3,3]
+			2: state.teeth=2+load_index%6
 		state.stage[i]=TRIPPED
 		state.value[i]=1.
 		state.retry[i]=false
 		return
 
-func use(id:int,p:Vector3):
+func _diagnose(i:int,alternate:bool):
+	state.retry[i]=false
+	match i:
+		0:
+			if alternate:
+				state.probe=(state.probe+1)%4
+				return
+			state.retry[i]=state.probe!=state.blown
+		1:
+			# Bleed alternate sides to keep the pump primed.
+			var side:=0 if alternate else 1
+			if state.air[side]<state.air[1-side]:
+				state.air=[3,3]
+				state.retry[i]=true
+				return
+			state.air[side]=maxi(0,state.air[side]-1)
+			if state.air[0]+state.air[1]>0: return
+		2:
+			if alternate:
+				state.teeth=(state.teeth+1)%12
+				return
+			state.retry[i]=state.teeth!=0
+	if not state.retry[i]: state.stage[i]=EMPTY
+
+func use(id:int,p:Vector3,alternate:=false):
 	var i:=station(p)
 	if i<0: return
+	if i<3 and state.stage[i]==DIAGNOSE:
+		_diagnose(i,alternate)
+		return
+	if alternate: return
 	if i>=LATCH:
 		state.clamps |= 1<<(i-LATCH)
 	elif i==WORK:
@@ -106,7 +145,7 @@ func tick(dt:float,members:Dictionary,commands:Dictionary):
 		match state.stage[i]:
 			DRAIN:
 				state.value[i]=maxf(0.,v-dt/[2.,3.,4.][i])
-				if state.value[i]==0.: state.stage[i]=EMPTY
+				if state.value[i]==0.: state.stage[i]=DIAGNOSE if state.severe[i] else EMPTY
 			FIT,TEST:
 				state.value[i]=minf(1.,v+dt*.5)
 				if state.value[i]==1.:
