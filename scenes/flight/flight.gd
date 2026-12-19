@@ -30,6 +30,9 @@ var repairs:=0
 var entrance:=-1.
 var course:Array[Vector4]=[]
 var ship:=Craft.new()
+var systems:=preload("res://scenes/flight/engineering.gd").new()
+var deck:=preload("res://scenes/flight/deck.gd").new()
+var _lower:=false
 var space:=Space.new()
 var cam:=Camera3D.new()
 var panels:=[]
@@ -83,6 +86,9 @@ func _ready():
 	cam.make_current()
 	add_child(plate)
 	_screen_setup()
+	add_child(deck)
+	deck.build(self)
+	deck.hide()
 	_spawn()
 	Network.player_left.connect(_left)
 	Input.mouse_mode=Input.MOUSE_MODE_CAPTURED
@@ -269,6 +275,11 @@ func interact(id:int):
 			m.pos=LOCK-Vector3.RIGHT*.32
 			m.vel=Vector3.ZERO
 			m.fix=false
+	elif m.step==0 and systems.lift(p):
+		m.pos=Vector3(0.,.04 if systems.below(p) else systems.LEVEL,5.15)
+		m.vel=Vector3.ZERO
+	elif systems.below(p):
+		systems.use(id,p)
 	elif not accepted and p.distance_to(ORDER)<2.13:
 		accepted=true
 	elif breach>=0 and m.step==0 and p.distance_to(RACK)<1.84:
@@ -282,7 +293,7 @@ func interact(id:int):
 			m.step=3
 			m.pos=EXIT
 			m.vel=Vector3.ZERO
-	elif accepted and breach<0 and pilot==0 and outside_count()==0 and p.distance_to(HELM)<1.75:
+	elif accepted and breach<0 and systems.faults()<2 and pilot==0 and outside_count()==0 and p.distance_to(HELM)<1.75:
 		pilot=id
 		m.step=0
 		m.pos=HELM
@@ -306,7 +317,7 @@ func _request_dash(axis:Vector2):
 	if multiplayer.is_server(): _dash(multiplayer.get_remote_sender_id(),axis)
 
 func _dash(id:int,axis:Vector2):
-	if not pilot or id!=pilot or dash_cooldown>0. or not axis.is_finite(): return
+	if not pilot or id!=pilot or systems.down(2) or dash_cooldown>0. or not axis.is_finite(): return
 	_dash_dir=Vector2(axis.x,-axis.y).normalized() if axis.length()>.12 else _escape_direction()
 	if offset.distance_to((offset+_dash_dir*DASH_RANGE).clamp(-LIMIT,LIMIT))<1.: return
 	_dash_left=DASH_TIME
@@ -349,6 +360,7 @@ func _intent(axis:Vector2,heading:float,tilt:float,brake:bool,work:bool,rise:flo
 @rpc("authority","call_remote","unreliable_ordered")
 func _snapshot(team:Dictionary,course_state:Dictionary):
 	members=team
+	systems.state=course_state.systems
 	if breach<0 and course_state.breach>=0: _shake=.52
 	pilot=course_state.pilot
 	accepted=course_state.accepted
@@ -390,7 +402,7 @@ func _physics_process(dt:float):
 		simulate(dt)
 	if _send<=0. and Network.is_online():
 		_send=.033
-		_snapshot.rpc(members,{"pilot":pilot,"accepted":accepted,"offset":offset,"speed":speed,"drive":drive,"cooldown":dash_cooldown,"distance":distance,"drift":drift,"repair":repair,"breach":breach,"entrance":entrance})
+		_snapshot.rpc(members,{"pilot":pilot,"accepted":accepted,"offset":offset,"speed":speed,"drive":drive,"cooldown":dash_cooldown,"distance":distance,"drift":drift,"repair":repair,"breach":breach,"entrance":entrance,"systems":systems.state})
 
 func simulate(dt:float):
 	dash_cooldown=maxf(0.,dash_cooldown-dt)
@@ -422,15 +434,20 @@ func simulate(dt:float):
 		else:
 			var desired:Vector3=turn*Vector3(axis.x,0.,axis.y)*(5.7 if cmd[3] else 3.8)
 			vel=vel.move_toward(desired,dt*24.)
+			if systems.below(pos):
+				m.pos=systems.walk(pos,vel*dt)
+				m.vel=vel
+				continue
 			var bound:=3.74 if m.step!=2 else 3.48
 			pos=(pos+vel*dt).clamp(Vector3(-3.64,.04,-3.49),Vector3(bound,.04,6.85))
-			for box in [Rect2(-3.96,-1.42,3.56,2.08),Rect2(3.09,1.49,1.5,4.25)]:
+			for box in [Rect2(-3.96,-1.42,3.56,2.08),Rect2(3.09,1.49,1.5,4.25),Rect2(-2.1,5.48,4.2,2.)]:
 				if box.has_point(pos_to_plane(pos)):
 					var old:=pos_to_plane(m.pos)
 					if old.x<=box.position.x or old.x>=box.end.x: pos.x=m.pos.x
 					else: pos.z=m.pos.z
 		m.pos=pos
 		m.vel=vel
+	systems.tick(dt,members,commands)
 	if staff>0:
 		repair=minf(REPAIR_TIME,repair+dt*sqrt(float(staff)))
 		if repair>=REPAIR_TIME:
@@ -450,9 +467,10 @@ func _fly(dt:float,axis:Vector2,brake:bool,throttle:float):
 	elif throttle<-.5:
 		drive=Drive.REVERSE
 		target=-14.
-	elif throttle>.5:
+	elif throttle>.5 and not systems.down(0) and not systems.down(1):
 		drive=Drive.BOOST
 		target=52.
+	if systems.down(1): target=minf(16.,target)
 	speed=move_toward(speed,target,dt*(68. if brake or speed>target else 32.))
 	distance=maxf(0.,distance+speed*dt)
 	if distance==0. and speed<0.: speed=0.
@@ -475,6 +493,7 @@ func _fly(dt:float,axis:Vector2,brake:bool,throttle:float):
 		var delta:=Vector3(offset.x-stone.x,offset.y-stone.y,distance-stone.z)
 		if delta.length_squared()<pow(RADIUS+stone.w,2.):
 			breach=repairs%3
+			systems.impact(breach)
 			repair=0.
 			# Clear the impact on the side we were travelling towards.
 			distance=stone.z+(-20. if speed<0. else 20.)
@@ -534,9 +553,17 @@ func _process(dt:float):
 		_refresh=0.
 		yaw=-2.59 if breach>=0 else 0.
 		pitch=-.11
+	if _lower!=systems.below(local.pos):
+		_lower=not _lower
+		_view_pos=local.pos
+		yaw=0.
+		pitch=-.04
+		_refresh=0.
+	deck.update_deck(systems,dt,_lower and entrance<0.,_refresh<=0.)
 	if _refresh<=0.:
-		_refresh=.08 if flying or vacuum else .24
+		_refresh=.06 if _lower else (.08 if flying or vacuum else .24)
 		for panel in panels:
+			if _lower: break
 			if panel.kind=="radar" or (panel.kind=="order" and not flying and not vacuum) or (panel.kind=="lock" and not vacuum and not flying) or (vacuum and panel.kind not in ["order","lock"]):
 				panel.refresh()
 	var working:=false
@@ -545,6 +572,8 @@ func _process(dt:float):
 		var m:Dictionary=members[id]
 		var actor=actors[id]
 		packs[id].visible=m.step>0
+		if systems.below(actor.position)!=systems.below(m.pos): actor.position=m.pos
+		actor.visible=_lower==systems.below(m.pos)
 		actor.position=actor.position.lerp(m.pos,1.-exp(-dt*22.))
 		actor.visual.rotation.y=m.yaw
 		if id!=uid:
@@ -563,6 +592,7 @@ func _process(dt:float):
 		light.position=flare.position
 		light.light_energy=2.5+sin(Time.get_ticks_msec()*.066)*1.6
 	for i in 3: port_lights[i].light_energy=(3.+sin(Time.get_ticks_msec()*.008)*1.4) if breach==i else 0.
+	if entrance<0.: space.belt.visible=not _lower
 	space.update_world(distance,offset,speed,dt)
 	if entrance>=0.:
 		for a in actors.values(): a.hide()

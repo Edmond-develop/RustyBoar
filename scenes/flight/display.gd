@@ -10,7 +10,7 @@ var flight
 var kind:String
 var font:=ThemeDB.fallback_font
 
-static func mount(owner_node,mode:String,pos:Vector3,width:float,height:float,yaw:=0.):
+static func mount(owner_node,mode:String,pos:Vector3,width:float,height:float,yaw:=0.,surface:Node3D=null):
 	var vp:=SubViewport.new()
 	vp.size=Vector2i(1050,roundi(1050.*height/width))
 	vp.disable_3d=true
@@ -33,7 +33,8 @@ static func mount(owner_node,mode:String,pos:Vector3,width:float,height:float,ya
 	glass.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	glass.rotation.y=yaw
 	glass.position=pos
-	owner_node.add_child(glass)
+	var parent:Node3D=surface if surface else owner_node
+	parent.add_child(glass)
 	return panel
 
 func refresh():
@@ -57,14 +58,91 @@ func pilot_panel(f):
 	line("%d м/с"%roundi(f.speed),696,62,36,AMBER if f.speed<0. else PAPER)
 	line("E  Встать",866,62,32)
 	line("Руль   Мышь / WASD",445,154,31)
-	key_tile(440,177,"Space   Форсаж",f.drive==f.Drive.BOOST)
+	var limited:bool=f.systems.down(0) or f.systems.down(1)
+	key_tile(440,177,"Нет форсажа" if limited else "Space   Форсаж",limited or f.drive==f.Drive.BOOST,ALERT if limited else TEAL)
 	key_tile(737,177,"Shift   Стоп",f.drive==f.Drive.BRAKE,AMBER)
 	key_tile(440,254,"Ctrl   Назад",f.drive==f.Drive.REVERSE,AMBER)
 	var charge:float=f.dash_cooldown
 	var dash_text:="Q / ЛКМ   Рывок" if charge<=0. else "Рывок   %.1f с"%maxf(.1,charge)
-	key_tile(737,254,dash_text,charge>f.DASH_COOLDOWN-f.DASH_TIME)
+	key_tile(737,254,"Нет рывка" if f.systems.down(2) else dash_text,f.systems.down(2) or charge>f.DASH_COOLDOWN-f.DASH_TIME,ALERT if f.systems.down(2) else TEAL)
 	if charge>0.:
 		tile(743,323,maxf(8.,272.*(1.-charge/f.DASH_COOLDOWN)),8,TEAL,4)
+
+func lift_panel(e,upper:bool):
+	line("ПАЛУБА   /   01" if upper else "ПАЛУБА   /   02",43,73,43,TEAL)
+	line("Машинный зал" if upper else "Мостик",40,179,84)
+	line("Грузовой слева     /     Мастерская справа" if upper else "Штурвал     /     Шлюз",45,247,40)
+	tile(39,290,970,153,WELL,22)
+	var damage:bool=flight.breach>=0
+	var report:String="Пробоина   /   Узлы: %d из 3"%(3-e.faults()) if damage else e.summary()
+	line(report,68,355,47,ALERT if damage or e.faults() else TEAL)
+	line("Запчасти: %d    /    Захваты: %d из 2"%[e.state.kits,[0,1,1,2][e.state.clamps]],68,411,38)
+	tile(39,482,970,120,AMBER,26)
+	var text:="E    Спуститься" if upper else "E    Подняться"
+	if flight.members.get(flight.uid,{}).get("step",0)>0: text="Сначала вернитесь из шлюза"
+	line(text,72,562,56,BACK)
+
+func service_panel(e,i:int):
+	var s:Dictionary=e.state
+	var title:String
+	var info:String
+	var action:String
+	var bar:=-1.
+	var band:=false
+	var color:=TEAL
+	if i>=e.LATCH:
+		var locked:bool=bool(s.clamps & (1<<(i-e.LATCH)))
+		title="Захват   /   0%d"%(i-e.LATCH+1)
+		info="Два захвата сохранят детали при ударе"
+		action="Груз закреплён" if s.clamps==3 else ("Затянут   /   Нужен второй" if locked else "E    Натянуть ремень")
+		if s.clamps!=3: color=AMBER
+	elif i==e.WORK:
+		title="Ремкомплекты   /   %d из 3"%s.kits
+		info="Детали поступают прямо к узлам"
+		action="E    Собрать комплект" if s.kits<3 else "Запас полон"
+		if s.press>0.:
+			bar=1.-s.press/3.
+			action="Пресс работает"
+	else:
+		title=e.NAMES[i]
+		info="Диагностика пройдена"
+		action="В работе"
+		if e.down(i):
+			color=ALERT
+			info=e.FAULTS[i]+"   /   "+e.LOSS[i]
+		var v:float=s.value[i]
+		match s.stage[i]:
+			e.TRIPPED: action="E    "+e.ISOLATE[i]
+			e.DRAIN:
+				bar=v
+				action=["Разряд", "Сброс давления", "Выбег"][i]+"   %d%%"%ceili(v*100.)
+			e.EMPTY:
+				info="Контур отключён   /   Детали: %d"%s.kits
+				action="E    "+e.REPLACE[i] if s.kits>0 else "За деталями в мастерскую  ›"
+			e.FIT,e.TEST:
+				bar=v
+				color=AMBER
+				info="Узел изолирован"
+				action="Монтаж" if s.stage[i]==e.FIT else ["Проверка цепи","Проверка герметичности","Пробный пуск"][i]
+			e.TUNE:
+				bar=v
+				band=true
+				color=AMBER
+				info=("Повтор   /   " if s.retry[i] else "")+(["Заряд", "Давление", "Фаза"][i])+"   %.1f"%(v*e.SCALE[i])+e.UNITS[i]
+				action="Зажмите E, отпустите на зелёном" if i!=2 else "Нажмите E в зелёной зоне"
+	line(title,40,78,59,color)
+	line(info,42,158,42)
+	if band:
+		tile(42,199,960,45,WELL,12)
+		tile(42+960*e.LOW[i],199,960*(e.HIGH[i]-e.LOW[i]),45,TEAL,12)
+		tile(35+960*bar,186,14,71,PAPER,7)
+	elif bar>=0.:
+		tile(42,205,960,30,WELL,12)
+		tile(42,205,maxf(20.,bar*960.),30,color,10)
+	else:
+		line("Обшивка повреждена   /   Шлюз наверху" if flight.breach>=0 else "Обшивка герметична",42,239,37,AMBER if flight.breach>=0 else TEAL)
+	tile(35,282,980,110,WELL,22)
+	line(action,59,355,46 if action.length()<31 else 41,color)
 
 func _draw():
 	if not flight: return
@@ -73,13 +151,17 @@ func _draw():
 	var broken:bool=f.breach>=0
 	var status:String="В корпусе пробоина" if broken else "Обшивка в норме"
 	draw_rect(Rect2(Vector2.ZERO,size),BACK)
+	if kind.begins_with("unit"):
+		service_panel(f.systems,int(kind.trim_prefix("unit")))
+		return
 	match kind:
+		"down", "up": lift_panel(f.systems,kind=="down")
 		"order":
 			line("RUSTY BOAR     /     ЗАКАЗ  07",48,68,35,TEAL)
 			line("Борея",44,176,94)
 			line("Станция «Пик»    /    700 м",48,237,43)
 			line("Груз    1 контейнер",49,319,41)
-			line("Награда    1 000 кр",49,376,41,AMBER)
+			line("Лифт за спиной   /   Нижняя палуба" if f.accepted else "Награда    1 000 кр",49,376,38,AMBER)
 			for i in 90:
 				var a:float=(i-45.)/45.
 				var w:=sqrt(maxf(0.,1.-a*a))*134.
@@ -126,13 +208,17 @@ func _draw():
 			if broken:
 				line("Сектор  %02d    /    Авария"%(f.breach+1),442,167,42,ALERT)
 				line("Скафандр в правом отсеке",442,229,35)
-				line("Затем трос и шлюз",442,284,35,TEAL)
+				line("Узлы   /   Лифт на корме",442,284,35,TEAL)
 			elif not f.accepted:
 				line("Примите заказ",442,189,49)
 				line("Терминал слева",442,268,42,AMBER)
 			elif f.outside_count()>0:
 				line("Экипаж за бортом",442,184,47,AMBER)
 				line("Дождитесь возвращения",442,262,36)
+			elif f.systems.faults() and not f.pilot:
+				line(f.systems.summary(),442,168,31,ALERT)
+				line("Кормовой лифт к узлам",442,231,36)
+				if f.systems.faults()==1: line("E    Резервный режим",442,291,39,AMBER)
 			elif not f.pilot:
 				line("E     Занять штурвал",442,183,47,AMBER)
 				line("W A S D     Манёвр",442,265,40)
@@ -143,7 +229,7 @@ func _draw():
 			line(status,35,158,62,ALERT if broken else PAPER)
 			var step:int=state.get("step",0)
 			line(["E    Надеть скафандр","E    Пристегнуть трос","E    Выйти за борт","E    Вернуться"][step] if broken or step else "Доступ при аварии",35,253,55,AMBER)
-			line("Ремонт    Удерживайте E у пробоины",35,330,43)
+			line("Удерживайте E у пробоины" if broken else ("Авария узлов   /   Лифт на корме" if f.systems.faults() else "Все системы в норме"),35,330,43)
 		"outside":
 			line("ШЛЮЗ     /     E    На борт",34,90,64,TEAL)
 			line("Зажать E    /    Space вверх    Ctrl вниз" if broken else "Ремонт завершён",34,192,46,AMBER)
