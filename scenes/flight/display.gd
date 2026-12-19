@@ -8,7 +8,38 @@ const BACK:=Color("#03132b")
 const WELL:=Color("#09294b")
 var flight
 var kind:String
-var font:=ThemeDB.fallback_font
+var font:Font
+var heading:Font
+var accent:Color
+var glass:MeshInstance3D
+
+static func face(width:float,weight:float,tracking:int)->FontVariation:
+	var cut:=FontVariation.new()
+	cut.base_font=ThemeDB.fallback_font
+	cut.variation_transform=Transform2D(Vector2(width,0.),Vector2(-.058,1.),Vector2.ZERO)
+	cut.variation_embolden=weight
+	cut.spacing_glyph=tracking
+	return cut
+
+func design():
+	font=face(.94,.18,1)
+	match kind:
+		"order":
+			heading=face(1.05,.64,2)
+			accent=Color("53ebff")
+		"lock", "outside":
+			heading=face(.95,.62,2)
+			accent=TEAL
+		"radar":
+			heading=face(.91,.42,1)
+			accent=Color("6baaff")
+		"up", "down":
+			heading=face(.95,.51,2)
+			accent=AMBER
+		_:
+			heading=face(.94,.47,1)
+			accent=[Color("53ddff"),TEAL,AMBER,Color("af96ff"),AMBER,AMBER][int(kind.trim_prefix("unit"))]
+
 
 static func mount(owner_node,mode:String,pos:Vector3,width:float,height:float,yaw:=0.,surface:Node3D=null):
 	var vp:=SubViewport.new()
@@ -19,6 +50,7 @@ static func mount(owner_node,mode:String,pos:Vector3,width:float,height:float,ya
 	var panel=load("res://scenes/flight/display.gd").new()
 	panel.flight=owner_node
 	panel.kind=mode
+	panel.design()
 	panel.size=vp.size
 	vp.add_child(panel)
 	var glass:=MeshInstance3D.new()
@@ -30,6 +62,7 @@ static func mount(owner_node,mode:String,pos:Vector3,width:float,height:float,ya
 	mat.disable_fog=true
 	quad.material=mat
 	glass.mesh=quad
+	panel.glass=glass
 	glass.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	glass.rotation.y=yaw
 	glass.position=pos
@@ -42,7 +75,11 @@ func refresh():
 	queue_redraw()
 
 func line(s:String,x:float,y:float,pt:int,c:=PAPER,w:=1000.):
-	draw_string(font,Vector2(x,y),s,HORIZONTAL_ALIGNMENT_LEFT,w,pt,c)
+	var cut:=heading if pt>=45 else font
+	var width:=minf(w,size.x-x-22.)
+	var span:=cut.get_string_size(s,HORIZONTAL_ALIGNMENT_LEFT,-1,pt).x
+	if span>width: pt=maxi(16,floori(pt*width/span))
+	draw_string(cut,Vector2(x,y),s,HORIZONTAL_ALIGNMENT_LEFT,-1,pt,c)
 
 func tile(x:float,y:float,w:float,h:float,col:Color,r:=16):
 	var sb:=StyleBoxFlat.new()
@@ -57,21 +94,21 @@ func key_tile(x:float,y:float,text:String,lit:bool,tint:=TEAL):
 func pilot_panel(f):
 	line("%d м/с"%roundi(f.speed),696,62,36,AMBER if f.speed<0. else PAPER)
 	line("E  Встать",866,62,32)
-	line("Руль   Мышь / WASD",445,154,31)
+	line("WASD",445,154,32,accent)
 	var limited:bool=f.systems.down(0) or f.systems.down(1)
 	key_tile(440,177,"Нет форсажа" if limited else "Space   Форсаж",limited or f.drive==f.Drive.BOOST,ALERT if limited else TEAL)
 	key_tile(737,177,"Shift   Стоп",f.drive==f.Drive.BRAKE,AMBER)
 	key_tile(440,254,"Ctrl   Назад",f.drive==f.Drive.REVERSE,AMBER)
 	var charge:float=f.dash_cooldown
-	var dash_text:="Q / ЛКМ   Рывок" if charge<=0. else "Рывок   %.1f с"%maxf(.1,charge)
+	var dash_text:="Q   Рывок" if charge<=0. else "Рывок   %.1f с"%maxf(.1,charge)
 	key_tile(737,254,"Нет рывка" if f.systems.down(2) else dash_text,f.systems.down(2) or charge>f.DASH_COOLDOWN-f.DASH_TIME,ALERT if f.systems.down(2) else TEAL)
 	if charge>0.:
 		tile(743,323,maxf(8.,272.*(1.-charge/f.DASH_COOLDOWN)),8,TEAL,4)
 
 func lift_panel(e,upper:bool):
-	line("ПАЛУБА   /   01" if upper else "ПАЛУБА   /   02",43,73,43,TEAL)
+	line("ПАЛУБА   01" if upper else "ПАЛУБА   02",43,73,41,accent)
 	line("Машинный зал" if upper else "Мостик",40,179,84)
-	line("Грузовой слева     /     Мастерская справа" if upper else "Штурвал     /     Шлюз",45,247,40)
+	line("← Грузовой             Мастерская →" if upper else "Штурвал и шлюз",45,247,40)
 	tile(39,290,970,153,WELL,22)
 	var damage:bool=flight.breach>=0
 	var report:String=flight.Hatch.DAMAGE[flight.damage.grade]+"   /   Узлы: %d из 3"%(3-e.faults()) if damage else e.summary()
@@ -79,7 +116,7 @@ func lift_panel(e,upper:bool):
 	line("Запчасти: %d    /    Захваты: %d из 2"%[e.state.kits,[0,1,1,2][e.state.clamps]],68,411,38)
 	tile(39,482,970,120,AMBER,26)
 	var text:="E    Спуститься" if upper else "E    Подняться"
-	if flight.members.get(flight.uid,{}).get("step",0)>0: text="Сначала вернитесь из шлюза"
+	if flight.members.get(flight.uid,{}).get("cable",false): text="Верните трос в шлюз"
 	line(text,72,562,56,BACK)
 
 func service_panel(e,i:int):
@@ -89,24 +126,24 @@ func service_panel(e,i:int):
 	var action:String
 	var bar:=-1.
 	var band:=false
-	var color:=TEAL
+	var color:=accent
 	if i>=e.LATCH:
 		var locked:bool=bool(s.clamps & (1<<(i-e.LATCH)))
 		title="Захват   /   0%d"%(i-e.LATCH+1)
-		info="Два захвата сохранят детали при ударе"
+		info="Страховка груза"
 		action="Груз закреплён" if s.clamps==3 else ("Затянут   /   Нужен второй" if locked else "E    Натянуть ремень")
 		if s.clamps!=3: color=AMBER
 	elif i==e.WORK:
 		title="Ремкомплекты   /   %d из 3"%s.kits
-		info="Детали поступают прямо к узлам"
+		info="Гидропресс"
 		action="E    Собрать комплект" if s.kits<3 else "Запас полон"
 		if s.press>0.:
 			bar=1.-s.press/3.
 			action="Пресс работает"
 	else:
 		title=e.NAMES[i]
-		info="Диагностика пройдена"
-		action="В работе"
+		info="Номинальный режим"
+		action=""
 		if e.down(i):
 			color=ALERT
 			info=e.FAULTS[i]+"   /   "+e.LOSS[i]
@@ -159,10 +196,72 @@ func service_panel(e,i:int):
 	elif bar>=0.:
 		tile(42,205,960,30,WELL,12)
 		tile(42,205,maxf(20.,bar*960.),30,color,10)
-	else:
-		line("Обшивка повреждена   /   Шлюз наверху" if flight.breach>=0 else "Обшивка герметична",42,239,37,AMBER if flight.breach>=0 else TEAL)
+	elif action.is_empty():
+		for j in 28: tile(43+j*34,259,24,80 if j%7==0 else 52,accent if j%7==0 else WELL,10)
+		return
 	tile(35,282,980,110,WELL,22)
 	line(action,59,355,46 if action.length()<31 else 41,color)
+
+func airlock_panel(m:Dictionary):
+	var f=flight
+	var target:Dictionary=f.EVA.target(f.members)
+	for i in 2:
+		var on:bool=m.suit if i==0 else m.cable
+		var x:=26.+i*508.
+		var tone:=TEAL if on else AMBER
+		var near:bool=f.EVA.at_rack(m.pos) if i==0 else f.EVA.at_lock(m.pos)
+		tile(x,25,490,141,Color("104879") if near else WELL,24)
+		var hub:=Vector2(x+74.,95.)
+		if i==0:
+			draw_arc(hub,41.,-PI,0.,40,tone,8.,true)
+			tile(x+33.,91.,82.,38.,tone,16)
+			tile(x+43.,91.,62.,22.,BACK,10)
+		else:
+			for radius in [14.,36.]: draw_arc(hub,radius,0.,TAU,48,tone,8.,true)
+			tile(x+104.,93.,10.,46.,tone,5)
+		line("Скафандр" if i==0 else "Лебёдка",x+146.,88.,49,PAPER,328.)
+		line("R   Вернуть" if on else ("E   Надеть" if i==0 else "E   Пристегнуть"),x+146.,141.,38,tone,328.)
+	if f.pilot:
+		line("Шлюз заблокирован",42,264,52,AMBER)
+		return
+	tile(26,186,490,113,TEAL if m.suit and m.cable else AMBER,23)
+	line("Q    За борт",71,261,53,BACK,404.)
+	if not target.is_empty():
+		var action:="F   Спасти"
+		if target.probe!=Vector3.ZERO: action="Буксир" if not target.towed else "Возврат"
+		line(action+"   %d м"%ceili(target.pos.distance_to(f.EXIT)),550,256,43,TEAL,469.)
+	elif not m.suit: line("Замерзание   %d с"%ceili(f.EVA.EXPOSURE*(1.-m.cold)),560,256,43,ALERT)
+	elif not m.cable: line("Тяга   %d%%"%roundi(100.*m.gas/f.EVA.PROPELLANT),560,256,43,AMBER)
+	else: line("Готов к выходу",560,256,43,TEAL)
+
+func hatch_panel(m:Dictionary):
+	var distance:float=m.pos.distance_to(flight.EXIT)
+	var title:="E    На борт"
+	var info:="Shift    Лебёдка" if m.cable else "Shift    Тормоз"
+	var color:=TEAL
+	if m.towed:
+		title="Буксировка"
+		info="До шлюза   %.1f м"%distance
+	elif m.probe!=Vector3.ZERO:
+		title="Буксир"
+		info="До захвата   %.1f м"%m.probe.distance_to(m.pos)
+	elif flight.EVA.lost(m) and not m.cable:
+		title="Дрейф"
+		info="Обмерзание" if not m.suit else "Нет тяги"
+		color=ALERT
+	else:
+		if distance>=flight.EVA.BOARD_RANGE: title="Шлюз   %.1f м"%distance
+		if not m.suit:
+			color=AMBER
+			if not m.cable: info="До отказа   %d с"%ceili((1.-m.cold)*flight.EVA.EXPOSURE)
+	tile(42,41,966,244,WELL,48)
+	center_text(title.replace(".",","),209,127,color)
+	center_text(info.replace(".",","),420,82,PAPER)
+
+func center_text(s:String,y:float,pt:int,c:Color):
+	var span:=heading.get_string_size(s,HORIZONTAL_ALIGNMENT_LEFT,-1,pt).x
+	var px:=mini(pt,floori(pt*893./maxf(1.,span)))
+	draw_string(heading,Vector2(45.,y),s,HORIZONTAL_ALIGNMENT_CENTER,960,px,c)
 
 func _draw():
 	if not flight: return
@@ -171,24 +270,27 @@ func _draw():
 	var broken:bool=f.breach>=0
 	var status:String="%02d   /   "%(f.breach+1)+f.Hatch.DAMAGE[f.damage.grade] if broken else "Обшивка в норме"
 	draw_rect(Rect2(Vector2.ZERO,size),BACK)
+	if kind not in ["lock","outside","radar"]:
+		tile(0,32,12,65,accent,6)
+		for i in 3: tile(875+47*i,42,33,13,accent if i==0 else WELL,6)
 	if kind.begins_with("unit"):
 		service_panel(f.systems,int(kind.trim_prefix("unit")))
 		return
 	match kind:
 		"down", "up": lift_panel(f.systems,kind=="down")
 		"order":
-			line("RUSTY BOAR     /     ЗАКАЗ  07",48,68,35,TEAL)
+			line("ДОСТАВКА    07",48,68,35,TEAL)
 			line("Борея",44,176,94)
 			line("Станция «Пик»    /    700 м",48,237,43)
-			line("Груз    1 контейнер",49,319,41)
-			line("Лифт за спиной   /   Нижняя палуба" if f.accepted else "Награда    1 000 кр",49,376,38,AMBER)
+			line("1 контейнер",49,319,41)
+			line("1 000 кр",49,376,38,AMBER)
 			for i in 90:
 				var a:float=(i-45.)/45.
 				var w:=sqrt(maxf(0.,1.-a*a))*134.
 				draw_line(Vector2(823.-w,218.+a*134.),Vector2(823.+w,218.+a*134.),Color(.06,.41,.76).lerp(TEAL,.42+.25*cos(a*13.)),3.6)
 			draw_arc(Vector2(822,219),159.,-.89,3.8,84,TEAL,3.,true)
 			tile(43,419,957,93,TEAL if not f.accepted else WELL,23)
-			line("E     Принять заказ" if not f.accepted else "Заказ принят     /     К штурвалу",81,482,46,BACK if not f.accepted else TEAL)
+			line("E     Принять заказ" if not f.accepted else "Заказ принят",81,482,46,BACK if not f.accepted else TEAL)
 		"radar":
 			tile(12,12,397,size.y-24,WELL,22)
 			var mid:=Vector2(211.,size.y*.5)
@@ -197,19 +299,22 @@ func _draw():
 			draw_line(mid-Vector2(0,149),mid+Vector2(0,149),Color("#1a6592"),2.)
 			var danger:=INF
 			var reverse:bool=f.speed<0. or (f.speed==0. and f.drive==f.Drive.REVERSE)
-			for rock in f.course:
+			var threat:=-1
+			if f.pilot:
+				var hit=f.forecast(4.)
+				threat=hit.index
+				danger=hit.time
+			for i in f.field.bodies.size():
+				var body=f.field.bodies[i]
+				if body.broken: continue
+				var rock:Vector3=body.center(f.field.clock)
 				var dz:float=(rock.z-f.distance)*(-1. if reverse else 1.)
-				if dz< -rock.w-f.RADIUS or dz>f.RADAR_RANGE: continue
+				if i!=threat and (dz< -body.radius-10. or dz>f.RADAR_RANGE): continue
 				var offset:Vector2=(Vector2(rock.x,rock.y)-f.offset)*Vector2(5.,-5.)
 				if absf(offset.x)>162. or absf(offset.y)>134.: continue
-				var c:=AMBER
-				var radius:float=rock.w+f.RADIUS
-				var chord:float=radius*radius-offset.length_squared()/25.
-				if dz>=0. and chord>0.:
-					c=ALERT
-					danger=minf(danger,maxf(0.,dz-sqrt(chord)))
-				draw_arc(mid+offset,rock.w*5.,0.,TAU,36,c,3.,true)
-				draw_circle(mid+offset,lerpf(12.,2.,maxf(dz,0.)/f.RADAR_RANGE),c)
+				var c:=ALERT if i==threat else AMBER
+				draw_arc(mid+offset,body.radius*5.,0.,TAU,36,c,3.,true)
+				draw_circle(mid+offset,lerpf(12.,2.,clampf(dz/f.RADAR_RANGE,0.,1.)),c)
 			var sign_y:=-1 if reverse else 1
 			draw_colored_polygon(PackedVector2Array([mid+Vector2(0,-16*sign_y),mid+Vector2(-17,11*sign_y),mid+Vector2(0,6*sign_y),mid+Vector2(17,11*sign_y)]),AMBER if reverse else PAPER)
 			if f.pilot:
@@ -220,7 +325,9 @@ func _draw():
 				line("%d м"%ceili(f.LENGTH-f.distance),442,62,38,TEAL)
 				if danger<INF:
 					tile(805,117,211,45,ALERT,12)
-					line("Риск  %d м"%ceili(danger),822,150,30,BACK)
+					line(("Риск  %.1f с"%danger).replace(".",","),822,150,30,BACK)
+				elif f._glide>0.:
+					line("Касание",823,150,30,AMBER)
 			else:
 				line("БОРЕЯ     /     %d м"%ceili(f.LENGTH-f.distance),442,63,40,TEAL)
 			tile(444,88,564,15,WELL,7)
@@ -228,40 +335,29 @@ func _draw():
 			if broken:
 				line(status,442,155,40,ALERT)
 				line("Удар %d м/с    /    Отказы: %d"%[roundi(f.damage.normal_speed),f.systems.faults()],442,211,34,AMBER)
-				line("Скафандр справа",442,266,36)
+				line("Шлюз справа",442,266,36)
 				if f.systems.faults(): line("К узлам через кормовой лифт",442,317,31,TEAL)
 			elif not f.accepted:
 				line("Примите заказ",442,189,49)
 				line("Терминал слева",442,268,42,AMBER)
 			elif f.outside_count()>0:
 				line("Экипаж за бортом",442,184,47,AMBER)
-				line("Дождитесь возвращения",442,262,36)
+				line("Спасение в шлюзе",442,262,36)
 			elif f.systems.faults() and not f.pilot:
 				line(f.systems.summary(),442,168,31,ALERT)
 				line("Кормовой лифт к узлам",442,231,36)
 				if f.systems.faults()==1: line("E    Резервный режим",442,291,39,AMBER)
 			elif not f.pilot:
 				line("E     Занять штурвал",442,183,47,AMBER)
-				line("W A S D     Манёвр",442,265,40)
+
 			else:
 				pilot_panel(f)
-		"lock":
-			line("ШЛЮЗ    /    ВНЕШНИЙ ДОСТУП",35,72,48,TEAL)
-			line(status,35,158,62,ALERT if broken else PAPER)
-			var step:int=state.get("step",0)
-			line(["E    Надеть скафандр","E    Пристегнуть трос","E    Выйти за борт","E    Вернуться"][step] if broken or step else "Доступ при аварии",35,253,55,AMBER)
-			line("E   Авто     /     ЛКМ   Вести по метке" if broken else ("Авария узлов   /   Лифт на корме" if f.systems.faults() else "Все системы в норме"),35,330,43)
-		"outside":
-			line("ШЛЮЗ     /     E    На борт",34,90,64,TEAL)
-			line("Зажать E    /    Space вверх    Ctrl вниз" if broken else "Ремонт завершён",34,192,46,AMBER)
-			tile(36,248,974,44,WELL)
-			tile(36,248,maxf(24.,974.*f.repair/f.REPAIR_TIME),44,TEAL)
+		"lock": airlock_panel(state)
+		"outside": hatch_panel(state)
 		_:
 			var id:=int(kind)
-			line("ОБШИВКА     /     %02d"%(id+1),38,96,60,TEAL)
-			if f.breach!=id:
-				line("Герметично",38,212,80,TEAL)
-				return
+			if f.breach!=id: return
+			line("СЕКТОР    %02d"%(id+1),38,86,52,accent)
 			var p:float=f.repair/f.REPAIR_TIME
 			var task:int=f.Hatch.task(f.damage.grade,p)
 			var label:String=f.Hatch.TASK[task]
@@ -274,7 +370,7 @@ func _draw():
 					var pressure:=clampi(roundi((p-.90)*750.),0,60)
 					label=("Опрессовка" if pressure<60 else "Выдержка")+"    %d кПа"%pressure
 			line(label,38,184,63,ALERT if f.damage.loose>=0 else AMBER)
-			var prompt:="E   Авто     /     ЛКМ   Вести по метке"
+			var prompt:="E   Авто       ЛКМ   Вручную"
 			if state.get("trip",false): prompt="Перегрев   /   Охлаждение"
 			elif state.get("heat",0.)>.68: prompt="Нагрев   /   Отпустите ЛКМ"
 			line(prompt,38,260,46,ALERT if state.get("heat",0.)>.68 else PAPER)

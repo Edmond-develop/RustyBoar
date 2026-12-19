@@ -1,21 +1,7 @@
-extends Node3D
+extends "res://scenes/flight/fixtures.gd"
 ## The lower pressure deck uses its own interior space, clear of the EVA volume.
 const Systems:=preload("res://scenes/flight/engineering.gd")
 const Screen:=preload("res://scenes/flight/display.gd")
-const HULL:=0
-const INK:=1
-const PLATE:=2
-const IVORY:=3
-const STRIPE:=4
-const COPPER:=5
-const ICE:=6
-const GOLD:=7
-const MINT:=8
-const RED:=9
-const PALETTE:=["223751","091829","436281","b7d6e2","ef7822","a24a24","81dfff","ff972b","45ffd2","ff391d"]
-var mats:Array[StandardMaterial3D]=[]
-var groups:={}
-var lights:=[]
 var alarms:=[]
 var belts:=[]
 var cores:=[]
@@ -29,24 +15,8 @@ var rotor:=Node3D.new()
 var press:=Node3D.new()
 var panels:=[]
 var bridge_panel
-var cube:=BoxMesh.new()
-var cyl:=CylinderMesh.new()
-
 func build(f):
 	position.y=Systems.LEVEL
-	cube.size=Vector3.ONE
-	cyl.radial_segments=24
-	cyl.height=1.
-	for i in PALETTE.size():
-		var mat:=StandardMaterial3D.new()
-		mat.albedo_color=Color(PALETTE[i])
-		mat.metallic=.32
-		mat.roughness=.39
-		if i>=ICE:
-			mat.emission_enabled=true
-			mat.emission=mat.albedo_color
-			mat.emission_energy_multiplier=2.2
-		mats.append(mat)
 	_lift(f,true)
 	_lift(f,false)
 	_structure()
@@ -72,51 +42,11 @@ func build(f):
 			var dest:="МАСТЕРСКАЯ" if lab else "ГРУЗОВОЙ"
 			_sign(dest if face!=side else "МАШИННЫЙ ЗАЛ",Vector3(x,3.82,0),face*PI*.5,lab or face==side)
 		var cx:float=side*12.
-		_sign("03   /   ПРЕСС" if lab else "01   /   ГРУЗ",Vector3(cx,4.46,-4.8),0.,lab)
 		_lamp(Vector3(cx,3.8,0.),ICE if lab else GOLD,9.)
 		_lamp(Vector3(cx,3.3,4.7),ICE,5.4)
 		_lamp(Vector3(side*3.4,4.,1.4),ICE,8.)
 		_sign("ГРУЗОВОЙ   ‹" if side<0 else "›   МАСТЕРСКАЯ",Vector3(side*4.32,4.46,-4.65),0.,lab)
 	_batch()
-
-func _part(p:Vector3,d:Vector3,m:int,round_shape:=false,rot:=Vector3.ZERO,parent:Node3D=null):
-	var tr:=Transform3D(Basis.from_euler(rot).scaled_local(d),p)
-	if parent:
-		var mesh:=MeshInstance3D.new()
-		mesh.mesh=cyl if round_shape else cube
-		mesh.material_override=mats[m]
-		mesh.transform=tr
-		parent.add_child(mesh)
-		return mesh
-	var key:=m+(100 if round_shape else 0)
-	if not groups.has(key): groups[key]=[]
-	groups[key].append(tr)
-
-func _box(x:float,y:float,z:float,w:float,h:float,d:float,m:int):
-	_part(Vector3(x,y,z),Vector3(w,h,d),m)
-
-func _batch():
-	for k in groups:
-		var mm:=MultiMesh.new()
-		mm.transform_format=MultiMesh.TRANSFORM_3D
-		mm.mesh=cyl if k>=100 else cube
-		mm.instance_count=groups[k].size()
-		for i in mm.instance_count: mm.set_instance_transform(i,groups[k][i])
-		var inst:=MultiMeshInstance3D.new()
-		inst.multimesh=mm
-		inst.material_override=mats[k%100]
-		add_child(inst)
-	groups.clear()
-
-func _lamp(p:Vector3,m:int,r:float)->OmniLight3D:
-	var bulb:=OmniLight3D.new()
-	bulb.omni_range=r
-	bulb.light_energy=3.2
-	bulb.light_color=mats[m].albedo_color
-	bulb.position=p
-	add_child(bulb)
-	lights.append(bulb)
-	return bulb
 
 func _sign(text:String,p:Vector3,angle:float,cool:bool):
 	var panel:=Node3D.new()
@@ -128,6 +58,7 @@ func _sign(text:String,p:Vector3,angle:float,cool:bool):
 	var label:=Label3D.new()
 	label.position.z=.08
 	label.text=text
+	label.font=Screen.face(.92,.44,2)
 	label.font_size=80
 	label.pixel_size=.0041
 	label.outline_size=0
@@ -228,7 +159,7 @@ func update_deck(e,dt:float,lower:bool,refresh:bool):
 	var s:Dictionary=e.state
 	if refresh:
 		var f=bridge_panel.flight
-		var suit:int=f.members[f.uid].step
+		var suit:=int(f.members[f.uid].cable)
 		var changed:bool=visible!=lower or _last_breach!=f.breach or _last_suit!=suit or _last_state.is_empty() or _last_state.stage!=s.stage or _last_state.kits!=s.kits or _last_state.clamps!=s.clamps
 		if lower:
 			if changed:

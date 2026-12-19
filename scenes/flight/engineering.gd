@@ -158,7 +158,7 @@ func tick(dt:float,members:Dictionary,commands:Dictionary):
 				var id:int=operators[i]
 				if not id: continue
 				var cmd:Array=commands.get(id,[])
-				if not members.has(id) or station(members[id].pos)!=i or cmd.is_empty() or Time.get_ticks_msec()-int(cmd[6])>450:
+				if not members.has(id) or members[id].step==3 or station(members[id].pos)!=i or cmd.is_empty() or Time.get_ticks_msec()-int(cmd[6])>450:
 					_reset(i)
 				elif cmd[4]:
 					state.value[i]=v+dt*(.31 if i==0 else .22)
