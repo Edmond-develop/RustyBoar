@@ -17,6 +17,7 @@ func _ready() -> void:
 	_bind_keys("quiet", [KEY_CTRL, KEY_C])
 	_bind_keys("interact", [KEY_E])
 	_bind_keys("throw", [KEY_Q])
+	_bind_keys("flight_dash", [KEY_Q])
 	_bind_keys("reactor", [KEY_Y])
 	_bind_keys("shake_ice", [KEY_R])
 	_bind_keys("rip", [KEY_F])             # держать рядом с другом — оторвать ему руку/ногу
@@ -37,6 +38,7 @@ func _ready() -> void:
 	var lmb_use := InputEventMouseButton.new()
 	lmb_use.button_index = MOUSE_BUTTON_LEFT
 	InputMap.action_add_event("use_item", lmb_use)
+	InputMap.action_add_event("flight_dash", lmb_use)
 	_ensure_action("use_alt")
 	var rmb := InputEventMouseButton.new()
 	rmb.button_index = MOUSE_BUTTON_RIGHT
@@ -67,6 +69,7 @@ func _ready() -> void:
 	_bind_button("jump", JOY_BUTTON_A)
 	_bind_button("interact", JOY_BUTTON_X)
 	_bind_button("throw", JOY_BUTTON_Y)
+	_bind_button("flight_dash", JOY_BUTTON_Y)
 	_bind_button("sprint", JOY_BUTTON_LEFT_STICK)
 	_bind_button("quiet", JOY_BUTTON_RIGHT_SHOULDER)
 	_bind_button("shake_ice", JOY_BUTTON_B)

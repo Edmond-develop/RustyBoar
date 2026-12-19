@@ -43,7 +43,18 @@ var _sent:=false
 var _was_pilot:=false
 var _last_step:=0
 var _view_pos:=Vector3.ZERO
-var _roll:=0.
+const RADAR_RANGE:=154.
+const LIMIT:=Vector2(26.,19.)
+const DASH_TIME:=.32
+const DASH_RANGE:=16.
+const DASH_COOLDOWN:=3.
+enum Drive { CRUISE, BRAKE, BOOST, REVERSE }
+var drive:=Drive.CRUISE
+var dash_cooldown:=0.
+var _dash_left:=0.
+var _dash_dir:=Vector2.ZERO
+var _stick:=Vector2.ZERO
+var _recaptured:=false
 var ropes:={}
 var port_lights:=[]
 var tool:Node3D
@@ -201,8 +212,15 @@ func _spawn():
 	_view_pos=members[uid].pos
 	cam.make_current()
 
+func _release_helm():
+	pilot=0
+	speed=0.
+	drift=Vector2.ZERO
+	drive=Drive.CRUISE
+	_dash_left=0.
+
 func _left(id:int):
-	if pilot==id: pilot=0
+	if pilot==id: _release_helm()
 	if actors.has(id):
 		actors[id].queue_free()
 		ropes[id].queue_free()
@@ -224,12 +242,13 @@ func outside_count()->int:
 func _unhandled_input(event:InputEvent):
 	if entrance>=0.: return
 	if event.is_action_pressed("ui_cancel"):
+		_stick=Vector2.ZERO
 		Input.mouse_mode=Input.MOUSE_MODE_VISIBLE
-	elif event is InputEventMouseButton and event.pressed:
+	elif event is InputEventMouseButton and event.pressed and Input.mouse_mode!=Input.MOUSE_MODE_CAPTURED:
 		Input.mouse_mode=Input.MOUSE_MODE_CAPTURED
-	elif event is InputEventMouseMotion and pilot!=uid and Input.mouse_mode==Input.MOUSE_MODE_CAPTURED:
-		yaw=wrapf(yaw-event.relative.x*.00255,-PI,PI)
-		pitch=clampf(pitch-event.relative.y*.00255,-1.43,1.43)
+		_recaptured=true
+	elif event is InputEventMouseMotion and Input.mouse_mode==Input.MOUSE_MODE_CAPTURED:
+		_mouse_motion(event)
 	elif event.is_action_pressed("interact") and Network.in_game:
 		if multiplayer.is_server(): interact(uid)
 		else: _request.rpc_id(1)
@@ -243,7 +262,7 @@ func interact(id:int):
 	var m:Dictionary=members[id]
 	var p:Vector3=m.pos
 	if pilot==id:
-		pilot=0
+		_release_helm()
 	elif m.step==3:
 		if p.distance_to(EXIT)<1.62 and (breach<0 or (p+Vector3.UP*.1).distance_to(patch(breach))>2.32):
 			m.step=0
@@ -270,6 +289,56 @@ func interact(id:int):
 		m.vel=Vector3.ZERO
 	_refresh=0.
 
+func _mouse_motion(event:InputEventMouseMotion):
+	if pilot==uid:
+		_stick=(_stick+event.screen_relative*.022).limit_length()
+	else:
+		yaw=wrapf(yaw-event.relative.x*.00255,-PI,PI)
+		pitch=clampf(pitch-event.relative.y*.00255,-1.43,1.43)
+
+func _steering()->Vector2:
+	var axis:=Input.get_vector("move_left","move_right","move_forward","move_back")
+	if pilot!=uid or not axis.is_zero_approx(): return axis
+	return _stick
+
+@rpc("any_peer","call_remote","reliable")
+func _request_dash(axis:Vector2):
+	if multiplayer.is_server(): _dash(multiplayer.get_remote_sender_id(),axis)
+
+func _dash(id:int,axis:Vector2):
+	if not pilot or id!=pilot or dash_cooldown>0. or not axis.is_finite(): return
+	_dash_dir=Vector2(axis.x,-axis.y).normalized() if axis.length()>.12 else _escape_direction()
+	if offset.distance_to((offset+_dash_dir*DASH_RANGE).clamp(-LIMIT,LIMIT))<1.: return
+	_dash_left=DASH_TIME
+	dash_cooldown=DASH_COOLDOWN
+
+# Neutral tap: prefer a full-length burst with the most clearance ahead.
+func _escape_direction()->Vector2:
+	var best:=-INF
+	var direction:=Vector2.ZERO
+	for i in 8:
+		var unit:=Vector2.from_angle(i*TAU/8.)
+		var target:=(offset+unit*DASH_RANGE).clamp(-LIMIT,LIMIT)
+		if target.distance_to(offset)<1.: continue
+		var clearance:=40.
+		var blocked:=false
+		var start:=Vector3(offset.x,offset.y,distance)
+		var finish:=Vector3(target.x,target.y,distance+speed*DASH_TIME)
+		for stone in course:
+			var dz:float=(stone.z-distance)*(-1. if speed<0. else 1.)
+			if dz< -16. or dz>RADAR_RANGE: continue
+			var center:=Vector3(stone.x,stone.y,stone.z)
+			if Geometry3D.get_closest_point_to_segment(center,start,finish).distance_to(center)<stone.w+RADIUS:
+				blocked=true
+			if dz>=0.:
+				clearance=minf(clearance,target.distance_to(Vector2(stone.x,stone.y))-stone.w-RADIUS)
+		var score:=clearance+target.distance_to(offset)*.25-target.length()*.1
+		if blocked: score-=100.
+		if score>best:
+			best=score
+			direction=unit
+	return direction
+
 @rpc("any_peer","call_remote","unreliable_ordered")
 func _intent(axis:Vector2,heading:float,tilt:float,brake:bool,work:bool,rise:float):
 	if not multiplayer.is_server() or not axis.is_finite() or not is_finite(heading) or not is_finite(tilt) or not is_finite(rise): return
@@ -285,6 +354,8 @@ func _snapshot(team:Dictionary,course_state:Dictionary):
 	accepted=course_state.accepted
 	offset=course_state.offset
 	speed=course_state.speed
+	drive=course_state.drive
+	dash_cooldown=course_state.cooldown
 	distance=course_state.distance
 	drift=course_state.drift
 	repair=course_state.repair
@@ -293,8 +364,15 @@ func _snapshot(team:Dictionary,course_state:Dictionary):
 
 func _physics_process(dt:float):
 	if not Network.in_game: return
-	var axis:=Input.get_vector("move_left","move_right","move_forward","move_back")
-	var input:=[axis,yaw,pitch,Input.is_action_pressed("sprint"),Input.is_action_pressed("interact"),Input.get_axis("quiet","jump"),Time.get_ticks_msec()]
+	var axis:=_steering()
+	if pilot==uid and not _recaptured and Input.is_action_just_pressed("flight_dash"):
+		if multiplayer.is_server(): _dash(uid,axis)
+		else: _request_dash.rpc_id(1,axis)
+	_recaptured=false
+	_stick*=exp(-dt*9.)
+	if _stick.length_squared()<.0001: _stick=Vector2.ZERO
+	var brake:=Input.is_action_pressed("sprint") or (pilot==uid and Input.is_action_pressed("use_alt"))
+	var input:=[axis,yaw,pitch,brake,Input.is_action_pressed("interact"),Input.get_axis("quiet","jump"),Time.get_ticks_msec()]
 	_send-=dt
 	if not multiplayer.is_server():
 		if _send<=0. and entrance<0.:
@@ -312,9 +390,10 @@ func _physics_process(dt:float):
 		simulate(dt)
 	if _send<=0. and Network.is_online():
 		_send=.033
-		_snapshot.rpc(members,{"pilot":pilot,"accepted":accepted,"offset":offset,"speed":speed,"distance":distance,"drift":drift,"repair":repair,"breach":breach,"entrance":entrance})
+		_snapshot.rpc(members,{"pilot":pilot,"accepted":accepted,"offset":offset,"speed":speed,"drive":drive,"cooldown":dash_cooldown,"distance":distance,"drift":drift,"repair":repair,"breach":breach,"entrance":entrance})
 
 func simulate(dt:float):
+	dash_cooldown=maxf(0.,dash_cooldown-dt)
 	var staff:=0
 	for id in members:
 		var m:Dictionary=members[id]
@@ -323,7 +402,7 @@ func simulate(dt:float):
 		m.yaw=cmd[1]
 		m.fix=false
 		if pilot==id:
-			_fly(dt,cmd[0],cmd[3])
+			_fly(dt,cmd[0],cmd[3],cmd[5])
 			continue
 		var pos:Vector3=m.pos
 		var axis:Vector2=cmd[0]
@@ -362,28 +441,50 @@ func simulate(dt:float):
 static func pos_to_plane(pos:Vector3)->Vector2:
 	return Vector2(pos.x,pos.z)
 
-func _fly(dt:float,axis:Vector2,brake:bool):
-	speed=move_toward(speed,9. if brake else 28.,dt*18.)
-	drift=drift.move_toward(Vector2(axis.x,-axis.y)*16.,dt*37.)
-	offset=(offset+drift*dt).clamp(Vector2(-26.,-19.),Vector2(26.,19.))
-	distance+=speed*dt
+func _fly(dt:float,axis:Vector2,brake:bool,throttle:float):
+	drive=Drive.CRUISE
+	var target:=28.
+	if brake:
+		drive=Drive.BRAKE
+		target=0.
+	elif throttle<-.5:
+		drive=Drive.REVERSE
+		target=-14.
+	elif throttle>.5:
+		drive=Drive.BOOST
+		target=52.
+	speed=move_toward(speed,target,dt*(68. if brake or speed>target else 32.))
+	distance=maxf(0.,distance+speed*dt)
+	if distance==0. and speed<0.: speed=0.
+
+	var prev:=offset
+	var bursting:=_dash_left>0.
+	if bursting:
+		var step:=minf(dt,_dash_left)
+		offset+=_dash_dir*(DASH_RANGE*step/DASH_TIME)
+		_dash_left-=step
+	else:
+		var desired:=Vector2(axis.x,-axis.y)*20.
+		drift=drift.move_toward(desired,dt*(115. if desired.is_zero_approx() else 88.))
+		offset+=drift*dt
+	offset=offset.clamp(-LIMIT,LIMIT)
+	drift=(offset-prev)/dt
+	if bursting and _dash_left==0.: drift=Vector2.ZERO
 	for stone in course:
 		if absf(stone.z-distance)>18.: continue
 		var delta:=Vector3(offset.x-stone.x,offset.y-stone.y,distance-stone.z)
 		if delta.length_squared()<pow(RADIUS+stone.w,2.):
 			breach=repairs%3
 			repair=0.
-			pilot=0
-			speed=0.
-			drift=Vector2.ZERO
+			# Clear the impact on the side we were travelling towards.
+			distance=stone.z+(-20. if speed<0. else 20.)
+			_release_helm()
 			_shake=.55
-			# Clear the impacting rock and its immediate wake, retaining the next field.
-			distance=stone.z+20.
 			return
 	if distance>=LENGTH:
 		distance=LENGTH
 		entrance=0.
-		pilot=0
+		_release_helm()
 
 func _wire(id:int,m:Dictionary):
 	var cable:MeshInstance3D=ropes[id]
@@ -429,6 +530,7 @@ func _process(dt:float):
 		_view_pos=local.pos
 	if _was_pilot!=flying:
 		_was_pilot=flying
+		_stick=Vector2.ZERO
 		_refresh=0.
 		yaw=-2.59 if breach>=0 else 0.
 		pitch=-.11
@@ -461,7 +563,7 @@ func _process(dt:float):
 		light.position=flare.position
 		light.light_energy=2.5+sin(Time.get_ticks_msec()*.066)*1.6
 	for i in 3: port_lights[i].light_energy=(3.+sin(Time.get_ticks_msec()*.008)*1.4) if breach==i else 0.
-	space.update_world(distance,offset,drift,dt)
+	space.update_world(distance,offset,speed,dt)
 	if entrance>=0.:
 		for a in actors.values(): a.hide()
 		ship.hide()
@@ -480,14 +582,13 @@ func _process(dt:float):
 	_walking+=dt*local.vel.length()*2.2
 	var bob:=.031*sin(_walking)*minf(1.,local.vel.length()*.33) if not vacuum else .015*sin(Time.get_ticks_msec()*.002)
 	var eye:=_view_pos+Vector3(0.,(.14 if vacuum else 1.66)+bob,0.)
-	_roll=lerpf(_roll,-drift.x*.004,1.-exp(-dt*6.))
 	if flying:
-		eye=Vector3(0.,1.89,-3.07)
+		eye=Space.HELM_EYE
 		pitch=-.21
 		yaw=0.
 	var j:=Time.get_ticks_msec()*.063
 	cam.position=eye+Vector3(sin(j),cos(j*1.6),0.)*_shake*.24
-	cam.rotation=Vector3(pitch,yaw,_roll+_shake*.059*sin(j))
+	cam.rotation=Vector3(pitch,yaw,_shake*.059*sin(j))
 	if vacuum and local.fix and cam.is_position_in_frustum(fastener):
 		var aim:=cam.to_local(fastener)-tool.position
 		tool.basis=Basis.looking_at(aim,Vector3.UP)

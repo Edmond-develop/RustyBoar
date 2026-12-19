@@ -7,9 +7,9 @@ var atmosphere:=MeshInstance3D.new()
 var rocks:=[]
 var belt:=Node3D.new()
 var incoming:Craft
-var _angle:=0.
-var _time:=0.
-var _origin:=Vector3.ZERO
+# Fixed sight line from the helm; only approach changes the apparent radius.
+const HELM_EYE:=Vector3(0.,1.89,-3.07)
+const PLANET_BEARING:=Vector3(.061,.035,-1.)
 var _begun:=false
 var _dust:GPUParticles3D
 var wake:=ShaderMaterial.new()
@@ -53,6 +53,7 @@ func setup(stones:Array,course:Array):
 	globe.shader=preload("res://scenes/flight/borea.gdshader")
 	globe.set_shader_parameter("weather",WEATHER)
 	sphere.material=globe
+	world.rotation.z=-.22
 	world.mesh=sphere
 	world.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(world)
@@ -100,22 +101,18 @@ func setup(stones:Array,course:Array):
 	add_child(_dust)
 	_dust.emitting=false
 
-func update_world(dist:float,offset:Vector2,velocity:Vector2,dt:float):
+func update_world(dist:float,offset:Vector2,speed:float,dt:float):
 	if _begun: return
-	_time+=dt
-	_origin=Vector3(-offset.x,-offset.y,dist)
-	belt.position=_origin
-	_angle=lerpf(_angle,-velocity.x*.008,1.-exp(-dt*5.))
+	belt.position=Vector3(-offset.x,-offset.y,dist)
 	for r in rocks:
 		var dz:float=r.position.z+dist
 		r.visible=dz<4.
 		if dz> -238. and r.visible:
 			r.rotate_y(dt*.084)
 			r.rotate_x(dt*.062)
-	world.position=Vector3(132.-dist*.086,78.-dist*.054,-2168.+dist)+Vector3(-offset.x,-offset.y,0.)
-	world.rotation.y=_time*.009
-	world.rotation.z=-.22+_angle
-	_dust.emitting=dist>0.
+	world.position=HELM_EYE+PLANET_BEARING*(2165.-dist)
+	_dust.emitting=speed>1.
+	_dust.speed_scale=clampf(absf(speed)/24.,.25,2.5)
 
 func entry(t:float,camera:Camera3D):
 	if not _begun:
@@ -152,7 +149,7 @@ func entry(t:float,camera:Camera3D):
 	shimmer.light_energy=heat*(41.+sin(t*57.)*5.)
 	var aim:=Vector3(0,1.3,1.4)
 	world.position=Vector3(-110.*(1.-dive),-435.-128.*dive,-705.*(1.-dive))
-	world.rotation.y=_time*.009+t*.029
+	world.rotation.y=t*.029
 	incoming.rotation=Vector3(-.25+.26*dive,.18*sin(t*.71),-.16+.31*sin(.82*t)+.012*heat*sin(t*33.))
 	incoming.power(.81-.52*dive,.23*dive,heat,t)
 	camera.fov=52.
