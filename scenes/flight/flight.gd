@@ -44,6 +44,12 @@ var systems:=preload("res://scenes/flight/engineering.gd").new()
 var deck:=preload("res://scenes/flight/deck.gd").new()
 var _lower:=false
 var space:=Space.new()
+const Nav:=preload("res://scenes/flight/navigation.gd")
+var nav:=Nav.new()
+var _bow:=false
+var _sector_view:=false
+var _transition:=0.
+var _resume_delay:=0.
 var cam:=Camera3D.new()
 var panels:=[]
 var yaw:=0.
@@ -102,7 +108,7 @@ func _ready():
 	space.setup(field)
 	add_child(cam)
 	cam.fov=75.
-	cam.far=8000.
+	cam.far=12000.
 	cam.near=.042
 	cam.make_current()
 	plate.shard=ship.stones[1]
@@ -251,6 +257,7 @@ func _spawn():
 	cam.make_current()
 
 func _release_helm():
+	nav.state.menu=false
 	pilot=0
 	speed=0.
 	drift=Vector2.ZERO
@@ -295,7 +302,19 @@ func _actions():
 		if multiplayer.is_server(): interact(uid)
 		else: _request.rpc_id(1)
 		return
-	if pilot==uid: return
+	if pilot==uid:
+		var choice:=Nav.MENU-1
+		if Input.is_action_just_pressed("atlas"): choice=Nav.MENU
+		elif Input.is_action_just_pressed("eva_stow") and nav.active(): choice=Nav.RETURN
+		elif nav.state.menu:
+			for i in Nav.NAMES.size():
+				if Input.is_action_just_pressed("cmd_%d"%(i+1)): choice=i
+		elif nav.away() and Input.is_action_just_pressed("view_toggle"): _bow=not _bow
+		if choice>=Nav.MENU:
+			_bow=false
+			if multiplayer.is_server(): navigate(uid,choice)
+			else: _course_request.rpc_id(1,choice)
+		return
 	if below(members[uid]):
 		if Input.is_action_just_pressed("flight_dash") and not _recaptured:
 			if multiplayer.is_server(): systems.use(uid,members[uid].pos,true)
@@ -308,6 +327,21 @@ func _actions():
 	if action<0: return
 	if multiplayer.is_server(): airlock(uid,action)
 	else: _airlock.rpc_id(1,action)
+
+@rpc("any_peer","call_remote","reliable")
+func _course_request(choice:int):
+	if multiplayer.is_server(): navigate(multiplayer.get_remote_sender_id(),choice)
+
+func navigate(id:int,choice:int):
+	if not pilot or id!=pilot or entrance>=0.: return
+	if nav.state.u<1. and choice!=Nav.RETURN: return
+	nav.select(choice)
+	if nav.active():
+		speed=0.
+		drift=Vector2.ZERO
+		_dash_left=0.
+		drive=Drive.BRAKE
+	_refresh=0.
 
 func below(m:Dictionary)->bool:
 	return m.step!=3 and systems.below(m.pos)
@@ -380,7 +414,7 @@ func _request_dash(axis:Vector2):
 	if multiplayer.is_server(): _dash(multiplayer.get_remote_sender_id(),axis)
 
 func _dash(id:int,axis:Vector2):
-	if not pilot or id!=pilot or systems.down(2) or dash_cooldown>0. or not axis.is_finite(): return
+	if nav.active() or not pilot or id!=pilot or systems.down(2) or dash_cooldown>0. or not axis.is_finite(): return
 	_dash_dir=Vector2(axis.x,-axis.y).normalized() if axis.length()>.12 else _escape_direction()
 	if offset.distance_to((offset+_dash_dir*DASH_RANGE).clamp(-LIMIT,LIMIT))<1.: return
 	_dash_left=DASH_TIME
@@ -419,6 +453,7 @@ func _intent(axis:Vector2,heading:float,tilt:float,brake:bool,work:bool,rise:flo
 @rpc("authority","call_remote","unreliable_ordered")
 func _snapshot(team:Dictionary,course_state:Dictionary):
 	members=team
+	nav.state=course_state.survey
 	systems.state=course_state.systems
 	damage=course_state.damage
 	field.clock=course_state.clock
@@ -467,7 +502,7 @@ func _physics_process(dt:float):
 		simulate(dt)
 	if _send<=0. and Network.is_online():
 		_send=.033
-		_snapshot.rpc(members,{"burn":_dash_left,"dir":_dash_dir,"axis":_helm_axis,"clock":field.clock,"glide":_glide,"pilot":pilot,"accepted":accepted,"offset":offset,"speed":speed,"drive":drive,"cooldown":dash_cooldown,"distance":distance,"drift":drift,"repair":repair,"breach":breach,"entrance":entrance,"systems":systems.state,"damage":damage})
+		_snapshot.rpc(members,{"survey":nav.state,"burn":_dash_left,"dir":_dash_dir,"axis":_helm_axis,"clock":field.clock,"glide":_glide,"pilot":pilot,"accepted":accepted,"offset":offset,"speed":speed,"drive":drive,"cooldown":dash_cooldown,"distance":distance,"drift":drift,"repair":repair,"breach":breach,"entrance":entrance,"systems":systems.state,"damage":damage})
 
 func _on_target(pos:Vector3,heading:float,tilt:float)->bool:
 	if breach<0: return false
@@ -505,7 +540,7 @@ func _draw_sight():
 func simulate(dt:float):
 	dash_cooldown=maxf(0.,dash_cooldown-dt)
 	_glide=maxf(0.,_glide-dt)
-	if not pilot:
+	if not pilot and not nav.away():
 		field.clock+=dt
 		if not _recoil.is_zero_approx():
 			var next:=_recoil.move_toward(Vector3.ZERO,dt*48.)
@@ -589,6 +624,15 @@ static func pos_to_plane(pos:Vector3)->Vector2:
 	return Vector2(pos.x,pos.z)
 
 func _fly(dt:float,axis:Vector2,brake:bool,throttle:float):
+	if nav.active():
+		nav.advance(dt,axis,brake,throttle,systems.down(0) or systems.down(1))
+		if not nav.active(): _resume_delay=1.2
+		return
+	# Give the pilot time to see the belt again before restoring cruise.
+	if _resume_delay>0.:
+		_resume_delay=maxf(0.,_resume_delay-dt)
+		if axis.is_zero_approx() and throttle==0. and _dash_left==0.: return
+		_resume_delay=0.
 	while dt>.000001 and pilot:
 		var step:=minf(dt,1./60.)
 		if _dash_left>0.: step=minf(step,_dash_left)
@@ -797,6 +841,7 @@ func _process(dt:float):
 			pitch=.29
 		_refresh=0.
 		_view_pos=local.pos
+	if not flying or not nav.away() or nav.state.menu: _bow=false
 	if _was_pilot!=flying:
 		_was_pilot=flying
 		_stick=Vector2.ZERO
@@ -854,7 +899,12 @@ func _process(dt:float):
 		light.position=flare.position
 		light.light_energy=2.5+sin(Time.get_ticks_msec()*.066)*1.6
 	_damage_lights()
-	if entrance<0.: space.belt.visible=not _lower
+	if entrance<0.:
+		space.survey(nav,_lower)
+		if _sector_view!=nav.away():
+			_sector_view=nav.away()
+			_transition=.42
+		_transition=maxf(0.,_transition-dt)
 	space.update_world(distance,offset,speed,dt)
 	if entrance>=0.:
 		for a in actors.values(): a.hide()
@@ -875,8 +925,8 @@ func _process(dt:float):
 	var bob:=.031*sin(_walking)*minf(1.,local.vel.length()*.33) if not vacuum else .015*sin(Time.get_ticks_msec()*.002)
 	var eye:=_view_pos+Vector3(0.,(.14 if vacuum else 1.66)+bob,0.)
 	if flying:
-		eye=Space.HELM_EYE
-		pitch=-.21
+		eye=Space.HELM_EYE+Vector3.FORWARD*12. if _bow else Space.HELM_EYE
+		pitch=space.sector.ELEVATION if _bow else (-.11 if nav.away() and not nav.state.menu else -.21)
 		yaw=0.
 	var j:=Time.get_ticks_msec()*.063
 	_bank=_bank.lerp((drift/STRAFE).limit_length() if flying else Vector2.ZERO,1.-exp(-dt*8.))
@@ -889,7 +939,7 @@ func _process(dt:float):
 		tool.scale=Vector3(1.,1.,maxf(.04,aim.length()/.656))
 	else:
 		tool.basis=Basis.from_euler(Vector3(.17,.24,0.))
-	shutter.color=Color(1.,.12,.025,_shake*.45)
+	shutter.color=Color(.006,.026,.076,smoothstep(0.,.42,_transition)) if _transition>0. else Color(1.,.12,.025,_shake*.45)
 
 
 func _exit_tree():

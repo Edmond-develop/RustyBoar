@@ -1,7 +1,9 @@
 extends Node3D
 const Craft:=preload("res://scenes/flight/courier.gd")
 const WEATHER:=preload("res://assets/expedition/weather.png")
+var sector:=preload("res://scenes/flight/sector.gd").new()
 var env:=Environment.new()
+var key:=DirectionalLight3D.new()
 var world:=MeshInstance3D.new()
 var atmosphere:=MeshInstance3D.new()
 const Belt:=preload("res://scenes/flight/asteroids.gd")
@@ -41,7 +43,9 @@ func setup(asteroids:Belt):
 	env.glow_intensity=.74
 	we.environment=env
 	add_child(we)
-	var key:=DirectionalLight3D.new()
+	add_child(sector)
+	sector.position=HELM_EYE
+	sector.build()
 	key.rotation_degrees=Vector3(-32.,-127.,0.)
 	key.light_color=Color(1.,.79,.58)
 	key.light_energy=2.24
@@ -177,6 +181,32 @@ func update_world(dist:float,offset:Vector2,speed:float,dt:float):
 	world.position=HELM_EYE+PLANET_BEARING*(2165.-dist)
 	_dust.emitting=speed>1.
 	_dust.speed_scale=clampf(absf(speed)/24.,.25,2.5)
+
+func survey(nav,lower:bool):
+	var away:bool=nav.away()
+	belt.visible=not away and not lower
+	world.visible=not away
+	sector.visible=not lower
+	sector.place(nav.state,away)
+	env.sky_rotation=sector.rotation
+	if away:
+		_dust.emitting=false
+		var sun:Vector3=sector.basis*sector.objects[0].position.normalized()
+		key.basis=Basis.looking_at(-sun,Vector3.RIGHT if absf(sun.y)>.98 else Vector3.UP)
+		var heat:=1.-smoothstep(170.,850.,sector.objects[0].position.length())
+		key.light_energy=2.24+1.6*heat
+		key.light_color=Color(1.,.79,.58).lerp(Color(1.,.48,.21),heat)
+		var bounce:=Color(.49,.61,.88)
+		for i in range(2,6):
+			var tint:Color=[Color(.26,.88,1.),Color(1.,.53,.28),Color(.82,.43,1.),Color(.32,.54,1.)][i-2]
+			var dist:float=sector.objects[i].position.length()/sector.Nav.RADII[i]
+			bounce=bounce.lerp(tint,1.-smoothstep(.72,2.2,dist))
+		env.ambient_light_color=bounce
+	else:
+		key.rotation_degrees=Vector3(-32.,-127.,0.)
+		key.light_energy=2.24
+		key.light_color=Color(1.,.79,.58)
+		env.ambient_light_color=Color(.49,.61,.88)
 
 func entry(t:float,camera:Camera3D):
 	if not _begun:

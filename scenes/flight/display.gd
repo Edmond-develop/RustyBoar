@@ -91,10 +91,47 @@ func key_tile(x:float,y:float,text:String,lit:bool,tint:=TEAL):
 	tile(x,y,284,64,tint if lit else WELL,15)
 	draw_string(font,Vector2(x,y+44.),text,HORIZONTAL_ALIGNMENT_CENTER,284,32,BACK if lit else PAPER)
 
+func chart(f):
+	var n=f.nav
+	var s:Dictionary=n.state
+	var i:int=s.focus
+	var origin:=Vector2(205,181)
+	tile(12,12,390,size.y-24,WELL,22)
+	for r in [54.,101.,149.]: draw_arc(origin,r,0.,TAU,80,Color("1a6592"),2.,true)
+	var here:=origin+Vector2(s.pos.x,s.pos.z)*.043
+	for j in n.NAMES.size():
+		var p:=origin+Vector2(n.CENTERS[j].x,n.CENTERS[j].z)*.043
+		var c:Color=[AMBER,accent,TEAL,ALERT,Color("daacff"),Color("42caff")][j]
+		if j==i: draw_line(here,p,c,3.,true)
+		draw_circle(p,19.,c,true,-1.,true)
+		draw_string(heading,p+Vector2(-19.,10.),str(j+1),HORIZONTAL_ALIGNMENT_CENTER,38,28,BACK)
+	draw_arc(here,11.,0.,TAU,24,PAPER,4.,true)
+	if s.menu:
+		for j in n.NAMES.size():
+			line(str(j+1)+"    "+n.NAMES[j],437,48+j*47,36,TEAL if j==i else PAPER)
+		line("M    Закрыть       R    К Борее",437,334,33,accent)
+		return
+	line(n.NAMES[i] if i>=0 else "Борея",434,64,47,TEAL,578.)
+	if not f.pilot:
+		line("Экипаж за бортом" if f.outside_count() else "E    Занять штурвал",438,190,43,AMBER)
+		return
+	if s.u<1.:
+		tile(438,91,565,14,WELL,7)
+		tile(438,91,maxf(14.,565.*s.u),14,TEAL,7)
+		line("Стоп" if s.stopped else "Переход   %d%%"%int(100.*s.u),438,162,36,AMBER)
+		line("Space   Быстрее     Shift   Стоп",438,216,34)
+	else:
+		line("%d км"%roundi(100.*s.range),438,122,35,AMBER)
+		line("WASD    Облёт",693,122,35,accent)
+		line("Space   Ближе     Ctrl   Дальше",438,191,34)
+		line("M    Карта",438,254,34,TEAL)
+	line("L    Обзор      E    Встать",438,322,35)
+	if i>=0: line("R    К Борее",763,254,34,AMBER)
+
 func pilot_panel(f):
 	line("%d м/с"%roundi(f.speed),696,62,36,AMBER if f.speed<0. else PAPER)
 	line("E  Встать",866,62,32)
-	line("WASD",445,154,32,accent)
+	line("WASD      M   Космос",445,154,32,accent,348.)
 	var limited:bool=f.systems.down(0) or f.systems.down(1)
 	key_tile(440,177,"Нет форсажа" if limited else "Space   Форсаж",limited or f.drive==f.Drive.BOOST,ALERT if limited else TEAL)
 	key_tile(737,177,"Shift   Стоп",f.drive==f.Drive.BRAKE,AMBER)
@@ -292,6 +329,9 @@ func _draw():
 			tile(43,419,957,93,TEAL if not f.accepted else WELL,23)
 			line("E     Принять заказ" if not f.accepted else "Заказ принят",81,482,46,BACK if not f.accepted else TEAL)
 		"radar":
+			if f.nav.active():
+				chart(f)
+				return
 			tile(12,12,397,size.y-24,WELL,22)
 			var mid:=Vector2(211.,size.y*.5)
 			for r in [49.,98.,149.]: draw_arc(mid,r,0.,TAU,80,Color("#1a6592"),2.,true)
