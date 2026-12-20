@@ -1,4 +1,4 @@
-extends Node3D
+extends "res://scenes/flight/engineering.gd"
 ## Server owns the two maintenance circuits. Mesh motion is interpolated locally.
 const POINTS:=[Vector3(-3.48,.04,2.74),Vector3(-3.48,.04,6.28)]
 const LABELS:=["01   ПИТАНИЕ","02   ОХЛАЖДЕНИЕ"]
@@ -136,7 +136,7 @@ func update(f,dt:float):
 	var pull:=0.
 	for m in f.members.values():
 		if m.step!=3 and m.pos.distance_to(f.RACK)<2.33: open_rack=true
-		if m.step==3 and not m.lost: length+=m.pos.distance_to(f.ANCHOR)
+		if m.step==3 and m.cable and not m.lost and m!=f.members.get(f.rescuer): length+=m.pos.distance_to(f.ANCHOR)
 		pull=maxf(pull,maxf(m.cut/f.CUT_TIME,m.clip))
 	door_phase=move_toward(door_phase,1. if open_rack else 0.,dt*1.59)
 	shutter.rotation.y=2.61*smoothstep(.0,1.,door_phase)

@@ -5,12 +5,50 @@ const Screen:=preload("res://scenes/flight/display.gd")
 const Space:=preload("res://scenes/flight/space.gd")
 const Actor:=preload("res://scenes/player/player.tscn")
 const LENGTH:=1540.
-const RADIUS:=6.6
+const Belt:=preload("res://scenes/flight/asteroids.gd")
+const STRAFE:=22.
+const STABILIZE:=82.
+const GLANCE:=10.
+var field:=Belt.new()
+var _recoil:=Vector3.ZERO
+var _impact_dir:=Vector3.ZERO
+var _glide:=0.
+const RADAR_RANGE:=154.
+const LIMIT:=Vector2(26.,19.)
+const DASH_TIME:=.32
+const DASH_RANGE:=16.
+const DASH_COOLDOWN:=3.
+enum Drive { CRUISE, BRAKE, BOOST, REVERSE }
+var drive:=Drive.CRUISE
+var dash_cooldown:=0.
+var _dash_left:=0.
+var _dash_dir:=Vector2.ZERO
+var _helm_axis:=Vector2.ZERO
+var _stick:=Vector2.ZERO
+var _recaptured:=false
+var deck:=preload("res://scenes/flight/deck.gd").new()
+var _lower:=false
+const Nav:=preload("res://scenes/flight/navigation.gd")
+var nav:=Nav.new()
+var _bow:=false
+var _sector_view:=false
+var _transition:=0.
+var _resume_delay:=0.
+const Hatch:=preload("res://scenes/flight/hatch.gd")
+var hatch:=Hatch.new()
+var damage:={"grade":Hatch.SPLIT,"normal_speed":0.,"sealed":0,"warped":false,"loose":-1,"reseat":0.}
+var patches:={}
+var sight:=Control.new()
+var bridge_lights:=[]
+var alarm:=OmniLight3D.new()
+var debris:GPUParticles3D
+var bay:=preload("res://scenes/flight/airlock.gd").new()
+const EVA:=preload("res://scenes/flight/eva.gd")
 const REPAIR_TIME:=10.8
-const TETHER:=12.
+const TETHER:=EVA.TETHER
 const SFX:=preload("res://scripts/sfx.gd")
-const ANCHOR:=Vector3(5.68,2.38,-1.25)
-const EXIT:=Vector3(6.86,2.,-2.26)
+const ANCHOR:=EVA.ANCHOR
+const EXIT:=EVA.EXIT
 const GATE:=Vector3(1.95,.04,-2.26)
 const Tug:=preload("res://scenes/flight/rescue.gd")
 const DOCK:=Tug.DOCK
@@ -25,30 +63,27 @@ var tug_pos:=DOCK
 var tug_vel:=Vector3.ZERO
 var tug_aim:=Vector3.FORWARD
 var terminal:=false
-var cleared:=-1.
 var impact:=0.
 var contact:=Vector3.ZERO
-var impulse:=Vector2.ZERO
 var _focus:=0.
 var boat:=Tug.new()
 var systems:=preload("res://scenes/flight/systems.gd").new()
 var guide:=false
 var page:=0
-var deceleration:=0.
 var kick:=Vector2.ZERO
 var _last_tension:=false
 var _venting:=false
 var _last_weld:=false
 var _last_lost:=0
-var _recoil:={}
+var _cable_recoil:={}
 var _last_passenger:=0
 var _last_occupant:=0
 var _arc_timer:=0.
 var _lock_sound:=false
 var hud:=preload("res://scenes/flight/instruments.gd").new()
 var vent:GPUParticles3D
-const LOCK:=Vector3(3.12,0.,4.51)
-const RACK:=Vector3(3.1,0.,2.56)
+const LOCK:=EVA.LOCK
+const RACK:=EVA.RACK
 const HELM:=Vector3(0.,0.,-3.08)
 const ORDER:=Vector3(-2.21,0.,-.04)
 var uid:int
@@ -109,10 +144,15 @@ func _ready():
 	ship.build(true)
 	add_child(space)
 	_course()
-	space.setup(ship.stones,course)
+	field.setup(course)
+	space.setup(field)
+	ship.add_child(bay)
+	bay.build_drone()
+	hatch.shard=ship.stones[1]
+	add_child(hatch)
 	add_child(cam)
 	cam.fov=75.
-	cam.far=8000.
+	cam.far=12000.
 	cam.near=.042
 	cam.make_current()
 	add_child(plate)
@@ -120,6 +160,9 @@ func _ready():
 	systems.setup(ship)
 	_screen_setup()
 	boat.setup(self)
+	add_child(deck)
+	deck.build(self)
+	deck.hide()
 	_spawn()
 	Network.player_left.connect(_left)
 	Input.mouse_mode=Input.MOUSE_MODE_CAPTURED
@@ -164,12 +207,16 @@ func _deck_lighting():
 		lum.omni_range=row[3]
 		lum.light_size=.052
 		ship.add_child(lum)
+		bridge_lights.append(lum)
 
 func _screen_setup():
 	panels.append(Screen.mount(self,"order",Vector3(-3.862,1.625,-.24),2.72,.884,PI*.5))
 	panels.append(Screen.mount(self,"radar",Vector3(0,1.061,-4.49),2.048,.63))
 	panels[1].glass_mesh.rotation.x=-.49
+	panels.append(Screen.mount(self,"lock",Vector3(2.84,2.94,3.55),2.68,.82,-PI*.5))
+	panels.append(Screen.mount(self,"outside",Vector3(5.81,3.31,-2.26),1.11,.55,PI*.5))
 	for i in 3:
+		panels.append(Screen.mount(self,str(i),Vector3(5.86,1.12,-5.62+2.23*i),2.05,.72,PI*.5))
 		var dot:=OmniLight3D.new()
 		dot.position=patch(i)+Vector3(.34,.14,0.)
 		dot.omni_range=2.8
@@ -177,6 +224,14 @@ func _screen_setup():
 		add_child(dot)
 		port_lights.append(dot)
 	_deck_lighting()
+	alarm.light_color=Color("ff4819")
+	alarm.omni_range=9.
+	alarm.position=Vector3(1.,3.,-1.)
+	add_child(alarm)
+	debris=FX.particles(Color(1.,.51,.12),54,.65,.017,1.8,5.,Vector3.DOWN*6.,48.,true,true)
+	debris.position=Vector3(2.42,3.54,-4.2)
+	debris.process_material.direction=Vector3(-.6,-.65,.24)
+	add_child(debris)
 	tool=Node3D.new()
 	cam.add_child(tool)
 	for key in ["Driver","Socket"]:
@@ -216,7 +271,13 @@ func _screen_setup():
 	helmet.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	helmet.mouse_filter=Control.MOUSE_FILTER_IGNORE
 	visor.shader=preload("res://scenes/flight/visor.gdshader")
+	visor.set_shader_parameter("crystals",preload("res://assets/expedition/weather.png"))
 	helmet.material=visor
+	overlay.add_child(sight)
+	sight.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	sight.mouse_filter=Control.MOUSE_FILTER_IGNORE
+	sight.draw.connect(_draw_sight)
+
 	overlay.add_child(hud)
 	hud.flight=self
 	hud.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -247,6 +308,9 @@ func _spawn():
 		var id:int=ids[i]
 		var pos:=Vector3(-1.73+i*1.16,.04,1.861 if i%2==0 else .914)
 		members[id]={"pos":pos,"yaw":0.,"step":0,"vel":Vector3.ZERO,"fix":false,"lost":false,"cut":0.,"free_time":0.,"boost":0.,"origin":pos,"clip":0.,"reel":false}
+		EVA.prepare(members[id])
+		members[id].heat=0.
+		members[id].trip=false
 		var actor=Actor.instantiate()
 		actor.name=str(id)
 		actor.position=pos
@@ -279,11 +343,17 @@ func _spawn():
 	_view_pos=members[uid].pos
 	cam.make_current()
 
+func _release_helm():
+	nav.state.menu=false
+	pilot=0
+	speed=0.
+	drift=Vector2.ZERO
+	drive=Drive.CRUISE
+	_dash_left=0.
+	_helm_axis=Vector2.ZERO
+
 func _left(id:int):
-	if pilot==id:
-		pilot=0
-		speed=0.
-		drift=Vector2.ZERO
+	if pilot==id: _release_helm()
 	if actors.has(id):
 		actors[id].queue_free()
 		ropes[id].queue_free()
@@ -299,7 +369,7 @@ func _left(id:int):
 			passenger=0
 		packs.erase(id)
 		ropes.erase(id)
-		_recoil.erase(id)
+		_cable_recoil.erase(id)
 		members.erase(id)
 		commands.erase(id)
 
@@ -350,12 +420,13 @@ func _unhandled_input(event:InputEvent):
 		panel.refresh()
 		return
 	if event.is_action_pressed("ui_cancel"):
+		_stick=Vector2.ZERO
 		Input.mouse_mode=Input.MOUSE_MODE_VISIBLE
-	elif event is InputEventMouseButton and event.pressed:
+	elif event is InputEventMouseButton and event.pressed and Input.mouse_mode!=Input.MOUSE_MODE_CAPTURED:
 		Input.mouse_mode=Input.MOUSE_MODE_CAPTURED
-	elif event is InputEventMouseMotion and pilot!=uid and Input.mouse_mode==Input.MOUSE_MODE_CAPTURED:
-		yaw=wrapf(yaw-event.relative.x*.00255,-PI,PI)
-		pitch=clampf(pitch-event.relative.y*.00255,-1.43,1.43)
+		_recaptured=true
+	elif event is InputEventMouseMotion and Input.mouse_mode==Input.MOUSE_MODE_CAPTURED:
+		_mouse_motion(event)
 	elif event.is_action_pressed("interact"):
 		if m.step!=3 and systems.near(m.pos)<0 and m.pos.distance_to(ORDER)<2.13 and uid!=pilot and uid!=rescuer and occupant!=uid:
 			terminal=true
@@ -404,12 +475,12 @@ func _request(order:=false):
 
 func lost_id()->int:
 	for id in members:
-		if members[id].lost: return id
+		if members[id].lost and members[id].probe==Vector3.ZERO: return id
 	return 0
 
 func attached()->int:
 	for id in members:
-		if members[id].step==3 and not members[id].lost and id!=occupant and id!=rescuer: return id
+		if members[id].step==3 and members[id].cable and members[id].probe==Vector3.ZERO and not members[id].lost and id!=occupant and id!=rescuer: return id
 	return 0
 
 func _park():
@@ -420,6 +491,74 @@ func _park():
 	tug_vel=Vector3.ZERO
 	tug_aim=Vector3.FORWARD
 
+func _actions():
+	if not Network.in_game or entrance>=0. or not members.has(uid): return
+	if terminal or guide or rescuer==uid or occupant==uid: return
+	if pilot==uid:
+		var choice:=Nav.MENU-1
+		if Input.is_action_just_pressed("atlas"): choice=Nav.MENU
+		elif Input.is_action_just_pressed("eva_stow") and nav.active(): choice=Nav.RETURN
+		elif nav.state.menu:
+			for i in Nav.NAMES.size():
+				if Input.is_action_just_pressed("cmd_%d"%(i+1)): choice=i
+		elif nav.away() and Input.is_action_just_pressed("view_toggle"): _bow=not _bow
+		if choice>=Nav.MENU:
+			_bow=false
+			if multiplayer.is_server(): navigate(uid,choice)
+			else: _course_request.rpc_id(1,choice)
+		return
+	if below(members[uid]):
+		if Input.is_action_just_pressed("flight_dash") and not _recaptured:
+			if multiplayer.is_server(): systems.use(uid,members[uid].pos,true)
+			else: _alternate.rpc_id(1)
+		return
+	var action:=-1
+	if Input.is_action_just_pressed("eva_exit"): action=EVA.LEAVE
+	elif Input.is_action_just_pressed("eva_stow"): action=EVA.STOW
+	elif Input.is_action_just_pressed("eva_rescue"): action=EVA.RESCUE
+	if action<0: return
+	if multiplayer.is_server(): airlock(uid,action)
+	else: _airlock.rpc_id(1,action)
+
+@rpc("any_peer","call_remote","reliable")
+func _course_request(choice:int):
+	if multiplayer.is_server(): navigate(multiplayer.get_remote_sender_id(),choice)
+
+func navigate(id:int,choice:int):
+	if not pilot or id!=pilot or entrance>=0.: return
+	if nav.state.u<1. and choice!=Nav.RETURN: return
+	nav.select(choice)
+	if nav.active():
+		speed=0.
+		drift=Vector2.ZERO
+		_dash_left=0.
+		drive=Drive.BRAKE
+	_refresh=0.
+
+func below(m:Dictionary)->bool:
+	return m.step!=3 and systems.below(m.pos)
+
+@rpc("any_peer","call_remote","reliable")
+func _airlock(action:int):
+	if multiplayer.is_server(): airlock(multiplayer.get_remote_sender_id(),action)
+
+func airlock(id:int,action:int):
+	if entrance>=0. or not members.has(id) or pilot==id: return
+	var m:Dictionary=members[id]
+	if m.step==3 or occupant==id or below(m) or m.clip>0.: return
+	if action==EVA.STOW: EVA.station(m,true,false)
+	elif not pilot and (EVA.at_lock(m.pos) or EVA.at_rack(m.pos)):
+		if action==EVA.LEAVE and not occupant and boat.mode!=Tug.Mode.ALIGN:
+			EVA.leave(m)
+		elif action==EVA.RESCUE and not rescuer and not occupant:
+			EVA.launch(members)
+	_refresh=0.
+
+@rpc("any_peer","call_remote","reliable")
+func _alternate():
+	var id:=multiplayer.get_remote_sender_id()
+	if multiplayer.is_server() and entrance<0. and members.has(id) and below(members[id]): systems.use(id,members[id].pos,true)
+
 func interact(id:int,order:=false):
 	if not members.has(id) or entrance>=0. or occupant==id: return
 	var m:Dictionary=members[id]
@@ -428,32 +567,41 @@ func interact(id:int,order:=false):
 		if m.step!=3 and p.distance_to(ORDER)<2.13: accepted=true
 		return
 	if m.clip>0.: return
-	var bay:=systems.near(p)
+	var circuit:=systems.near(p)
 	if pilot==id:
-		pilot=0
-		speed=0.
-		drift=Vector2.ZERO
+		_release_helm()
 	elif rescuer==id: boat.action(self)
 	elif m.step==3:
-		if m.lost: return
+		if m.lost or m.towed or m.probe!=Vector3.ZERO: return
 		if p.distance_to(EXIT)<1.55 and occupant==0 and boat.mode!=Tug.Mode.ALIGN:
-			_cycle(id,true)
-		elif not rescuer: boat.begin(self,id)
-	elif bay>=0:
-		systems.doors[bay]=not systems.doors[bay]
+			if m.quick: EVA.board(m)
+			else: _cycle(id,true)
+		elif not rescuer and m.suit and EVA.target(members).get("probe",Vector3.ZERO)==Vector3.ZERO:
+			boat.begin(self,id)
+	elif not m.cable and systems.lift(p):
+		m.pos=Vector3(0.,.04 if below(m) else systems.LEVEL,5.15)
+		m.vel=Vector3.ZERO
+	elif below(m): systems.use(id,p)
+	elif circuit>=0:
+		systems.doors[circuit]=not systems.doors[circuit]
+	elif not accepted and p.distance_to(ORDER)<2.13:
+		accepted=true
 	elif p.distance_to(LOCK)<1.42 and p.distance_to(LOCK)<p.distance_to(RACK):
-		if m.step==1:
+		if m.cable:
+			m.cable=false
+			m.step=1 if m.suit else 0
+		elif m.suit:
 			m.vel=Vector3.ZERO
 			m.clip=.001
-		elif m.step==2: m.step=1
+		else: m.cable=true
 	elif p.distance_to(RACK)<1.65:
-		m.step=1 if m.step==0 else 0
-	elif m.step==2 and p.distance_to(GATE)<1.36 and occupant==0 and boat.mode!=Tug.Mode.ALIGN:
-		pilot=0
-		drift=Vector2.ZERO
-		speed=0.
+		EVA.station(m,m.suit,false)
+		if m.suit and m.cable: m.step=2
+	elif m.step==2 and m.suit and m.cable and p.distance_to(GATE)<1.36 and occupant==0 and boat.mode!=Tug.Mode.ALIGN:
+		_release_helm()
+		m.quick=false
 		_cycle(id,false)
-	elif accepted and breach<0 and systems.healthy() and pilot==0 and outside_count()==0 and occupant==0 and p.distance_to(HELM)<1.75:
+	elif accepted and breach<0 and systems.healthy() and systems.faults()<2 and pilot==0 and outside_count()==0 and occupant==0 and p.distance_to(HELM)<1.75:
 		pilot=id
 		m.pos=HELM
 		m.vel=Vector3.ZERO
@@ -495,24 +643,71 @@ func _transit(m:Dictionary,dt:float):
 		m.vel=Vector3(7.58,.26,-.32)
 		m.pos=EXIT
 
+func _mouse_motion(event:InputEventMouseMotion):
+	if pilot==uid:
+		_stick=(_stick+event.screen_relative*.022).limit_length()
+	else:
+		yaw=wrapf(yaw-event.relative.x*.00255,-PI,PI)
+		pitch=clampf(pitch-event.relative.y*.00255,-1.43,1.43)
+
+func _steering()->Vector2:
+	var axis:=Input.get_vector("move_left","move_right","move_forward","move_back")
+	if pilot!=uid: return axis
+	if not axis.is_zero_approx():
+		_stick=Vector2.ZERO
+		return axis.limit_length()
+	return _stick
+
+@rpc("any_peer","call_remote","reliable")
+func _request_dash(axis:Vector2):
+	if multiplayer.is_server(): _dash(multiplayer.get_remote_sender_id(),axis)
+
+func _dash(id:int,axis:Vector2):
+	if nav.active() or not pilot or id!=pilot or systems.down(2) or dash_cooldown>0. or not axis.is_finite(): return
+	_dash_dir=Vector2(axis.x,-axis.y).normalized() if axis.length()>.12 else _escape_direction()
+	if offset.distance_to((offset+_dash_dir*DASH_RANGE).clamp(-LIMIT,LIMIT))<1.: return
+	_dash_left=DASH_TIME
+	dash_cooldown=DASH_COOLDOWN
+
+# Neutral tap: prefer a full-length burst with the most clearance ahead.
+func _escape_direction()->Vector2:
+	var best:=-INF
+	var direction:=Vector2.ZERO
+	for i in 8:
+		var unit:=Vector2.from_angle(i*TAU/8.)
+		var target:=(offset+unit*DASH_RANGE).clamp(-LIMIT,LIMIT)
+		if target.distance_to(offset)<1.: continue
+		var clearance:=40.
+		var blocked:=forecast(DASH_TIME+1.2,unit).index>=0
+		for body in field.bodies:
+			if body.broken: continue
+			var stone:=body.center(field.clock+DASH_TIME)
+			var dz:float=(stone.z-distance)*(-1. if speed<0. else 1.)
+			if dz>=0. and dz<=RADAR_RANGE:
+				clearance=minf(clearance,target.distance_to(Vector2(stone.x,stone.y))-body.radius-6.)
+		var score:=clearance+target.distance_to(offset)*.25-target.length()*.1
+		if blocked: score-=100.
+		if score>best:
+			best=score
+			direction=unit
+	return direction
+
 @rpc("any_peer","call_remote","unreliable_ordered")
-func _intent(axis:Vector2,heading:float,tilt:float,brake:bool,work:bool,rise:float,cut:bool,reel:bool):
+func _intent(axis:Vector2,heading:float,tilt:float,brake:bool,work:bool,rise:float,manual:bool,reel:bool,cut:bool):
 	if not multiplayer.is_server() or not axis.is_finite() or not is_finite(heading) or not is_finite(tilt) or not is_finite(rise): return
 	var id:=multiplayer.get_remote_sender_id()
 	if members.has(id):
-		commands[id]=[axis.limit_length(),heading,clampf(tilt,-1.43,1.43),brake,work,clampf(rise,-1.,1.),Time.get_ticks_msec(),cut,reel]
+		commands[id]=[axis.limit_length(),heading,clampf(tilt,-1.43,1.43),brake,work,clampf(rise,-1.,1.),Time.get_ticks_msec(),manual,reel,cut]
 
 @rpc("authority","call_remote","unreliable_ordered")
-func _snapshot(team:Dictionary,course_state:Dictionary):
-	members=team
+func _snapshot(payload:PackedByteArray):
+	# A full crew, cockpit and engineering state exceed the single-packet budget.
+	var state:Array=bytes_to_var(payload.decompress_dynamic(65536,FileAccess.COMPRESSION_DEFLATE))
+	var team:Dictionary=state[0]
+	var course_state:Dictionary=state[1]
 	boat.apply_snapshot(course_state.pod)
 	systems.doors=course_state.doors
 	systems.levels=course_state.levels
-	cleared=course_state.cleared
-	impact=course_state.impact
-	contact=course_state.contact
-	impulse=course_state.impulse
-	if breach<0 and course_state.breach>=0: _strike()
 	occupant=course_state.occupant
 	cycle=course_state.cycle
 	returning=course_state.returning
@@ -521,10 +716,22 @@ func _snapshot(team:Dictionary,course_state:Dictionary):
 	tug_pos=course_state.tug_pos
 	tug_vel=course_state.tug_vel
 	tug_aim=course_state.tug_aim
+	impact=course_state.impact
+	members=team
+	nav.state=course_state.survey
+	systems.state=course_state.systems
+	damage=course_state.damage
+	field.clock=course_state.clock
+	_glide=course_state.glide
 	pilot=course_state.pilot
 	accepted=course_state.accepted
 	offset=course_state.offset
 	speed=course_state.speed
+	drive=course_state.drive
+	dash_cooldown=course_state.cooldown
+	_dash_left=course_state.burn
+	_dash_dir=course_state.dir
+	_helm_axis=course_state.axis
 	distance=course_state.distance
 	drift=course_state.drift
 	repair=course_state.repair
@@ -533,16 +740,26 @@ func _snapshot(team:Dictionary,course_state:Dictionary):
 
 func _physics_process(dt:float):
 	if not Network.in_game: return
-	var axis:=Input.get_vector("move_left","move_right","move_forward","move_back")
+	_actions()
 	var blocked:=terminal or guide
-	if blocked: axis=Vector2.ZERO
-	var input:=[axis,yaw,pitch,Input.is_action_pressed("sprint"),not blocked and Input.is_action_pressed("use_item"),
-		0. if blocked else Input.get_axis("quiet","jump"),Time.get_ticks_msec(),not blocked and Input.is_action_pressed("rip"),not blocked and Input.is_action_pressed("shake_ice")]
+	var axis:=Vector2.ZERO if blocked else _steering()
+	if not blocked and pilot==uid and not _recaptured and Input.is_action_just_pressed("flight_dash"):
+		if multiplayer.is_server(): _dash(uid,axis)
+		else: _request_dash.rpc_id(1,axis)
+	_recaptured=false
+	_stick*=exp(-dt*9.)
+	if _stick.length_squared()<.0001: _stick=Vector2.ZERO
+	var brake:=Input.is_action_pressed("sprint") or (pilot==uid and Input.is_action_pressed("use_alt"))
+	var outside:bool=members[uid].step==3
+	var working:=Input.is_action_pressed("interact") if outside or below(members[uid]) else Input.is_action_pressed("use_item")
+	var input:=[axis,yaw,pitch,brake,not blocked and working,0. if blocked else Input.get_axis("quiet","jump"),Time.get_ticks_msec(),
+		not blocked and outside and Input.is_action_pressed("use_item"),
+		not blocked and Input.is_action_pressed("shake_ice"),not blocked and Input.is_action_pressed("rip")]
 	_send-=dt
 	if not multiplayer.is_server():
 		if _send<=0. and entrance<0.:
 			_send=.033
-			_intent.rpc_id(1,axis,yaw,pitch,input[3],input[4],input[5],input[7],input[8])
+			_intent.rpc_id(1,axis,yaw,pitch,input[3],input[4],input[5],input[7],input[8],input[9])
 		return
 	commands[uid]=input
 	if entrance>=0.:
@@ -555,44 +772,88 @@ func _physics_process(dt:float):
 		simulate(dt)
 	if _send<=0. and Network.is_online():
 		_send=.033
-		_snapshot.rpc(members,{"pilot":pilot,"accepted":accepted,"offset":offset,"speed":speed,"distance":distance,"drift":drift,"repair":repair,"breach":breach,"entrance":entrance,
-			"doors":systems.doors,"levels":systems.levels,"pod":boat.snapshot(),
-			"cycle":cycle,"occupant":occupant,"returning":returning,"rescuer":rescuer,"passenger":passenger,
-			"tug_pos":tug_pos,"tug_vel":tug_vel,"tug_aim":tug_aim,"cleared":cleared,"impact":impact,"contact":contact,"impulse":impulse})
+		var state:={"survey":nav.state,"burn":_dash_left,"dir":_dash_dir,"axis":_helm_axis,
+			"clock":field.clock,"glide":_glide,"pilot":pilot,"accepted":accepted,"offset":offset,
+			"speed":speed,"drive":drive,"cooldown":dash_cooldown,"distance":distance,"drift":drift,
+			"repair":repair,"breach":breach,"entrance":entrance,"systems":systems.state,"damage":damage,
+			"pod":boat.snapshot(),"cycle":cycle,"occupant":occupant,"returning":returning,"rescuer":rescuer,"passenger":passenger,
+			"tug_pos":tug_pos,"tug_vel":tug_vel,"tug_aim":tug_aim,"impact":impact,"doors":systems.doors,"levels":systems.levels}
+		_snapshot.rpc(var_to_bytes([members,state]).compress(FileAccess.COMPRESSION_DEFLATE))
+
+func _on_target(pos:Vector3,heading:float,tilt:float)->bool:
+	if breach<0: return false
+	var to:=target_point()-pos-Vector3.UP*.14
+	var aim:=Basis(Vector3.UP,heading)*Basis(Vector3.RIGHT,tilt)*Vector3.FORWARD
+	return aim.dot(to)>0. and aim.cross(to).length()<.13
+
+func _draw_sight():
+	if not members.has(uid): return
+	var m:Dictionary=members[uid]
+	var center:=sight.size*.5
+	if not m.suit or not m.cable:
+		var reserve:float=m.gas/EVA.PROPELLANT if m.suit else 1.-m.cold
+		var color:=Screen.ALERT if reserve<.32 else (Screen.TEAL if m.suit else Screen.AMBER)
+		for i in 16:
+			var at:=Vector2(center.x+(i-7.5)*12.,sight.size.y*.91)
+			sight.draw_line(at,at+Vector2(0.,9.),color if i<reserve*16. else Screen.WELL,7.)
+	if not m.cable and not m.lost and m.pos.distance_to(EXIT)>3.:
+		var home:=cam.to_local(EXIT)
+		var dir:=Vector2(home.x,-home.y).normalized()
+		if dir.is_zero_approx(): dir=Vector2.UP
+		var at:=center+dir*center.y*.65
+		if home.z<0. and cam.is_position_in_frustum(EXIT):
+			at=cam.unproject_position(EXIT)-Vector2(0.,minf(125.,710./m.pos.distance_to(EXIT)))
+			dir=Vector2.DOWN
+		var color:=Screen.AMBER if m.probe!=Vector3.ZERO else Screen.TEAL
+		sight.draw_polyline(PackedVector2Array([at-dir*11.+dir.orthogonal()*8.,at,at-dir*11.-dir.orthogonal()*8.]),color,3.,true)
+	if not tool.visible or damage.grade==Hatch.SPLIT: return
+	var col:=Screen.TEAL if _on_target(m.pos,yaw,pitch) else Screen.PAPER
+	sight.draw_circle(center,2.4,col)
+	sight.draw_arc(center,10.,0.,TAU,32,col,1.5,true)
+	if m.heat>0.:
+		sight.draw_arc(center,18.,-PI*.5,TAU*m.heat-PI*.5,48,Screen.ALERT if m.trip or m.heat>.72 else Screen.AMBER,4.,true)
 
 func simulate(dt:float):
-	var staff:=0
+	dash_cooldown=maxf(0.,dash_cooldown-dt)
+	_glide=maxf(0.,_glide-dt)
+	if not pilot and not nav.away():
+		field.clock+=dt
+		if not _recoil.is_zero_approx():
+			var next:=_recoil.move_toward(Vector3.ZERO,dt*48.)
+			_translate((_recoil+next)*(.5*dt))
+			_recoil=next
 	if occupant:
 		if returning or cycle<3.36:
 			_transit(members[occupant],dt)
 		else: cycle+=dt
 		if cycle>=CYCLE:
 			if returning:
-				members[occupant].step=0
+				var member:Dictionary=members[occupant]
+				EVA.prepare(member)
+				member.step=0
 				members[occupant].pos=GATE
 			occupant=0
-	if deceleration>0.:
-		deceleration=move_toward(deceleration,0.,dt*24.)
-		distance=minf(LENGTH,distance+deceleration*dt)
-	if impulse.length_squared()>.0001:
-		offset=(offset+impulse*dt).clamp(Vector2(-26,-19),Vector2(26,19))
-		impulse*=exp(-dt*2.7)
+	var staff:=0.
+	var precise:=false
 	for id in members:
 		var m:Dictionary=members[id]
 		var cmd:Array=commands.get(id,[])
-		if cmd.is_empty() or Time.get_ticks_msec()-int(cmd[6])>450: cmd=[Vector2.ZERO,m.yaw,0.,false,false,0.,0,false]
+		if cmd.is_empty() or Time.get_ticks_msec()-int(cmd[6])>450: cmd=[Vector2.ZERO,m.yaw,0.,false,false,0.,0]
 		m.yaw=cmd[1]
 		m.fix=false
+		m.heat=maxf(0.,m.heat-dt*.72)
+		if m.heat<=0.: m.trip=false
 		m.reel=false
 		if m.clip>0.:
 			m.clip+=dt/1.03
 			if m.clip>=1.:
 				m.clip=0.
 				m.step=2
+				m.cable=true
 			continue
 		if occupant==id and (returning or cycle<3.36): continue
 		if pilot==id:
-			_fly(dt,cmd[0],cmd[3])
+			_fly(dt,cmd[0],cmd[3],cmd[5])
 			continue
 		var pos:Vector3=m.pos
 		var axis:Vector2=cmd[0]
@@ -603,10 +864,10 @@ func simulate(dt:float):
 		if rescuer==id:
 			boat.tick(self,dt,-facing.z,thrust,cmd[3])
 			continue
-		if m.lost:
+		if m.lost and m.probe==Vector3.ZERO:
 			m.free_time+=dt
 			if passenger==id: continue
-			if members.size()==1 or (m.free_time>65. and not rescuer):
+			if not m.quick and (members.size()==1 or (m.free_time>65. and not rescuer)):
 				m.vel=(EXIT-pos).normalized()*9.
 				m.pos=pos.move_toward(EXIT,9.*dt)
 				if m.pos.distance_to(EXIT)<.5 and not occupant:
@@ -616,43 +877,52 @@ func simulate(dt:float):
 			continue
 		if m.step==3:
 			m.boost=maxf(0.,m.boost-dt)
-			if cmd.size()>8 and cmd[8] and m.boost<=0.:
-				m.reel=true
-				thrust=(EXIT-pos).limit_length()
-			vel=vel.move_toward(thrust*3.65,dt*(2.2 if m.boost>0. else 7.4))
-			pos+=vel*dt
-			if pos.x<6.56:
-				pos.x=6.56
-				vel.x=absf(vel.x)*.18
-			if pos.z>-.92 and pos.x<8.9 and pos.y> -1. and pos.y<3.67:
-				pos.z=-.92
-				vel.z=minf(vel.z,0.)
-			var radial:=pos-ANCHOR
-			var normal:=radial.normalized()
-			var stretch:=radial.length()-(TETHER-.74)
-			if stretch>0.:
-				vel-=normal*(stretch*21.+maxf(0.,vel.dot(normal))*4.3)*dt
-			if radial.length()>TETHER:
-				pos=ANCHOR+normal*TETHER
-				vel-=normal*maxf(0.,vel.dot(normal))*1.13
-			if breach>=0 and cmd[4] and can_reach(pos,-facing.z):
-				m.fix=true
-				vel*=exp(-dt*15.)
-				staff+=1
+			m.reel=cmd.size()>8 and cmd[8] and m.cable and m.boost<=0.
+			if m.boost>0.:
+				m.vel=vel.move_toward(thrust*3.65,dt*2.2)
+				m.pos+=m.vel*dt
+			else:
+				EVA.advance(m,thrust,cmd[3] or m.reel,dt)
+			if m.step!=3 or m.towed: continue
+			if EVA.lost(m):
+				if not m.cable: m.lost=true
+				continue
+			pos=m.pos
+			vel=m.vel
+			var precise_input:bool=cmd.size()>7 and cmd[7]
+			if breach>=0 and not m.trip and pos.distance_to(patch(breach))<2.32:
+				var focused:bool=precise_input and _on_target(pos,cmd[1],cmd[2])
+				if focused or cmd[4]:
+					m.fix=true
+					vel*=exp(-dt*12.)
+					staff+=1.
+					if focused:
+						precise=true
+						if damage.grade!=Hatch.SPLIT:
+							var welding:=Hatch.task(damage.grade,repair/REPAIR_TIME)==Hatch.WELD
+							m.heat=minf(1.,m.heat+dt*(1.85 if welding else .84))
+							m.trip=m.heat>=1.
 		else:
+			m.cold=maxf(0.,m.cold-dt*.42)
 			if cmd[4]: systems.operate(systems.near(pos),dt,-facing.z,pos)
 			var target:=attached()
-			if cmd.size()>7 and cmd[7] and target and not lost_id() and pos.distance_to(LOCK)<1.55:
+			if cmd.size()>9 and cmd[9] and target and not lost_id() and pos.distance_to(LOCK)<1.55:
 				m.cut+=dt
 				if m.cut>=CUT_TIME:
 					var freed:Dictionary=members[target]
 					freed.lost=true
+					freed.cable=false
+					freed.quick=false
 					freed.free_time=0.
 					freed.vel=Vector3(2.4,.29,-.47)+freed.vel*.18
 					m.cut=0.
 			else: m.cut=0.
 			var desired:Vector3=turn*Vector3(axis.x,0.,axis.y)*(5.7 if cmd[3] else 3.8)
 			vel=vel.move_toward(desired,dt*24.)
+			if systems.below(pos):
+				m.pos=systems.walk(pos,vel*dt)
+				m.vel=vel
+				continue
 			pos=(pos+vel*dt).clamp(Vector3(-3.64,.04,-3.49),Vector3(3.74,.04,6.85))
 			for box in [Rect2(-4.2,-2.05,1.36,3.48),Rect2(3.09,-.55,1.5,7.8),Rect2(2.31,-4.,2.8,3.43),Rect2(-4.2,1.31,1.23,6.41)]:
 				if box.has_point(pos_to_plane(pos)):
@@ -661,14 +931,31 @@ func simulate(dt:float):
 					else: pos.z=m.pos.z
 		m.pos=pos
 		m.vel=vel
+	systems.tick(dt,members,commands)
 	if staff>0:
-		repair=minf(REPAIR_TIME,repair+dt*sqrt(float(staff))/(.68+.46*impact))
+		var rate:float=[1.9,1.,.68][damage.grade]
+		# A warped flange lifts at one corner under load. Only repeat the proof test.
+		if damage.loose>=0:
+			damage.reseat=minf(1.,damage.reseat+dt*sqrt(staff)*(1.55 if precise else .63))
+			if damage.reseat>=1.:
+				damage.loose=-1
+				repair=.90*REPAIR_TIME
+			return
+		if damage.grade==Hatch.SPLIT: rate=1./(.68+.46*impact)
+		elif precise and Hatch.task(damage.grade,repair/REPAIR_TIME)!=Hatch.PROOF: rate*=3.
+		repair=minf(REPAIR_TIME,repair+dt*sqrt(staff)*rate)
+		if damage.warped and repair>=.96*REPAIR_TIME:
+			damage.warped=false
+			damage.loose=[0,2,3,5][(breach+roundi(damage.normal_speed))%4]
+			return
 		if repair>=REPAIR_TIME:
+			if damage.grade!=Hatch.SPLIT: damage.sealed|=1<<breach
 			repairs+=1
 			breach=-1
 			for member in members.values(): member.fix=false
 
 func target_point()->Vector3:
+	if damage.grade!=Hatch.SPLIT: return Hatch.origin(breach)+Hatch.target(damage.grade,repair/REPAIR_TIME,damage.loose)
 	return Plate.target(breach,repair/REPAIR_TIME)
 
 func can_reach(pos:Vector3,aim:Vector3)->bool:
@@ -678,63 +965,205 @@ func can_reach(pos:Vector3,aim:Vector3)->bool:
 static func pos_to_plane(pos:Vector3)->Vector2:
 	return Vector2(pos.x,pos.z)
 
-func _fly(dt:float,axis:Vector2,brake:bool):
-	speed=move_toward(speed,9. if brake else 28.,dt*18.)
-	drift=drift.move_toward(Vector2(axis.x,-axis.y)*16.,dt*37.)
-	offset=(offset+drift*dt).clamp(Vector2(-26.,-19.),Vector2(26.,19.))
-	distance+=speed*dt
-	for stone in course:
-		if stone.z<=cleared or absf(stone.z-distance)>18.: continue
-		var delta:=Vector3(offset.x-stone.x,offset.y-stone.y,distance-stone.z)
-		if delta.length_squared()<pow(RADIUS+stone.w,2.):
-			var normal:=delta.normalized()
-			var closing:=maxf(0.,-Vector3(drift.x,drift.y,speed).dot(normal))
-			impact=clampf(pow(stone.w/7.,3.)*pow(closing/28.,2.),.14,1.42)
-			contact=Vector3(-normal.x*5.,1.92-normal.y*3.,-7.+normal.z*4.)
-			impulse=Vector2(normal.x,normal.y)*(4.+impact*8.)
-			# Shock travels down the nearest service manifold, nose to stern.
-			breach=clampi(roundi((1.+normal.z)*2.65),0,2)
-			systems.damage(impact,breach)
-			deceleration=speed*.35
-			repair=0.
-			pilot=0
-			speed=0.
-			drift=Vector2.ZERO
-			cleared=stone.z
-			_strike()
-			return
+func _fly(dt:float,axis:Vector2,brake:bool,throttle:=0.):
+	if nav.active():
+		nav.advance(dt,axis,brake,throttle,systems.down(0) or systems.down(1))
+		if not nav.active(): _resume_delay=1.2
+		return
+	# Give the pilot time to see the belt again before restoring cruise.
+	if _resume_delay>0.:
+		_resume_delay=maxf(0.,_resume_delay-dt)
+		if axis.is_zero_approx() and throttle==0. and _dash_left==0.: return
+		_resume_delay=0.
+	while dt>.000001 and pilot:
+		var step:=minf(dt,1./60.)
+		if _dash_left>0.: step=minf(step,_dash_left)
+		_drive_step(step,axis,brake,throttle)
+		dt-=step
+	field.clock+=dt
+
+# Integral of the burst's acceleration, coast and counter-burn. Evaluating
+# endpoints keeps total travel at 16 metres even on a fractional last step.
+static func _burst_progress(left:float)->float:
+	var x:=clampf(1.-left/DASH_TIME,0.,1.)
+	if x<.2: return x*x/.32
+	if x>.8: return 1.-(1.-x)*(1.-x)/.32
+	return (x-.1)/.8
+
+func _thrust(pos:Vector3,vel:Vector3,dt:float,axis:Vector2,burn:float,dir:Vector2,glide:float)->Vector3:
+	var brake:=drive==Drive.BRAKE
+	var target:float=[28.,0.,52.,-14.][drive]
+	if systems.down(1): target=minf(16.,target)
+	var thrust:=83. if brake else (61. if vel.z>target or vel.z*target<0. else 34.)
+	var forward:=move_toward(vel.z,target,dt*thrust)
+	var side:=Vector2(vel.x,vel.y)
+	var at:=Vector2(pos.x,pos.y)
+	if burn>0.:
+		side=dir*(DASH_RANGE*(_burst_progress(burn-dt)-_burst_progress(burn))/dt)
+	else:
+		# Use extra counter-thrust on reversal and leave fine control at rest.
+		var desired:=Vector2(axis.x,-axis.y).limit_length()*(7. if brake else STRAFE)
+		for k in 2:
+			var room:=LIMIT[k]-signf(desired[k])*at[k]
+			desired[k]=signf(desired[k])*minf(absf(desired[k]),sqrt(maxf(0.,2.*STABILIZE*room)))
+		var accel:=STABILIZE if desired.is_zero_approx() else 105.
+		if desired.dot(side)<0. or brake: accel=158.
+		if glide>.24: accel*=.46
+		side=side.move_toward(desired,accel*dt)
+	var travel:=(at+side*dt).clamp(-LIMIT,LIMIT)-at
+	return Vector3(travel.x/dt,travel.y/dt,maxf(forward,-pos.z/dt))
+
+# Radar and automatic evasion use the same thrust limits as the pilot.
+# Only extrapolate the current input, not a future change of direction.
+func forecast(horizon:float,escape:=Vector2.ZERO)->Belt.Hit:
+	var pos:=Vector3(offset.x,offset.y,distance)
+	var vel:=Vector3(drift.x,drift.y,speed)
+	var burn:=_dash_left if escape.is_zero_approx() else DASH_TIME
+	var dir:=_dash_dir if escape.is_zero_approx() else escape
+	var axis:=_helm_axis if escape.is_zero_approx() else Vector2.ZERO
+	var elapsed:=0.
+	while elapsed<horizon-.00001:
+		# Match the helm step while accelerating, reversing or braking. Only
+		# batch a straight coast; a long thrust step cuts corners on the radar.
+		var dt:=minf(.2,horizon-elapsed)
+		if burn>0. or not vel.is_equal_approx(_thrust(pos,vel,dt,axis,0.,dir,_glide-elapsed)):
+			dt=minf(dt,1./60.)
+			if burn>0.: dt=minf(dt,burn)
+			vel=_thrust(pos,vel,dt,axis,burn,dir,_glide-elapsed)
+		var hit:=field.sweep(pos,vel,dt,elapsed)
+		if hit.index>=0:
+			hit.time+=elapsed
+			return hit
+		pos+=vel*dt
+		elapsed+=dt
+		if burn>0.:
+			burn=maxf(0.,burn-dt)
+			if burn<=0.: vel=Vector3(0.,0.,vel.z)
+	return Belt.Hit.new()
+
+func _drive_step(dt:float,axis:Vector2,brake:bool,throttle:=0.):
+	_helm_axis=axis
+	drive=Drive.CRUISE
+	if brake: drive=Drive.BRAKE
+	elif throttle<-.5: drive=Drive.REVERSE
+	elif throttle>.5 and not systems.down(0) and not systems.down(1): drive=Drive.BOOST
+	var bursting:=_dash_left>0.
+	var v:=_thrust(Vector3(offset.x,offset.y,distance),Vector3(drift.x,drift.y,speed),dt,axis,_dash_left,_dash_dir,_glide)
+	_dash_left=maxf(0.,_dash_left-dt)
+	v=_advance(v,dt)
+	if not pilot: return
+	speed=v.z
+	drift=Vector2(v.x,v.y)
+	if bursting and _dash_left<=0. and _glide<=0.: drift=Vector2.ZERO
 	if distance>=LENGTH:
 		distance=LENGTH
 		entrance=0.
-		pilot=0
+		_release_helm()
 
-func _strike():
-	_shake=.54+.52*impact
-	kick=Vector2(contact.x*.021+.047,contact.y*.028-.11)
+func _translate(delta:Vector3):
+	offset=(offset+Vector2(delta.x,delta.y)).clamp(-LIMIT,LIMIT)
+	distance=maxf(0.,distance+delta.z)
+
+func _advance(v:Vector3,dt:float)->Vector3:
+	# Consume residual time after a glancing blow, including a possible second contact.
+	for iteration in 4:
+		if dt<.000001: break
+		var start:=Vector3(offset.x,offset.y,distance)
+		var hit:=field.sweep(start,v,dt)
+		if hit.index<0:
+			_translate(v*dt)
+			break
+		field.resolve(hit,start,v)
+		_translate(v*hit.time+hit.normal*minf(hit.depth+.003,.08))
+		dt-=hit.time
+		field.clock+=hit.time
+		var rock:=field.bodies[hit.index]
+		var point:=start+v*hit.time+hit.point
+		var show_fx:=hit.load_speed>1.5 and (_glide<=.27 or hit.load_speed>=GLANCE)
+		if show_fx: _impact_fx(hit.index,point,hit.normal,hit.load_speed)
+		if Network.is_online():
+			_rock_event.rpc(hit.index,rock.epoch,rock.velocity,rock.spin,rock.broken,point,hit.normal,hit.load_speed if show_fx else 0.)
+		v=hit.outgoing
+		_dash_left=0.
+		if hit.load_speed<GLANCE:
+			if show_fx: _glide=.42
+			continue
+		_damage_ship(hit)
+		break
+	field.clock+=dt
+	return v
+
+func _damage_ship(hit:Belt.Hit):
+	breach=0 if hit.point.z>2.65 else (2 if hit.point.z< -3.4 else 1)
+	damage.normal_speed=hit.closing
+	damage.grade=Hatch.DENT if hit.load_speed<15. else (Hatch.PUNCTURE if hit.load_speed>=35. else Hatch.SPLIT)
+	damage.sealed &= ~(1<<breach)
+	damage.warped=damage.grade==Hatch.PUNCTURE and hit.closing>=48.
+	damage.loose=-1
+	damage.reseat=0.
+	if damage.grade!=Hatch.DENT:
+		systems.impact(breach,damage.grade==Hatch.PUNCTURE,roundi(hit.closing+field.bodies[hit.index].radius))
+	impact=clampf(hit.load_speed/44.,.18,1.)
+	systems.damage(impact,breach)
+	repair=0.
+	_glide=0.
+	_recoil=hit.outgoing.limit_length(16.)
+	_release_helm()
+
+@rpc("authority","call_remote","reliable")
+func _rock_event(i:int,time:float,v:Vector3,w:Vector3,split:bool,point:Vector3,normal:Vector3,load_speed:float):
+	field.bodies[i].reset_motion(time,v,w,split)
+	if load_speed>0.: _impact_fx(i,point,normal,load_speed)
+
+func _impact_fx(i:int,point:Vector3,normal:Vector3,load_speed:float):
+	space.eject(i,point,normal,load_speed)
+	contact=Basis.FLIP_Z*(point-Vector3(offset.x,offset.y,distance))+Vector3.UP*1.92
+	kick=Vector2(normal.x*.105,normal.y*.105-.085)
 	systems.burst.position=contact
-	systems.burst.process_material.direction=(contact-Vector3(0.,2.,-7.)).normalized()
+	systems.burst.process_material.direction=Basis.FLIP_Z*normal
 	systems.burst.restart()
-	SFX.play(self,contact,"rock_crush",6.,.94-impact*.21)
+	SFX.play(self,contact,"rock_crush",6.,.94-clampf(load_speed/210.,0.,.32))
 	SFX.play(self,HELM,"clank",1.,.55)
-	space.fragment(contact,impact)
+	_impact_dir=normal
+	_shake=clampf(.065+load_speed*.015,.09,.73)
+	_refresh=0.
+	if load_speed>=15.: debris.restart()
+
+func _damage_lights():
+	var pulse:=.5+.5*sin(Time.get_ticks_msec()*.005)
+	alarm.visible=breach>=0 and not _lower
+	alarm.light_energy=(.6+damage.grade)*(.6+pulse*2.)
+	for bulb in bridge_lights:
+		var strength:float=bulb.get_meta("rated",bulb.light_energy)
+		if not bulb.has_meta("rated"): bulb.set_meta("rated",strength)
+		bulb.light_energy=strength*(.42 if systems.down(0) else 1.)
+	for i in 3:
+		port_lights[i].light_energy=(.62+pulse*.66) if breach==i else 0.
+		var sealed:bool=bool(damage.sealed & (1<<i))
+		if sealed and not patches.has(i):
+			var patch_node:=Hatch.new()
+			add_child(patch_node)
+			patch_node.update_plate(i,Hatch.SPLIT,1.,false)
+			patches[i]=patch_node
+		if patches.has(i): patches[i].visible=sealed and entrance<0. and not _lower
 
 func _wire(id:int,m:Dictionary):
 	var cable:MeshInstance3D=ropes[id]
 	var mesh:=cable.mesh as ImmediateMesh
 	mesh.clear_surfaces()
-	if (m.step<2 and m.clip==0.) or rescuer==id: return
-	if m.lost and m.free_time>=.68:
-		_recoil.erase(id)
+	if _lower or (not m.cable and not m.lost and not m.clip) or rescuer==id: return
+	if m.lost and (m.quick or m.free_time>=.68):
+		_cable_recoil.erase(id)
 		return
 	var start:=ANCHOR if m.step==3 else Vector3(3.64,1.,4.68)
 	var tip:Vector3=packs[id].position+packs[id].basis*Vector3(0.,1.06,.51)
 	if id==uid: tip=m.pos+Vector3.UP*(-.37 if m.step==3 else 1.03)
 	if m.clip>0.: tip=start.lerp(tip,maxf(.012,smoothstep(.04,.77,m.clip)))
 	if m.lost:
-		if not _recoil.has(id): _recoil[id]=tip
+		if not _cable_recoil.has(id): _cable_recoil[id]=tip
 		var snap:float=m.free_time/.68
-		tip=Vector3(_recoil[id]).lerp(start,snap*snap)+Vector3.UP*sin(PI*snap)*.61
-	else: _recoil.erase(id)
+		tip=Vector3(_cable_recoil[id]).lerp(start,snap*snap)+Vector3.UP*sin(PI*snap)*.61
+	else: _cable_recoil.erase(id)
 	var slack:=clampf(1.-start.distance_to(tip)/TETHER,.03,1.)
 	mesh.surface_begin(Mesh.PRIMITIVE_TRIANGLES)
 	var prev:=start
@@ -769,9 +1198,19 @@ func _process(dt:float):
 	var flying:=pilot==uid
 	var vacuum:bool=local.step==3
 	var aboard:=rescuer==uid
+	if not flying or not nav.away() or nav.state.menu: _bow=false
+	if _was_pilot!=flying: _stick=Vector2.ZERO
+	if _lower!=below(local):
+		_lower=not _lower
+		_view_pos=local.pos
+		yaw=0.
+		pitch=-.04
+		_refresh=0.
+	deck.update_deck(systems,dt,_lower and entrance<0.,_refresh<=0.)
+	bay.update_drone(members,dt)
 	systems.update(self,dt)
 	boat.update(self,dt)
-	var taut:bool=vacuum and not aboard and not local.lost and local.pos.distance_to(ANCHOR)>TETHER-.42
+	var taut:bool=vacuum and local.cable and not aboard and not local.lost and local.pos.distance_to(ANCHOR)>TETHER-.42
 	if taut and not _last_tension: SFX.play(self,cam.position,"rope",-5.,.8)
 	_last_tension=taut
 	var transfer:=occupant==uid and (returning or cycle<3.36)
@@ -825,18 +1264,25 @@ func _process(dt:float):
 		yaw=-.33*(1.-smoothstep(.0,.74,_reaction))
 		pitch=-.11-.1*smoothstep(.84,1.48,_reaction)
 	if _refresh<=0.:
-		_refresh=.08 if flying or vacuum else .24
+		_refresh=.06 if _lower else (.08 if flying or vacuum else .24)
 		for panel in panels:
-			if panel.kind=="tug" and not rescuer and not vacuum: continue
-			panel.refresh()
+			var show_panel:bool=not _lower and entrance<0.
+			match panel.kind:
+				"radar", "order", "lock": show_panel=show_panel and not vacuum
+				"outside": show_panel=show_panel and vacuum
+				"tug": show_panel=show_panel and (vacuum or rescuer!=0)
+				_: show_panel=show_panel and vacuum and not aboard and panel.kind==str(breach)
+			panel.glass_mesh.visible=show_panel
+			if show_panel and (not flying or panel.kind=="radar"): panel.refresh()
 	var working:=false
 	for id in members:
 		if not actors.has(id): continue
 		var m:Dictionary=members[id]
 		var actor=actors[id]
 		var pack:Node3D=packs[id]
-		pack.visible=m.step>0 and id!=uid and entrance<0. and (id!=rescuer or boat.mode in [Tug.Mode.BOARD,Tug.Mode.EXIT])
-		actor.visual.visible=m.step==0 and id!=uid
+		pack.visible=m.suit and id!=uid and entrance<0. and (id!=rescuer or boat.mode in [Tug.Mode.BOARD,Tug.Mode.EXIT])
+		actor.visual.visible=not m.suit and id!=uid and id!=rescuer
+		actor.visible=below(m)==_lower
 		actor.position=actor.position.lerp(m.pos,1.-exp(-dt*22.))
 		actor.visual.rotation.y=m.yaw
 		if pack.visible:
@@ -847,23 +1293,38 @@ func _process(dt:float):
 			for side in [-1,1]:
 				pack.get_node("Arm"+str(side)).rotation.x=(1.34 if m.fix else .56+.12*gait) if afloat else -side*gait
 				pack.get_node("Leg"+str(side)).rotation.x=(-.25+side*.12) if afloat else side*gait
-		if id!=uid and m.step==0:
+		if id!=uid and not m.suit:
+			actor.frost=m.cold*actor.frost_full
 			actor.velocity=m.vel
 			actor._update_visual(dt,m.vel.normalized(),m.vel.length(),false)
 		_wire(id,m)
 		working=working or m.fix
-	ship.rig.get_node("Vacuum").visible=local.step==0
-	visor.set_shader_parameter("suit",1. if local.step>0 and not aboard else 0.)
-	tool.visible=vacuum and not aboard and breach>=0 and not local.lost and not transfer and local.boost<=0.
-	var weld:=plate.update_plate(breach,repair/REPAIR_TIME,working,impact)
+	ship.rig.get_node("Vacuum").visible=not local.suit
+	visor.set_shader_parameter("suit",1. if local.suit and not aboard else 0.)
+	visor.set_shader_parameter("cold",local.cold)
+	sight.visible=vacuum and not aboard and not guide and not transfer
+	if sight.visible: sight.queue_redraw()
+	tool.visible=vacuum and not local.towed and not aboard and breach>=0 and not local.lost and not transfer and local.boost<=0.
+	var split:bool=breach>=0 and damage.grade==Hatch.SPLIT
+	var weld:=plate.update_plate(breach if split else -1,repair/REPAIR_TIME,working,impact)
+	var tip:=hatch.update_plate(-1 if split else breach,damage.grade,repair/REPAIR_TIME,tool.visible and _on_target(local.pos,yaw,pitch),damage.loose,damage.reseat)
+	if not split:
+		weld=tip
+		working=working and Hatch.task(damage.grade,repair/REPAIR_TIME)==Hatch.WELD
 	flare.emitting=working
 	light.visible=working
 	if working:
 		flare.position=weld
 		light.position=flare.position+Vector3.RIGHT*.05
 		light.light_energy=1.36+sin(Time.get_ticks_msec()*.066)*.96
-	for i in 3: port_lights[i].light_energy=(.82+sin(Time.get_ticks_msec()*.008)*.68) if breach==i else 0.
-	space.update_world(distance,offset,drift,dt,cleared)
+	_damage_lights()
+	if entrance<0.:
+		space.survey(nav,_lower)
+		if _sector_view!=nav.away():
+			_sector_view=nav.away()
+			_transition=.42
+		_transition=maxf(0.,_transition-dt)
+	space.update_world(distance,offset,speed,dt)
 	if entrance>=0.:
 		for a in actors.values(): a.hide()
 		ship.hide()
@@ -888,8 +1349,8 @@ func _process(dt:float):
 	var eye:=_view_pos+Vector3(0.,(.14 if vacuum else 1.66)+bob,0.)
 	_roll=lerpf(_roll,-drift.x*.004,1.-exp(-dt*6.))
 	if flying:
-		eye=Vector3(0.,1.89,-3.018)
-		pitch=-.249
+		eye=Space.HELM_EYE+Vector3.FORWARD*12. if _bow else Vector3(0.,1.89,-3.018)
+		pitch=space.sector.ELEVATION if _bow else (-.11 if nav.away() and not nav.state.menu else -.249)
 		yaw=0.
 	if transfer:
 		yaw=-PI*.5 if not returning else PI*.5
@@ -931,7 +1392,7 @@ func _process(dt:float):
 		beam.visible=false
 		tool.get_node("Socket").scale=Vector3.ONE
 		tool.basis=Basis.from_euler(Vector3(.17,.24,0.))
-	shutter.color=Color(1.,.12,.025,_shake*.45)
+	shutter.color=Color(.006,.026,.076,smoothstep(0.,.42,_transition)) if _transition>0. else Color(1.,.12,.025,_shake*.45)
 
 
 func _exit_tree():

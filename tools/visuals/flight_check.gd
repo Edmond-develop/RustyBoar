@@ -79,7 +79,8 @@ func run():
 		game.repair=0.
 		m.pos=game.LOCK
 		game.interact(1)
-		check(m.step==0,"no unsuited exit")
+		check(m.step==0 and m.cable,"independent tether without exiting")
+		game.airlock(1,game.EVA.STOW)
 		m.pos=game.RACK
 		game.interact(1)
 		check(m.step==1,"suit")
@@ -125,7 +126,7 @@ func run():
 		check(game.systems.levels[i]==1.,"restore circuit "+str(i))
 	test_rescue(m)
 	game.distance=0.
-	game.cleared=-1.
+	game.field.setup(game.course)
 	game.offset=Vector2.ZERO
 	m.pos=game.HELM
 	game.interact(1)
@@ -150,14 +151,17 @@ func test_rescue(m:Dictionary):
 	var friend:=m.duplicate(true)
 	friend.pos=game.EXIT+Vector3.RIGHT*4.
 	friend.step=3
+	friend.suit=true
+	friend.cable=true
 	game.members[2]=friend
 	m.pos=game.LOCK
 	for tick in 105:
-		game.commands[1]=[Vector2.ZERO,0.,0.,false,false,0.,Time.get_ticks_msec(),true]
+		game.commands[1]=[Vector2.ZERO,0.,0.,false,false,0.,Time.get_ticks_msec(),false,false,true]
 		game.simulate(1./60.)
 	check(friend.lost and game.lost_id()==2,"release cable")
 	game.interact(1)
 	check(not game.rescuer,"no remote pilot")
+	game.airlock(1,game.EVA.STOW)
 	m.pos=game.RACK
 	game.interact(1)
 	m.pos=game.LOCK
@@ -248,7 +252,7 @@ func drive(axis:Vector2,seconds:float,working:=false,aim:=false):
 	for j in roundi(60.*seconds):
 		var view:=Vector3.FORWARD
 		if aim and game.breach>=0: view=(game.target_point()-game.members[1].pos-Vector3.UP*.14).normalized()
-		game.commands[1]=[axis,atan2(-view.x,-view.z),asin(view.y),false,working,0.,Time.get_ticks_msec(),false]
+		game.commands[1]=[axis,atan2(-view.x,-view.z),asin(view.y),false,working and game.members[1].step!=3,0.,Time.get_ticks_msec(),working and game.members[1].step==3]
 		game.simulate(1./60.)
 
 func online(host:bool):

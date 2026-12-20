@@ -1,21 +1,32 @@
 extends Node3D
 const Craft:=preload("res://scenes/flight/courier.gd")
 const WEATHER:=preload("res://assets/expedition/weather.png")
+var sector:=preload("res://scenes/flight/sector.gd").new()
 var env:=Environment.new()
+var key:=DirectionalLight3D.new()
 var world:=MeshInstance3D.new()
 var atmosphere:=MeshInstance3D.new()
-var rocks:=[]
+const Belt:=preload("res://scenes/flight/asteroids.gd")
+const Regolith:=preload("res://scenes/flight/regolith.gd")
+var field:Belt
+var rocks:Array[MeshInstance3D]=[]
+var chips:Array[MeshInstance3D]=[]
+var scatter:Array[Mesh]=[]
+var detailed:Array[Mesh]=[]
+var fragments:Array[Mesh]=[]
+var _chip_cursor:=0
 var belt:=Node3D.new()
 var incoming:Craft
-var _angle:=0.
-var _time:=0.
-var _origin:=Vector3.ZERO
+# Fixed sight line from the helm; only approach changes the apparent radius.
+const HELM_EYE:=Vector3(0.,1.89,-3.07)
+const PLANET_BEARING:=Vector3(.061,.035,-1.)
 var _begun:=false
 var _dust:GPUParticles3D
 var wake:=ShaderMaterial.new()
 var shimmer:OmniLight3D
 
-func setup(stones:Array,course:Array):
+func setup(asteroids:Belt):
+	field=asteroids
 	var we:=WorldEnvironment.new()
 	env.background_mode=Environment.BG_SKY
 	env.sky=Sky.new()
@@ -40,18 +51,19 @@ func setup(stones:Array,course:Array):
 	env.ssr_depth_tolerance=.175
 	we.environment=env
 	add_child(we)
-	var key:=DirectionalLight3D.new()
+	add_child(sector)
+	sector.position=HELM_EYE
+	sector.build()
 	key.rotation_degrees=Vector3(-32.,-127.,0.)
 	key.light_color=Color(1.,.79,.58)
 	key.light_energy=2.24
-	key.light_specular=.43
 	key.shadow_enabled=true
 	key.directional_shadow_max_distance=58.
 	add_child(key)
 	var rim:=DirectionalLight3D.new()
 	rim.rotation_degrees=Vector3(-24.,52.,0.)
 	rim.light_color=Color(.42,.64,1.)
-	rim.light_energy=.26
+	rim.light_energy=.94
 	add_child(rim)
 	var sphere:=SphereMesh.new()
 	sphere.radius=528.
@@ -62,6 +74,7 @@ func setup(stones:Array,course:Array):
 	globe.shader=preload("res://scenes/flight/borea.gdshader")
 	globe.set_shader_parameter("weather",WEATHER)
 	sphere.material=globe
+	world.rotation.z=-.22
 	world.mesh=sphere
 	world.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(world)
@@ -72,35 +85,35 @@ func setup(stones:Array,course:Array):
 	atmosphere.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	atmosphere.scale=Vector3.ONE*1.034
 	world.add_child(atmosphere)
-	var stone:=StandardMaterial3D.new()
-	stone.albedo_texture=preload("res://assets/ropeway/rocks/textures/boulder_01_diff_1k.jpg")
-	stone.normal_enabled=true
-	stone.normal_texture=preload("res://assets/ropeway/rocks/textures/boulder_01_nor_gl_1k.jpg")
-	stone.uv1_triplanar=true
-	stone.uv1_scale=Vector3.ONE*1.13
-	stone.albedo_color=Color(.77,.77,.8)
+	var factory:=Regolith.new()
 	var rng:=RandomNumberGenerator.new()
 	rng.seed=5912
 	add_child(belt)
-	for i in course.size()+205:
+	for k in Belt.SHAPES.size():
+		var rock_material:=factory.material(k)
+		var fragment:=factory.splinter(k)
+		fragment.surface_set_material(0,rock_material)
+		fragments.append(fragment)
+		for level in [3,5]:
+			var model:=factory.bake(k,level)
+			model.surface_set_material(0,rock_material)
+			if level==3: scatter.append(model)
+			else: detailed.append(model)
+	for body in field.bodies:
 		var obj:=MeshInstance3D.new()
-		obj.mesh=stones[i%4]
-		obj.material_override=stone
-		var r:float
-		if i<course.size():
-			var v:Vector4=course[i]
-			obj.position=Vector3(v.x,v.y+1.92,-v.z-7.)
-			r=v.w
-		else:
-			var a:=rng.randf_range(0.,TAU)
-			var dist:=rng.randf_range(70.,280.)
-			obj.position=Vector3(cos(a)*dist,sin(a)*dist*.79,rng.randf_range(-1634.,-38.))
-			r=rng.randf_range(1.,minf(24.,dist*.118))
-			obj.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		obj.rotation=Vector3(rng.randf(),rng.randf(),rng.randf())*TAU
-		obj.scale=Vector3.ONE*r
+		obj.mesh=detailed[body.kind]
 		belt.add_child(obj)
-		if i<course.size(): rocks.append(obj)
+		rocks.append(obj)
+	for i in 205:
+		var obj:=MeshInstance3D.new()
+		obj.mesh=scatter[i%scatter.size()]
+		var a:=rng.randf_range(0.,TAU)
+		var dist:=rng.randf_range(70.,280.)
+		obj.position=Vector3(cos(a)*dist,sin(a)*dist*.79,rng.randf_range(-1634.,-38.))
+		obj.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		obj.rotation=Vector3(rng.randf(),rng.randf(),rng.randf())*TAU
+		obj.scale=Vector3.ONE*rng.randf_range(1.,minf(24.,dist*.118))
+		belt.add_child(obj)
 	_dust=FX.particles(Color(.53,.87,1.),320,2.,.023,18.,29.,Vector3.ZERO,2.,false,true)
 	FX.set_box(_dust,Vector3(32.,26.,11.))
 	_dust.position=Vector3(0,0,-45.)
@@ -109,25 +122,103 @@ func setup(stones:Array,course:Array):
 	add_child(_dust)
 	_dust.emitting=false
 
-func update_world(dist:float,offset:Vector2,velocity:Vector2,dt:float,cleared:float):
+# Render-only ejecta in belt space; the largest pieces inherit the parent's momentum.
+func eject(i:int,point:Vector3,normal:Vector3,load_speed:float):
+	var body:=field.bodies[i]
+	var rng:=RandomNumberGenerator.new()
+	rng.seed=139+i
+	for k in (38 if body.broken else clampi(roundi(load_speed*.6),4,20)):
+		if chips.size()<56:
+			var piece:=MeshInstance3D.new()
+			piece.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			belt.add_child(piece)
+			chips.append(piece)
+		var chip:=chips[_chip_cursor]
+		_chip_cursor=(_chip_cursor+1)%56
+		var dir:=(Vector3(rng.randf(),rng.randf(),rng.randf())-Vector3.ONE*.5).normalized()
+		var arm:=dir*body.radius*rng.randf_range(.24,.76) if body.broken else point-body.origin
+		var source:=body.origin+arm
+		var vel:=body.velocity+body.spin.cross(arm)
+		var r:=rng.randf_range(.035,.2)
+		if body.broken:
+			# Core fragments retain momentum; small spalls disperse much faster.
+			var size:=rng.randf_range(.22,.39) if k<5 else rng.randf_range(.018,.14)
+			r=body.radius*size
+			vel+=dir*rng.randf_range(4.,8.+load_speed*.5)/(1.+size*4.)
+		else:
+			vel+=dir.slide(normal)*rng.randf_range(4.,12.)+normal*1.5
+		chip.mesh=fragments[body.kind]
+		chip.basis=Basis(dir,rng.randf()*TAU)
+		chip.set_meta("spin",dir*rng.randf_range(2.,7.)/maxf(r,.6))
+		chip.position=Basis.FLIP_Z*source+Vector3.UP*1.92
+		chip.set_meta("velocity",Basis.FLIP_Z*vel)
+		chip.set_meta("radius",r)
+		chip.set_meta("life",rng.randf_range(.9,2.4))
+		chip.scale=Vector3.ONE*r
+		chip.show()
+
+func update_world(dist:float,offset:Vector2,speed:float,dt:float):
 	if _begun: return
-	_time+=dt
-	_origin=Vector3(-offset.x,-offset.y,dist)
-	belt.position=_origin
-	_angle=lerpf(_angle,-velocity.x*.008,1.-exp(-dt*5.))
-	for r in rocks:
-		var dz:float=r.position.z+dist
-		r.visible=dz<4. and -r.position.z-7.>cleared+.01
-		if dz> -238. and r.visible:
-			r.rotate_y(dt*.084)
-			r.rotate_x(dt*.062)
-	world.position=Vector3(132.-dist*.086,78.-dist*.054,-2168.+dist)+Vector3(-offset.x,-offset.y,0.)
-	world.rotation.y=_time*.009
-	world.rotation.z=-.22+_angle
-	_dust.emitting=dist>0. and get_parent().pilot!=0
+	belt.position=Vector3(-offset.x,-offset.y,dist)
+	for i in rocks.size():
+		var r:=rocks[i]
+		var body:=field.bodies[i]
+		var p:=body.center(field.clock)
+		r.visible=not body.broken and p.z>dist-55.
+		if not r.visible: continue
+		# Switch at small apparent sizes with hysteresis when reversing.
+		var depth:=p.z-dist
+		if depth>body.radius*42. and r.mesh!=scatter[body.kind]: r.mesh=scatter[body.kind]
+		elif depth<body.radius*36. and r.mesh!=detailed[body.kind]: r.mesh=detailed[body.kind]
+		r.position=Basis.FLIP_Z*p+Vector3.UP*1.92
+		r.basis=(Basis.FLIP_Z*body.rotation_at(field.clock)*Basis.FLIP_Z).scaled(Vector3.ONE*body.radius)
+	for chip in chips:
+		if not chip.visible: continue
+		var life:float=chip.get_meta("life")-dt
+		chip.visible=life>0.
+		if not chip.visible: continue
+		chip.set_meta("life",life)
+		chip.position+=Vector3(chip.get_meta("velocity"))*dt
+		var local:=chip.position+belt.position-Vector3.UP*1.92
+		if absf(local.x)<5.4 and absf(local.y)<3.2 and local.z> -6.7 and local.z<9.:
+			chip.hide()
+			continue
+		var spin:Vector3=chip.get_meta("spin")
+		chip.rotate(spin.normalized(),dt*spin.length())
+		chip.scale=Vector3.ONE*float(chip.get_meta("radius"))*smoothstep(0.,.42,life)
+	world.position=HELM_EYE+PLANET_BEARING*(2165.-dist)
+	_dust.emitting=speed>1.
+	_dust.speed_scale=clampf(absf(speed)/24.,.25,2.5)
+
+func survey(nav,lower:bool):
+	var away:bool=nav.away()
+	belt.visible=not away and not lower
+	world.visible=not away
+	sector.visible=not lower
+	sector.place(nav.state,away)
+	env.sky_rotation=sector.rotation
+	if away:
+		_dust.emitting=false
+		var sun:Vector3=sector.basis*sector.objects[0].position.normalized()
+		key.basis=Basis.looking_at(-sun,Vector3.RIGHT if absf(sun.y)>.98 else Vector3.UP)
+		var heat:=1.-smoothstep(170.,850.,sector.objects[0].position.length())
+		key.light_energy=2.24+1.6*heat
+		key.light_color=Color(1.,.79,.58).lerp(Color(1.,.48,.21),heat)
+		var bounce:=Color(.49,.61,.88)
+		for i in range(2,6):
+			var tint:Color=[Color(.26,.88,1.),Color(1.,.53,.28),Color(.82,.43,1.),Color(.32,.54,1.)][i-2]
+			var dist:float=sector.objects[i].position.length()/sector.Nav.RADII[i]
+			bounce=bounce.lerp(tint,1.-smoothstep(.72,2.2,dist))
+		env.ambient_light_color=bounce
+	else:
+		key.rotation_degrees=Vector3(-32.,-127.,0.)
+		key.light_energy=2.24
+		key.light_color=Color(1.,.79,.58)
+		env.ambient_light_color=Color(.54,.57,.67)
 
 func entry(t:float,camera:Camera3D):
 	if not _begun:
+		sector.hide()
 		_begun=true
 		belt.hide()
 		_dust.hide()
@@ -162,7 +253,7 @@ func entry(t:float,camera:Camera3D):
 	shimmer.light_energy=heat*(41.+sin(t*57.)*5.)
 	var aim:=Vector3(0,1.3,1.4)
 	world.position=Vector3(-110.*(1.-dive),-435.-128.*dive,-705.*(1.-dive))
-	world.rotation.y=_time*.009+t*.029
+	world.rotation.y=t*.029
 	incoming.rotation=Vector3(-.25+.26*dive,.18*sin(t*.71),-.16+.31*sin(.82*t)+.012*heat*sin(t*33.))
 	incoming.power(.81-.52*dive,.23*dive,heat,t)
 	camera.fov=52.
@@ -175,42 +266,3 @@ func entry(t:float,camera:Camera3D):
 	env.fog_light_color=Color(.29,.64,1.).lerp(Color(1.,.55,.29),heat)
 	env.fog_sky_affect=heat*.73
 	env.fog_light_energy=.41*heat
-
-# Shards inherit the incoming velocity and a radial component from the strike.
-func fragment(point:Vector3,energy:float):
-	var rng:=RandomNumberGenerator.new()
-	rng.seed=roundi(energy*10000.)
-	var flash:=OmniLight3D.new()
-	add_child(flash)
-	flash.position=point
-	flash.light_color=Color("#ffb057")
-	flash.omni_range=15.
-	flash.light_energy=24.*energy
-	var tween:=flash.create_tween()
-	tween.tween_property(flash,"light_energy",0.,.39)
-	tween.tween_callback(flash.queue_free)
-	for i in range(12+int(energy*16.)):
-		var shard:=RigidBody3D.new()
-		shard.gravity_scale=0.
-		shard.linear_damp_mode=RigidBody3D.DAMP_MODE_REPLACE
-		shard.angular_damp_mode=RigidBody3D.DAMP_MODE_REPLACE
-		shard.collision_layer=128
-		shard.collision_mask=128
-		var radius:=rng.randf_range(.058,.49)*sqrt(energy)
-		var skin:=MeshInstance3D.new()
-		skin.mesh=rocks[i%4].mesh
-		skin.material_override=rocks[0].material_override
-		skin.scale=Vector3(radius,.69*radius,radius*1.14)
-		shard.add_child(skin)
-		var col:=CollisionShape3D.new()
-		var sphere:=SphereShape3D.new()
-		sphere.radius=radius*.79
-		col.shape=sphere
-		shard.add_child(col)
-		shard.mass=maxf(.03,radius**3*40.)
-		var normal:=Vector3(cos(i*2.4),sin(i*2.4),rng.randf_range(-.91,-.1)).normalized()
-		shard.position=point+normal*rng.randf_range(.55,2.)+Vector3.FORWARD*1.5
-		shard.linear_velocity=normal*(3.+sqrt(energy)*rng.randf_range(3.,11.))
-		shard.angular_velocity=normal.cross(Vector3.BACK)*rng.randf_range(1.,6.)
-		add_child(shard)
-		get_tree().create_timer(5.).timeout.connect(shard.queue_free)

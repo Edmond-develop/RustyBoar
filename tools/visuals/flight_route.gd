@@ -64,9 +64,16 @@ func run():
 	game.panels[0].page=0
 	pose(Vector3(-.25,.04,4.87),0.,-.07)
 	await shot("bridge")
+	game.interact(1)
+	await shot("engineering")
+	game.interact(1)
+	pose(Vector3(-.25,.04,4.87),0.,-.07)
 	game.accepted=true
 	game.pilot=1
 	await shot("helm")
+	game.navigate(1,game.Nav.MENU)
+	await shot("survey")
+	game.navigate(1,game.Nav.MENU)
 	game.distance=94.
 	await shot("rocks")
 	game.speed=23.5
@@ -90,6 +97,8 @@ func run():
 	await shot("service")
 	pose(Vector3(1.38,.04,2.52),-PI*.5,-.09)
 	await shot("suit")
+	game.members[1].suit=true
+	game.members[1].cable=true
 	game.members[1].step=2
 	game.members[1].pos=game.GATE
 	game.interact(1)
@@ -155,6 +164,7 @@ func run():
 	suit.queue_free()
 	game.members.erase(2)
 	game._park()
+	game.EVA.prepare(game.members[1])
 	game.members[1].step=0
 	game.breach=-1
 	for t in [.1,2.4,4.7,6.65,8.19]:
