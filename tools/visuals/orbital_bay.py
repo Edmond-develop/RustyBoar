@@ -61,13 +61,21 @@ def side_plate(x,y,z,w,h,d,c,m):
         a,b,v=V[i]
         V[i]=Vector((x+b,y-a,z+v))
 
+def split_floor(width,length,z,h,mat):
+    # Centreline stairwell, z = 1.98 ... 5.52 in ship coordinates.
+    for s in (-1,1):
+        box((s*(width/2+1.27)/2,-.8,z),(width/2-1.27,length,h),mat)
+    for a,b in [(-.8-length/2,-5.52),(-1.98,-.8+length/2)]:
+        box((0,(a+b)/2,z),(2.54,b-a,h),mat)
+
 def deck(finish):
     # Flush fasteners and dark underlay between individual floor plates.
-    box((0,-.8,-.052),(9.77,14.38,.11),INK)
+    split_floor(9.77,14.38,-.052,.11,INK)
     for j in range(12):
         y=-7.29+1.18*j
         for s in (-1,1):
             for i,(u,w) in enumerate(((.634,1.25),(1.83,.77),(2.859,1.25),(4.017,1.021))):
+                if i==0 and 2<=j<=4: continue
                 x=s*u
                 plate(x,y,.021,w,1.162,.034,.043,ALLOY if i==1 else DECK)
                 plate(x,y,.037,w-.036,1.132,.014,.032,DECK if i!=1 else BLACK)

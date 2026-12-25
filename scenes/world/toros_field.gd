@@ -38,11 +38,17 @@ var _crev_cells := {}
 
 
 func _ready() -> void:
+	if _rows == 0:
+		prepare_maze(get_tree().get_first_node_in_group("ice_lake"), get_tree().get_first_node_in_group("terrain"))
+	_blizzard()
+
+
+func prepare_maze(river: Node, terrain: Node) -> void:
 	_rng.seed = seed_value
 	_gy = IceRiver.river_y(z_south) + 0.02
 	_maze()
-	_crevasses()
-	_snow_floor()
+	_crevasses(river)
+	_snow_floor(terrain)
 	_slick_patches()
 	_arches()
 	_traps()
@@ -50,12 +56,11 @@ func _ready() -> void:
 	_plaza()
 	_entrance_checkpoint()
 	_b.finish(self)
-	_blizzard()
 	# карта лабиринта (Tab) убрана
 
 
 ## Плотный снег между стенами (держит хорошо). Пол собран из полос — в расщелинах его нет.
-func _snow_floor() -> void:
+func _snow_floor(terrain: Node) -> void:
 	var body := StaticBody3D.new()
 	body.name = "SnowFloor"
 	body.add_to_group("safe_ground")
@@ -63,7 +68,6 @@ func _snow_floor() -> void:
 	pm.friction = 0.9
 	body.physics_material_override = pm
 	add_child(body)
-	var terrain := get_tree().get_first_node_in_group("terrain")
 	var mat: Material = terrain.terrain_material if terrain and terrain.terrain_material else null
 	# полосы: юг (до входа), каждый ряд лабиринта, север (площадка)
 	var bands: Array[Vector2] = [Vector2(z_south, z_south + 4.0), Vector2(wall_z - 3.0, z_north)]
@@ -103,8 +107,7 @@ func _floor_box(body: StaticBody3D, mat: Material, center: Vector3, size: Vector
 
 ## Расщелины: в коридорах «юг—север» вдоль одной из стен — полоса открытой ледяной воды.
 ## Остаётся узкий карниз; порыв ветра сбоку может сдуть дрона в воду.
-func _crevasses() -> void:
-	var river := get_tree().get_first_node_in_group("ice_lake")
+func _crevasses(river: Node) -> void:
 	var face := 1.55
 	var made := 0
 	for r in range(2, _rows - 3):

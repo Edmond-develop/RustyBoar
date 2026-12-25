@@ -32,9 +32,10 @@ const SOUTH_SHIFT := IceRiver.SOUTH_SHIFT
 const VALLEY_WING_OUT := 516.
 const HILL_WING_OUT := 2634.
 const LAKE_RADIUS := Vector2(24.0, 17.0)
-## Место крушения: где лежит нос корабля, и откуда он прилетел (конец борозды)
 const CRASH_NOSE := Vector2(0.0, 1104.0 + IceRiver.SOUTH_SHIFT)
 const CRASH_TAIL := Vector2(12.0, 1204.0 + IceRiver.SOUTH_SHIFT)
+const LANDING_PAD := Vector2(18., 2496.6)
+var _crags := FastNoiseLite.new()
 const BASE_START_Z := 950.0 + IceRiver.SOUTH_SHIFT   ## Отсюда на юг начинается база (луг)
 const BASE_SPAWN := Vector2(8.0, 1084.0 + IceRiver.SOUTH_SHIFT)   ## Где появляются дроны
 
@@ -56,69 +57,143 @@ var _north_mat: ShaderMaterial
 
 
 func _mat_for_z(z: float) -> Material:
-	return _north_mat if (_north_mat != null and z < 850.0 + SOUTH_SHIFT) else terrain_material
+	return _north_mat if (_north_mat != null and z < 250.0 + SOUTH_SHIFT) else terrain_material
 
 
 func _ready() -> void:
 	add_to_group("safe_ground")
 	add_to_group("terrain")
 	add_to_group("gfx_listeners")
-	if _pending and get_node("/root/Network").arriving:
-		var prepared:SnowTerrain = _pending.wait_to_finish()
-		_pending=null
-		if prepared and prepared.size_x==size_x and prepared.size_z==size_z and prepared.north_edge_z==north_edge_z and prepared.cell==cell and prepared.noise_seed==noise_seed:
-			_noise=prepared._noise
-			_big_noise=prepared._big_noise
-			_frontier=prepared._frontier
-			terrain_material=prepared.terrain_material
-			_north_mat=prepared._north_mat
-			for c in prepared.get_children():
-				prepared.remove_child(c)
-				add_child(c)
-			prepared.free()
-			return
-		if prepared: prepared.free()
+	if _distant:
+		_stream_distant()
+		return
 	_prepare()
 	_build()
 
-# A space flight is long enough to generate the terrain before landing. The
-# worker only owns this detached tree. Only the main thread touches the live scene.
-static var _pending:Thread
+# First six rows cover the base, the shore and the whole descent camera path.
+# Independent samplers keep the worker's height caches out of the live world.
+const CHUNK := 64
+const BASE_ROWS := 6 * CHUNK
+var _pending: Thread
+var _distant: Thread
+var _rest: SnowTerrain
+var _stop := false
+var _grid_tiles := 0
+var _staged := false
 
-static func prepare_surface(scene:PackedScene):
-	if _pending: return
-	var state:=scene.get_state()
-	for i in state.get_node_count():
-		if state.get_node_name(i)!=&"Terrain": continue
-		var copy:=SnowTerrain.new()
-		for j in state.get_node_property_count(i):
-			var key:=state.get_node_property_name(i,j)
-			if key in [&"size_x",&"size_z",&"north_edge_z",&"cell",&"noise_seed",&"terrain_material"]:
-				copy.set(key,state.get_node_property_value(i,j))
-		if not copy.terrain_material:
-			copy.free()
-			return
-		copy.terrain_material=copy.terrain_material.duplicate()
-		copy._prepare()
-		_pending=Thread.new()
-		if _pending.start(copy._detached_build,Thread.PRIORITY_LOW)!=OK:
-			copy.free()
-			_pending=null
+func sampler() -> SnowTerrain:
+	var copy := SnowTerrain.new()
+	copy.size_x = size_x
+	copy.size_z = size_z
+	copy.north_edge_z = north_edge_z
+	copy.cell = cell
+	copy.noise_seed = noise_seed
+	copy.terrain_material = terrain_material.duplicate()
+	copy._prepare()
+	return copy
+
+func prepare_surface(staged := false) -> void:
+	# In co-op the crew and both flight and surface assets are resident at
+	# transition. Keep only the first kilometre of the route until orbit unloads.
+	_staged = staged
+	_prepare()
+	_rest = sampler()
+	_rest.terrain_material = terrain_material
+	_rest._north_mat = _north_mat
+	_pending = Thread.new()
+	_distant = Thread.new()
+	if _pending.start(_build.bind(0, BASE_ROWS)) != OK:
+		_pending = null
+		_distant = null
+		_rest.free()
 		return
+	if _distant.start(_rest._build_route.bind(staged), Thread.PRIORITY_LOW) != OK:
+		_pending.wait_to_finish()
+		_pending = null
+		_distant = null
+		_rest.free()
+		for child in get_children():
+			child.free()
 
-static func cancel_surface():
+func _build_route(staged: bool) -> void:
+	# Initialise the shared route lookups before any distant guide asks for them.
+	HILL.total()
+	WasteLayout.length()
+	MountainLayout.road_len()
+	MountainLayout.gl_cracks()
+	if not _stop:
+		_build(BASE_ROWS, BASE_ROWS * 2 if staged else -1)
+
+func base_busy() -> bool:
+	return _pending != null and _pending.is_alive()
+
+func finish_base() -> void:
 	if _pending:
-		var copy=_pending.wait_to_finish()
-		_pending=null
-		if is_instance_valid(copy): copy.free()
+		_pending.wait_to_finish()
+		_pending = null
 
-func _detached_build()->SnowTerrain:
-	_build()
-	return self
+func _stream_distant() -> void:
+	await get_tree().process_frame
+	if _stop: return
+	await _transfer_tiles()
+	if _stop: return
+	if _staged:
+		_rest._grid_tiles = 0
+		_distant = Thread.new()
+		if _distant.start(_rest._build.bind(BASE_ROWS * 2), Thread.PRIORITY_LOW) == OK:
+			await _transfer_tiles()
+		else:
+			_distant = null
+			_rest._build(BASE_ROWS * 2)
+			await _attach_tiles()
+	if not _stop: _rest.free()
+
+func _transfer_tiles() -> void:
+	while _distant.is_alive():
+		await get_tree().process_frame
+		if _stop: return
+	_distant.wait_to_finish()
+	_distant = null
+	await _attach_tiles()
+
+func _attach_tiles() -> void:
+	# Budget for the physics server as well as add_child itself. The central
+	# grid uses high resolution triangle meshes, the outer slopes are lighter.
+	var count := 0
+	for child in _rest.get_children():
+		count += 1
+		if count <= _rest._grid_tiles or count % 4 == 0:
+			await get_tree().process_frame
+		if _stop: return
+		_rest.remove_child(child)
+		add_child(child)
+
+func stop_streaming() -> void:
+	_stop = true
+	if is_instance_valid(_rest): _rest._stop = true
+
+func cancel_surface() -> void:
+	stop_streaming()
+	finish_base()
+	if is_instance_valid(_rest):
+		if _distant:
+			_distant.wait_to_finish()
+			_distant = null
+		_rest.free()
+
+func _exit_tree() -> void:
+	cancel_surface()
 
 func _prepare():
 	_noise.seed = noise_seed
 	_frontier = Frontier.new(noise_seed)
+	_crags.seed = noise_seed + 53
+	_crags.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
+	_crags.frequency = .00265
+	_crags.fractal_type = FastNoiseLite.FRACTAL_RIDGED
+	_crags.fractal_octaves = 6
+	_crags.fractal_gain = .49
+	_crags.fractal_weighted_strength = .24
 	_noise.frequency = 0.03
 	_noise.fractal_octaves = 3
 	_big_noise.seed = noise_seed + 1
@@ -141,8 +216,6 @@ func _prepare():
 			sm.set_shader_parameter(layer + "_tex", TEXTURES["rock_tex"])
 			sm.set_shader_parameter(layer + "_nrm", TEXTURES["rock_nrm"])
 			sm.set_shader_parameter(layer + "_on", 1.0)
-		sm.set_shader_parameter("crash_nose", CRASH_NOSE)
-		sm.set_shader_parameter("crash_tail", CRASH_TAIL)
 		sm.set_shader_parameter("meadow_spawn", BASE_SPAWN)
 		sm.set_shader_parameter("meadow_start_z", BASE_START_Z + 15.0)
 		sm.set_shader_parameter("meadow_full_z", BASE_START_Z + 85.0)
@@ -170,6 +243,16 @@ func world_half_width(z: float) -> float:
 
 func height_at(x: float, z: float) -> float:
 	var ax := absf(x)
+	if z >= 1840. and ax <= 820.:
+		return _basin(x,z)
+	if z > 1640. and ax < 1120.:
+		var k := smoothstep(1640.,1840.,z)*(1.-smoothstep(820.,1120.,ax))
+		return lerpf(_inland(x,z),_basin(x,z),k)
+	return _inland(x,z)
+
+
+func _inland(x: float, z: float) -> float:
+	var ax := absf(x)
 	if ax < 48. or (ax < 74. and z < 2315.) or _frontier == null:
 		return _route_height(x,z)
 	var k := _frontier.influence(ax,z)
@@ -181,7 +264,7 @@ func height_at(x: float, z: float) -> float:
 
 func _route_height(x: float, z: float) -> float:
 	if z >= 520.0 + SOUTH_SHIFT:
-		return _old_height(x, z - SOUTH_SHIFT, z)
+		return _basin(x,z)
 	if z <= AvalancheLayout.N_Z:
 		return _peak_height(x, z)          # шаг 72: за Лавинной долиной — Пик (прежний мир убран)
 	if z <= WasteLayout.N_Z:
@@ -475,108 +558,89 @@ func _hill_height(x: float, z: float) -> float:
 	return _hill_side_ridge(x, z, ax, slim, h, bn, n1)
 
 
-## Прежний рельеф (до шага 41). z — в старых координатах; zn — настоящая z (для озера).
-func _old_height(x: float, z: float, zn: float) -> float:
+# Keep the ice bed deep, but bring it up under the last few metres of ice.
+# At the field entrance the contour runs almost east-west. Measure across
+# it in Z there, otherwise one terrain cell spans the entire bank.
+func _shore(x: float, z: float) -> float:
+	var d := maxf(x - IceRiver.hw_at(z), z - IceRiver.LAKE_Z_START)
+	if z < 2030.:
+		var u := clampf((x-IceRiver.LAKE_HALF)/(IceRiver.FIELD_HALF-IceRiver.LAKE_HALF),0.,1.)
+		var coast := IceRiver.FIELD_S - 36.*(.5-sin(asin(1.-2.*u)/3.))
+		var across := maxf(z-coast,x-IceRiver.FIELD_HALF)
+		if z < IceRiver.FIELD_S:
+			d = across if x >= IceRiver.LAKE_HALF else maxf(d, minf(across, x-IceRiver.LAKE_HALF))
+		else:
+			d = minf(d, across)
+	return d
+
+
+# The ridges surrounding the landing basin. The distant expedition peak
+# has its own weather and rope routes, independent of this snow line.
+static func basin_slope(p: Vector3) -> bool:
+	return p.z >= 1840. and absf(p.x) < 910. and (absf(p.x)>45. or p.z>2525.)
+
+
+func _basin(x: float, z: float) -> float:
 	var ax := absf(x)
-	var h := _noise.get_noise_2d(x, z) * 1.6
+	var d := _shore(ax,z)
+	if d > -12. and d < 0.:
+		d += 2.8*(.75+_noise.get_noise_2d(x,z))*smoothstep(-12.,-5.,d)*(1.-smoothstep(-3.,0.,d))
+	if d < -2.:
+		var depth := IceRiver.WATER_GAP + IceRiver.lake_depth(x,z)
+		return lerpf(.055,-depth,smoothstep(2.,16.,-d))
+	var local_z := z-SOUTH_SHIFT
+	var n := _noise.get_noise_2d(x,local_z)
+	var broad := _big_noise.get_noise_2d(x,local_z)
+	var bank := .055 + maxf(0.,d)*(.14+.053*n+.068*broad)
+	var meadow := smoothstep(2315.,2350.,z)
+	var rolling := n*lerpf(.32,1.55,smoothstep(5.,16.,ax)) + maxf(0.,broad)*8.*smoothstep(20.,51.,ax)
+	var ground := lerpf(minf(bank,5.+n*1.7+broad*3.),rolling,meadow)
+	var pad := Vector2(x,z).distance_to(LANDING_PAD)
+	if pad < 24.: ground = lerpf(.15,ground,smoothstep(14.,24.,pad))
 
-	# Вдоль тропы ровнее, в стороне — крупные холмы
-	h *= lerpf(1.0, 0.2, 1.0 - smoothstep(5.0, 16.0, ax))
-	h += maxf(_big_noise.get_noise_2d(x, z), 0.0) * 10.0 * smoothstep(20.0, 45.0, ax)
-
-	# Замёрзшее озеро: дно подо льдом и пологие берега далеко по краям
-	var river_half := IceRiver.hw_at(zn)
-	var wr := _band(z, 917.0, 80.0, 6.0)
-	if wr > 0.0:
-		var ry := IceRiver.river_y(zn)
-		# Вода только под льдом (с запасом от краёв) — у входа на лёд нет провала
-		var water := _band(z, 912.0, 93.0, 1.0)
-		if zn < 520.0 + SOUTH_SHIFT:
-			water *= smoothstep(IceRiver.CANYON_N, IceRiver.CANYON_N - 6.0, zn)   # у каньона — берег
-		var inside := 1.0 - smoothstep(river_half - 1.0, river_half + 1.0, ax)
-		var bed := ry - (IceRiver.WATER_GAP + IceRiver.lake_depth(x, zn)) * water
-		var shore := ry + clampf((ax - river_half) * 0.35, 0.0, 6.0)
-		h = lerpf(h, lerpf(shore, bed, inside), wr)
-
-	# Лавинный склон — гора к западу от тропы
-	var wb := _band(z, 72.0, 8.0, 10.0)
-	if x < -8.0:
-		h += wb * minf((-8.0 - x) * 0.55, 36.0)
-
-	# Трещины: ровная площадка и две пропасти
-	var wc := _band(z, -2.0, -40.0, 6.0) * (1.0 - smoothstep(55.0, 65.0, ax))
-	h = lerpf(h, 0.0, wc)
-	for item in CREVASSES:
-		var c: Vector2 = item
-		var k := 1.0 - smoothstep(c.y - 0.6, c.y + 0.6, absf(z - c.x))
-		k *= 1.0 - smoothstep(76.0, 78.0, ax)
-		h = lerpf(h, CREVASSE_DEPTH, k)
-
-	# Плато бурь: возвышенность с обрывами по бокам
-	var wd := _band(z, -52.0, -96.0, 10.0)
-	var plateau := lerpf(6.0, -18.0, smoothstep(15.0, 18.5, ax))
-	h = lerpf(h, plateau, wd)
-
-	# Каньон: ровное дно и отвесные стены
-	var we := _band(z, -112.0, -150.0, 4.0)
-	h = lerpf(h, 0.0, we * (1.0 - smoothstep(12.0, 14.0, ax)))
-	h += we * clampf((ax - 14.0) * 3.0, 0.0, 40.0)
-
-	# Озеро: ровный берег и котловина под льдом
-	var lx := (x - LAKE_CENTER.x) / LAKE_RADIUS.x
-	var lz := (z - LAKE_CENTER.y) / LAKE_RADIUS.y
-	var d := sqrt(lx * lx + lz * lz)
-	h = lerpf(h, 0.0, 1.0 - smoothstep(1.0, 1.4, d))
-	h = lerpf(h, -6.0, 1.0 - smoothstep(0.98, 1.08, d))
-
-	# База: пологие холмы луга, ровная площадка у корабля и борозда от падения
-	var wbase := smoothstep(BASE_START_Z, BASE_START_Z + 60.0, z)
-	if wbase > 0.0:
-		h += _big_noise.get_noise_2d(x * 1.7 + 40.0, z * 1.7) * 2.6 * wbase * smoothstep(6.0, 26.0, ax)
-		var to_nose := Vector2(x, z).distance_to(CRASH_NOSE)
-		h = lerpf(h, 0.25, (1.0 - smoothstep(16.0, 30.0, to_nose)) * wbase)
-		h += _furrow(x, z) * wbase
-
-	# Горы по краям мира (слишком крутые, чтобы забраться)
-	var edge_start := lerpf(70.0, river_half + 12.0, _band(z, 920.0, 84.0, 8.0))
-	var edge := clampf((ax - edge_start) * 1.5, 0.0, 45.0)
-	edge += clampf((z - 1205.0) * 1.5, 0.0, 45.0)
-	edge += clampf((OLD_NORTH_EDGE + 7.0 - z) * 1.5, 0.0, 45.0)
-	h += edge + edge * 0.15 * _big_noise.get_noise_2d(z * 2.0, x * 2.0)
-	return h
+	# Windward spurs divide into a close range around the meadow and
+	# a higher, staggered divide beyond the moraine and supply shelters.
+	var foot := lerpf(248.,52.,smoothstep(2290.,2460.,z))
+	var run := ax-foot
+	var apron := smoothstep(2.,102.,d)
+	var flank := smoothstep(-8.,138.,run + 25.*broad) * apron
+	if flank <= 0. and z < 2508. and ax < 632.: return ground
+	var warp := _big_noise.get_noise_2d(x*.53+417.,z*.48)
+	var fold := _crags.get_noise_2d(x*.84+warp*32.,z*.94+broad*11.)
+	var ribs := _crags.get_noise_2d(x*2.7-z*.64,z*3.1)
+	var crest := clampf(.48+.51*fold,0.,1.)
+	var relief := .21+.57*crest+.22*warp+.088*ribs
+	var ridge := 118.*(1.-smoothstep(122.,324.,run+warp*78.))
+	var divide := 311.*smoothstep(350.,677.,ax+warp*136.)*(1.-smoothstep(730.,1050.,ax))
+	var height := (22.+ridge+divide)*flank
+	# Broad, climbable shoulders below the exposed ridges. Keep even the
+	# saddles above the frost line before the last strip of terrain.
+	var rear := smoothstep(2518.,2615.,z+8.*broad) * (75.+23.*crest+13.*warp)
+	var outer := smoothstep(646.,809.,ax+13.*warp) * (83.+27.*crest)
+	var shoulder := maxf(rear,outer)
+	var ridge_y := height*relief + n*minf(4.,height*.041)
+	var overlap := maxf(0.,1.-absf(ridge_y-shoulder)/13.)
+	ground += maxf(ridge_y,shoulder) + 3.25*overlap*overlap*smoothstep(0.,13.,shoulder)
+	if ax>350. and z>2320.:
+		var camp: Vector2 = Frontier.CAMPS[0 if x>0. else 1]
+		var dist := Vector2(x,z).distance_to(camp)
+		if dist<103.:
+			ground = lerpf(_frontier.elevation(x,z),ground,smoothstep(37.,103.,dist))
+	return ground
 
 
-## Борозда, которую корабль пропахал при падении: канава с валами земли по бокам,
-## у носа — вывороченный холм грунта.
-func _furrow(x: float, z: float) -> float:
-	var a := CRASH_NOSE
-	var b := CRASH_TAIL
-	var ab := b - a
-	var t := clampf((Vector2(x, z) - a).dot(ab) / ab.length_squared(), 0.0, 1.0)
-	var d := Vector2(x, z).distance_to(a + ab * t)
-	var depth := lerpf(1.5, 0.3, t) * (1.0 - smoothstep(2.5, 4.5, d))
-	var berm := lerpf(0.9, 0.2, t) * smoothstep(3.5, 5.0, d) * (1.0 - smoothstep(5.5, 8.5, d))
-	var fade := smoothstep(1.0, 0.85, t)   # к дальнему концу борозда сходит на нет
-	# вал грунта перед носом
-	var front := Vector2(x, z).distance_to(a - ab.normalized() * 5.0)
-	var mound := 0.7 * (1.0 - smoothstep(1.5, 5.0, front))
-	return (berm - depth) * fade + mound
-
-
-## 1 внутри диапазона z_lo…z_hi, плавно спадает до 0 за его краями.
-func _band(z: float, z_hi: float, z_lo: float, edge: float) -> float:
-	return smoothstep(z_lo - edge, z_lo, z) * (1.0 - smoothstep(z_hi, z_hi + edge, z))
-
-
-func _build() -> void:
+func _build(start := 0, end := -1) -> void:
 	var nx := int(size_x / cell) + 1
-	var nz := int(size_z / cell) + 1
+	var last := int(size_z / cell)
+	var stop := last if end < 0 else mini(end, last)
+	var nz := stop - start + 1
 	var x0 := -size_x * 0.5
-	var z0 := north_edge_z + size_z   # южный край
+	var z0 := north_edge_z + size_z - start * cell
 
 	var heights := PackedFloat32Array()
 	heights.resize(nx * nz)
 	for iz in nz:
+		if _stop: return
 		var z := z0 - iz * cell
 		for ix in nx:
 			heights[iz * nx + ix] = height_at(x0 + ix * cell, z)
@@ -586,6 +650,7 @@ func _build() -> void:
 	verts.resize(nx * nz)
 	normals.resize(nx * nz)
 	for iz in nz:
+		if _stop: return
 		for ix in nx:
 			var i := iz * nx + ix
 			verts[i] = Vector3(x0 + ix * cell, heights[i], z0 - iz * cell)
@@ -593,27 +658,47 @@ func _build() -> void:
 			var hr := heights[iz * nx + mini(ix + 1, nx - 1)]
 			var hs := heights[maxi(iz - 1, 0) * nx + ix]        # южнее (z больше)
 			var hn := heights[mini(iz + 1, nz - 1) * nx + ix]   # севернее (z меньше)
+			if (ix == 0 or ix == nx-1) and verts[i].z>1740.:
+				if ix == 0: hl = height_at(verts[i].x-cell, verts[i].z)
+				else: hr = height_at(verts[i].x+cell, verts[i].z)
+			# Same centred normal on both sides of the streaming boundary.
+			if iz == 0 and start > 0:
+				hs = height_at(x0 + ix * cell, z0 + cell)
+			if iz == nz - 1 and stop < last:
+				hn = height_at(x0 + ix * cell, z0 - nz * cell)
 			normals[i] = Vector3(-(hr - hl) / (2.0 * cell), 1.0, -(hs - hn) / (2.0 * cell)).normalized()
 
-	_build_chunks(verts, normals, nx, nz)
-	Flanks.new().build(self)
+	_build_chunks(verts, normals, nx, nz, start > 0)
+	# The two ridges framing the descent must be present in the first frame.
+	if start == 0 and not _stop:
+		Flanks.new().build(self,0,1)
+	if end < 0 and not _stop:
+		Flanks.new().build(self,1)
 
 
 ## Куски рельефа по CHUNK клеток: рядом — полная сетка, дальше FAR_FROM м — каждая вторая вершина.
 ## Точка куска — в его середине (по ней считается дальность).
-const CHUNK := 64                ## шаг 74: было 40 — меньше кусков (вызовов отрисовки)
 const NORTH_WALL := 7.0           ## шаг 70: ширина обрыва каньона к пустоши
 const GATE_FRONT := -650.3        ## шаг 70: тут кончается дорога LX (у ворот), дальше — снег
 const FAR_FROM := 120.0
 const LOD_STEPS := [1, 2, 5]
 const LOD_DIST := [76.0, 240.0]
 
-func _build_chunks(verts: PackedVector3Array, normals: PackedVector3Array, nx: int, nz: int) -> void:
+func _build_chunks(verts: PackedVector3Array, normals: PackedVector3Array, nx: int, nz: int, streaming: bool) -> void:
 	var cz := 0
 	while cz < nz - 1:
 		var ez := mini(cz + CHUNK, nz - 1)
 		var cx := 0
 		while cx < nx - 1:
+			if _stop: return
+			# One complete tile per physics body, so streaming another tile
+			# never rebuilds the shapes already active in the world.
+			var tile: StaticBody3D = self
+			if streaming:
+				tile = StaticBody3D.new()
+				tile.add_to_group("safe_ground")
+				add_child(tile)
+				_grid_tiles += 1
 			var ex := mini(cx + CHUNK, nx - 1)
 			var center := (verts[cz * nx + cx] + verts[ez * nx + ex]) * 0.5
 			# шаг 75: точка куска — на средней высоте, а к дальностям — пол-перепада высот куска:
@@ -635,7 +720,7 @@ func _build_chunks(verts: PackedVector3Array, normals: PackedVector3Array, nx: i
 			# шаг 74: уровни детализации (вдали — реже сетка), у дальних — «юбка» вниз (без щелей на стыках)
 			for li in LOD_STEPS.size():
 				var step: int = LOD_STEPS[li]
-				var m := _chunk_mesh(verts, normals, nx, cx, cz, ex, ez, step, center)
+				var m := _chunk_mesh(verts, normals, nx, cx, cz, ex, ez, step, center, tile)
 				var mi := MeshInstance3D.new()
 				mi.mesh = m
 				mi.position = center
@@ -649,13 +734,13 @@ func _build_chunks(verts: PackedVector3Array, normals: PackedVector3Array, nx: i
 				else:
 					mi.visibility_range_end = 2500.0 + bonus
 					mi.visibility_range_end_margin = 60.0
-				add_child(mi)
+				tile.add_child(mi)
 			cx = ex
 		cz = ez
 
 
 func _chunk_mesh(verts: PackedVector3Array, normals: PackedVector3Array, nx: int, cx: int, cz: int,
-		ex: int, ez: int, step: int, center: Vector3) -> ArrayMesh:
+		ex: int, ez: int, step: int, center: Vector3, tile: StaticBody3D) -> ArrayMesh:
 	var xs: Array[int] = []
 	var x := cx
 	while x < ex:
@@ -707,7 +792,7 @@ func _chunk_mesh(verts: PackedVector3Array, normals: PackedVector3Array, nx: int
 		var col := CollisionShape3D.new()
 		col.shape = shape
 		col.position = center
-		add_child(col)
+		tile.add_child(col)
 	# В долине видны обе стороны стыка с горы. Закрываем и ближний LOD:
 	# у соседней упрощённой сетки вершина может оказаться ниже основной.
 	var valley_seam := center.z >= AvalancheLayout.N_Z - CHUNK * cell and center.z <= AvalancheLayout.S_Z + CHUNK * cell

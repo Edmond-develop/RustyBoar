@@ -21,6 +21,8 @@ var _eye := Vector3.ZERO
 var _eye_y := 0.0
 var _head_b := Basis.IDENTITY
 var _follow_k := 0.0
+var _spin_prev := Basis.IDENTITY
+var _spin_now := Basis.IDENTITY
 var _hide_t := 0.0
 var _hidden := false
 var _dip := 0.0
@@ -73,6 +75,7 @@ var _cam_off := Vector3.ZERO
 var _eye_rel_prev := Vector3.ZERO
 var _eye_rel_cur := Vector3.ZERO
 var _eye_snap := true
+var _crawl_heights := {}
 var _axe_check := 0.0
 var _axe_tuck := 0.0
 var _axe_pull := 0.0
@@ -295,6 +298,8 @@ func _physics_process(delta: float) -> void:
 	else:
 		_rel_s = rel
 	_head_b = hx.basis
+	_spin_prev = _spin_now
+	_spin_now = p._roll_basis if p.is_frozen else Basis.IDENTITY
 	_eye_rel_prev = _eye_rel_cur
 	_eye_rel_cur = _eye - _root_cur
 	if _eye_snap or (_root_cur - _root_prev).length() >= 3.0:
@@ -425,7 +430,10 @@ func _place(off := Vector3.ZERO, frac := 1.0) -> void:
 			p.camera_pivot.rotation.y = yaw
 			look = Basis.from_euler(Vector3(pitch, yaw, 0.0))
 			b = look
-	if _follow_k > 0.001:
+	if p.is_frozen:
+		# Keep mouse yaw in the frozen frame, even when upside down.
+		b = _spin_prev.slerp(_spin_now,frac) * look
+	elif _follow_k > 0.001:
 		# голова ведёт взгляд (кувыркаюсь — и камера со мной), мышь — поворот относительно головы
 		var vis_yaw: float = p.visual.global_rotation.y
 		var rel0 := wrapf(yaw - vis_yaw, -PI, PI)
@@ -458,6 +466,19 @@ func _place(off := Vector3.ZERO, frac := 1.0) -> void:
 		b = b * Basis(Vector3(0.0, 0.0, 1.0), roll_i)      # шаг 89: крен (тащит по снегу)
 	var eye_pos := (_root_cur + off + _eye_rel_prev.lerp(_eye_rel_cur, frac)) \
 		if (frac < 1.0 and (_root_cur - _root_prev).length() < 3.0) else _eye
+	# При ползании голова опережает опору. Проверяем треугольник под
+	# глазом после интерполяции, с учётом тряски и ближней плоскости.
+	if p.is_frozen:
+		var pivot := _root_cur + off + Vector3.UP * .88
+		eye_pos = pivot + (eye_pos-pivot).limit_length(.36)
+	elif p.legs_count() == 0 and SnowTerrain.basin_slope(_root_cur) and p._hill_ter is SnowTerrain:
+		if _crawl_heights.size() > 48:
+			_crawl_heights.clear()
+		var cam: Camera3D = p.camera
+		var lens := eye_pos + b.x * cam.h_offset + b.y * cam.v_offset
+		var ground := SnowTerrain.Flanks.surface(p._hill_ter, lens.x, lens.z, _crawl_heights)
+		var clearance := .18 + 3.0 * cam.near
+		eye_pos.y += maxf(0., ground + clearance - lens.y)
 	p.camera.global_transform = Transform3D(b, eye_pos)
 
 

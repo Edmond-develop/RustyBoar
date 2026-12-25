@@ -8,6 +8,7 @@ import bridge_mk2 as mk
 import orbital_bay as bay
 import avionics
 import rescue_capsule
+import engine_room
 from mathutils import noise
 mats.extend([material("Ivory",(.58,.65,.69),.38,.33),
              material("Blue steel",(.055,.105,.156),.51,.39),
@@ -34,7 +35,7 @@ def oblong(a,b,r,m):
         pipe(x,x+(Vector(b)-Vector(a)).normalized()*.064,r*1.35,3,14)
 
 # Pressure hull, windows are actual openings between double-skinned frames.
-box((0,-.8,-.25),(10.1,14.4,.42),1)
+bay.split_floor(10.1,14.4,-.25,.42,1)
 bay.roof()
 box((0,-7.95,2.2),(10,.26,4.45),9)
 for side in (-1,1):
@@ -63,6 +64,7 @@ finish("Cabin",.018)
 mk.palette()
 bay.palette()
 bay.deck(finish)
+engine_room.build(finish)
 bay.vault(finish)
 bay.freight(finish)
 bay.machinery(finish)
@@ -94,15 +96,16 @@ for side in (-1,1):
     lathe((side*6.79,0,1.64),[(-2.51,1.4),(-1.,1.15),(.39,.42),(.76,.11)],8,32,(0,1,0))
     for j in range(6): lathe((side*6.79,0,1.64),[(-8.98+j*.38,1.447),(-8.83+j*.38,1.447)],3,32,(0,1,0))
     for y in (4.,-5.8):
-        pipe((side*3.69,y,-.6),(side*4.86,y,-2.03),.241,3)
-        cyl((side*4.86,y,0),.71,-2.22,-1.96,1)
-        lathe((side*3.,y,0),[(-1.64,.82),(-1.14,.47),(-.64,.67)],1)
-        cyl((side*3.,y,0),.68,-1.66,-1.61,5)
+        pipe((side*4.55,y,-.6),(side*4.86,y,-4.41),.241,3)
+        cyl((side*4.86,y,0),.71,-4.56,-4.34,1)
+        dz=-2.62 if y<0 else 0.
+        lathe((side*3.,y,dz),[(-1.64,.82),(-1.14,.47),(-.64,.67)],1)
+        cyl((side*3.,y,0),.68,dz-1.66,dz-1.61,5)
     for y in (-2.,-5.):
         box((side*5.53,y,.12),(.23,1.64,1.32),1)
         for k in (-1,1): box((side*5.68,y+k*.78,.12),(.11,.11,1.28),2)
         for k in range(6): box((side*5.66,y-.59+k*.236,.12),(.08,.15,1.09),3)
-box((0,-.8,-.52),(10.42,14.62,.84),9)
+bay.split_floor(10.42,14.62,-.52,.84,9)
 bay.armour()
 for z in (4.38,.08):
     box((0,6.53,z),(10.26,.34,.92),1)

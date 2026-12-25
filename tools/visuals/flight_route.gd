@@ -47,7 +47,7 @@ func run():
 		quit()
 		return
 	game.guide=true
-	for i in 3:
+	for i in game.hud.PAGES.size():
 		game.page=i
 		await shot("book%d"%i)
 	game.guide=false
@@ -62,12 +62,24 @@ func run():
 	game.terminal=false
 	game._focus=0.
 	game.panels[0].page=0
-	pose(Vector3(-.25,.04,4.87),0.,-.07)
-	await shot("bridge")
+	var saved:Dictionary=game.systems.state.duplicate(true)
+	pose(Vector3(0,.04,.55),PI,-.4)
+	await shot("gate")
 	game.interact(1)
+	for i in 55: game.simulate(1./60.)
+	pose(Vector3(0,.04,1.35),PI,-.64)
+	await shot("steps")
+	pose(Vector3(0,game.systems.LEVEL,5.51),PI,-.1)
 	await shot("engineering")
-	game.interact(1)
-	pose(Vector3(-.25,.04,4.87),0.,-.07)
+	game.systems.impact(0,true,1)
+	game.systems.impact(2)
+	await shot("failure")
+	for side in [-1,1]:
+		pose(Vector3(side*2.675,game.systems.LEVEL,5.86),PI,-.19)
+		await shot("bus" if side<0 else "coolant")
+	game.systems.state=saved
+	pose(Vector3(-.25,.04,6.12),0.,-.07)
+	await shot("bridge")
 	game.accepted=true
 	game.pilot=1
 	await shot("helm")
@@ -86,7 +98,7 @@ func run():
 	game.pilot=0
 	game.breach=0
 	game.impact=1.
-	game.systems.damage(1.,0)
+	game.systems.impact(0,true,1)
 	game.systems.doors[1]=true
 	await process_frame
 	await process_frame

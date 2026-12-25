@@ -45,7 +45,9 @@ func _ready():
 		stations.append(s)
 		# A visible sample beside each forecourt.
 		add_metal(s.position+Vector3(4,-.17,2.1))
-	seed_route.call_deferred()
+	# A streamed arrival seeds the route once the maze and lake exist.
+	if not Network.arriving or get_parent().has_node("ZoneA_IceRiver/IceRiver"):
+		seed_route.call_deferred()
 	radar = Station.sign_at(self,"",Vector3.ZERO,.21)
 	radar.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 	radar.no_depth_test = true
@@ -55,8 +57,12 @@ func _ready():
 	add_child(menu)
 
 func seed_route():
+	var count := 0
 	for pos in Salvage.route(get_tree()):
 		add_metal(pos)
+		count += 1
+		if Network.arriving and count % 16 == 0:
+			await get_tree().process_frame
 
 func add_metal(pos: Vector3):
 	var m := Station.put(self,"Salvage",pos,94.)

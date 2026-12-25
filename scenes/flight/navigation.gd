@@ -5,11 +5,12 @@ const NAMES:=["Звезда Астер","Гигант Орис","Туманно�
 const CENTERS:=[Vector3(-1130,350,-2070),Vector3(1520,135,-2460),Vector3(-2550,-510,-540),Vector3(2720,960,560),Vector3(-410,520,3250),Vector3(1330,3130,-820)]
 const RADII:=[92.,129.,945.,1060.,1320.,196.]
 const ARRIVE:=[3.87,5.1,1.27,1.28,1.35,3.8]
-const INNER:=[1.36,2.38,.14,.12,.1,1.25]
-const OUTER:=[13.,12.,2.25,2.23,2.12,8.]
 const MENU:=-2
 const RETURN:=-1
-var state:={"menu":false,"focus":-1,"pos":Vector3.ZERO,"att":Quaternion.IDENTITY,"u":1.,"angles":Vector2.ZERO,"range":0.,"stopped":false}
+var state:={"menu":false,"focus":-1,"pos":Vector3.ZERO,"att":Quaternion.IDENTITY,"u":1.,"range":0.,"stopped":false}
+
+func manual()->bool:
+	return not state.menu and state.u>=1.
 
 func away()->bool:
 	return state.focus>=0 or state.u<1.
@@ -37,13 +38,8 @@ func select(index:int):
 	state.u=0.
 	state.stopped=false
 
-func _frame(index:int,angles:Vector2)->Basis:
-	return Basis.looking_at(CENTERS[index].normalized())*Basis(Vector3.UP,angles.x)*Basis(Vector3.RIGHT,angles.y)
-
-func _orbit(index:int,angles:Vector2,radius:float):
-	var frame:=_frame(index,angles)
-	state.att=frame.get_rotation_quaternion()
-	state.pos=CENTERS[index]+frame.z*radius
+func _arrival(index:int)->Basis:
+	return Basis.looking_at(CENTERS[index].normalized())
 
 func advance(dt:float,axis:Vector2,brake:bool,throttle:float,limited:bool):
 	if state.menu: return
@@ -59,7 +55,13 @@ func advance(dt:float,axis:Vector2,brake:bool,throttle:float,limited:bool):
 		var old:int=state.old
 		if old>=0:
 			var turn:=smoothstep(0.,.26,t)
-			_orbit(old,state.angles*(1.-turn),lerpf(state.range,ARRIVE[old]*RADII[old],turn))
+			var frame:=_arrival(old)
+			var radial:Vector3=(start-CENTERS[old]).normalized()
+			if radial.dot(frame.z)<-.9999:
+				radial=radial.rotated(frame.y,PI*turn)
+			else: radial=radial.slerp(frame.z,turn)
+			state.pos=CENTERS[old]+radial*lerpf(state.range,ARRIVE[old]*RADII[old],turn)
+			state.att=first.slerp(frame.get_rotation_quaternion(),turn)
 			if t<.26: return
 			start=state.pos
 			first=state.att
@@ -67,17 +69,23 @@ func advance(dt:float,axis:Vector2,brake:bool,throttle:float,limited:bool):
 		var dest:=Vector3.ZERO
 		var end_att:=Quaternion.IDENTITY
 		if i>=0:
-			var frame:=_frame(i,Vector2.ZERO)
+			var frame:=_arrival(i)
 			end_att=frame.get_rotation_quaternion()
 			dest=CENTERS[i]+frame.z*(RADII[i]*ARRIVE[i])
 		state.pos=start.lerp(dest,smoothstep(.04,1.,t))
 		state.att=first.slerp(end_att,smoothstep(0.,.26,t))
 		if state.u>=1.:
-			state.angles=Vector2.ZERO
 			state.range=RADII[i]*ARRIVE[i] if i>=0 else 0.
 		return
 	if i<0: return
-	var a:Vector2=state.angles+axis*dt*.54
-	state.angles=Vector2(wrapf(a.x,-PI,PI),clampf(a.y,-1.47,1.47))
-	state.range=clampf(state.range*exp(-throttle*dt*.44),RADII[i]*INNER[i],RADII[i]*OUTER[i])
-	_orbit(i,state.angles,state.range)
+	# Manual sector flight uses the same local axes as the delivery approach.
+	var direction:=Vector3(axis.x,-axis.y,-throttle).limit_length()
+	var rate:float=clampf(RADII[i]*.72,90.,390.)*(.55 if limited else 1.)
+	state.pos+=Basis(state.att)*direction*rate*dt
+	# Keep the hull outside solid surfaces. Nebulae can be traversed.
+	for j in [0,1,5]:
+		var delta:Vector3=state.pos-CENTERS[j]
+		var surface:float=RADII[j]*1.07
+		if delta.length()<surface:
+			state.pos=CENTERS[j]+(delta.normalized() if not delta.is_zero_approx() else Vector3.UP)*surface
+	state.range=state.pos.distance_to(CENTERS[i])

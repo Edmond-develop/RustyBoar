@@ -4,6 +4,7 @@ uniform vec3 paint : source_color;
 uniform float metal;
 uniform float finish;
 uniform bool deck=false;
+uniform bool bulkhead=false;
 varying vec3 local;
 varying vec3 axis;
 void vertex(){
@@ -39,6 +40,7 @@ vec3 runway(vec3 ray, float grain) {
     return sum*(.265+1.47*grain);
 }
 void fragment(){
+    if(bulkhead && local.z>7.72 && abs(local.x)<3.18 && local.y>0. && local.y<4.24) discard;
     vec3 w=pow(abs(axis),vec3(6.));
     w/=max(dot(w,vec3(1.)),.001);
     vec3 p=local*.64;

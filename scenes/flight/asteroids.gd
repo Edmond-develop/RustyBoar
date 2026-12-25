@@ -16,10 +16,22 @@ const DENSITY:=[.74,.8,.53,1.3,.62,1.65]
 const BOUNCE:=[.15,.17,.1,.32,.13,.4]
 const FRACTURE:=[23.,37.,22.,58.,26.,68.]
 # Nose, shoulders, pressure hull and both outboard engine pods.
-const HULL:=[Vector4(0,0,3.6,3.25),Vector4(-2.25,0,3.5,3.),Vector4(2.25,0,3.5,3.),
+const HULL:=[
+	# Sloping prow, wing roots, tips and tail fins in flight coordinates.
+	Vector4(0,-2.16,10.19,1.58),Vector4(-2.87,-2.16,9.52,1.57),Vector4(2.87,-2.16,9.52,1.57),
+	Vector4(0,2.93,7.77,2.11),Vector4(-3.23,2.51,6.65,1.67),Vector4(3.23,2.51,6.65,1.67),
+	Vector4(-7.31,-2.44,5.49,1.18),Vector4(7.31,-2.44,5.49,1.18),
+	Vector4(-9.04,-1.72,-5.88,1.54),Vector4(9.04,-1.72,-5.88,1.54),
+	Vector4(-10.85,-1.72,-7.77,1.13),Vector4(10.85,-1.72,-7.77,1.13),
+	Vector4(-6.79,3.41,-8.12,1.46),Vector4(6.79,3.41,-8.12,1.46),
+	Vector4(0,0,3.6,3.25),Vector4(-2.25,0,3.5,3.),Vector4(2.25,0,3.5,3.),
 	Vector4(0,0,0,3.1),Vector4(-2.25,0,0,3.),Vector4(2.25,0,0,3.),
 	Vector4(0,0,-3.,3.1),Vector4(-2.25,0,-3.,3.),Vector4(2.25,0,-3.,3.),
 	Vector4(0,0,-5.7,3.1),Vector4(-2.25,0,-5.7,3.),Vector4(2.25,0,-5.7,3.),
+	# Ventral engine room below the aft deck.
+	Vector4(-2.,-2.,-3.72,2.13),Vector4(2.,-2.,-3.72,2.13),
+	Vector4(-2.,-2.,-6.73,2.13),Vector4(2.,-2.,-6.73,2.13),
+	Vector4(0.,-2.,-5.31,2.13),
 	Vector4(-6.7,-.37,-1.6,1.65),Vector4(6.7,-.37,-1.6,1.65),
 	Vector4(-6.7,-.37,-5.,1.65),Vector4(6.7,-.37,-5.,1.65),
 	Vector4(-6.7,-.37,-8.4,1.65),Vector4(6.7,-.37,-8.4,1.65)]
@@ -62,23 +74,64 @@ class Hit:
 
 var bodies:Array[Rock]=[]
 var clock:=0.
+# Static debris is indexed once. Impacted rocks have free trajectories.
+const CELL:=128.
+var grid:Dictionary={}
+var moving:Dictionary={}
+
+static func surround(course:Array[Vector4],centre:Vector3):
+	# Equal area sampling, independently rotated at each altitude. No polar holes.
+	var rng:=RandomNumberGenerator.new()
+	rng.seed=4517
+	for layer in 9:
+		var radius:=891.+layer*89.+maxi(0,layer-6)*94.
+		var spacing:=55. if layer<7 else 122.
+		var count:=roundi(4.*PI*radius*radius/(spacing*spacing))
+		var frame:=Basis.from_euler(Vector3(rng.randf(),rng.randf(),rng.randf())*TAU)
+		for j in count:
+			var y:=1.-(2.*j+1.)/count
+			var r:=sqrt(1.-y*y)
+			var a:=j*2.39996323
+			var point:=centre+frame*Vector3(r*cos(a),y,r*sin(a))*rng.randf_range(radius-25.,radius+25.)
+			# The original departure clusters already occupy this small patch.
+			if point.z<1230. and Vector2(point.x,point.y).length()<49.: continue
+			course.append(Vector4(point.x,point.y,point.z,rng.randf_range(7.,14.)))
+
+func nearby(p:Vector3,r:float)->Array[int]:
+	var low:=Vector3i(((p-Vector3.ONE*r)/CELL).floor())
+	var high:=Vector3i(((p+Vector3.ONE*r)/CELL).floor())
+	var ids:Array[int]=[]
+	for x in range(low.x,high.x+1):
+		for y in range(low.y,high.y+1):
+			for z in range(low.z,high.z+1):
+				var key:=Vector3i(x,y,z)
+				if grid.has(key): ids.append_array(grid[key])
+	for i in moving:
+		if not ids.has(i): ids.append(i)
+	return ids
+
 
 func setup(course:Array):
 	clock=0.
 	bodies.clear()
+	grid.clear()
+	moving.clear()
 	var rng:=RandomNumberGenerator.new()
 	rng.seed=7391
 	for i in course.size():
 		var s:Vector4=course[i]
 		var body:=Rock.new()
 		# Stagger the pattern between clusters, including their central obstacles.
-		body.kind=(i+floori(s.z/151.))%SHAPES.size()
+		body.kind=posmod(i+floori(s.z/151.),SHAPES.size())
 		body.radius=s.w
 		body.mass=DENSITY[body.kind]*pow(s.w/3.2,3.)
 		body.origin=Vector3(s.x,s.y,s.z)
 		body.attitude=Basis.from_euler(Vector3(rng.randf(),rng.randf(),rng.randf())*TAU)
 		body.spin=(Vector3(rng.randf(),rng.randf(),rng.randf())-Vector3.ONE*.5).normalized()*rng.randf_range(.32,1.35)/s.w
 		bodies.append(body)
+		var cell:=Vector3i((body.origin/CELL).floor())
+		if not grid.has(cell): grid[cell]=[]
+		grid[cell].append(i)
 
 # First entering root, in seconds. Tangent and separating pairs never stick.
 static func contact_time(p:Vector3,v:Vector3,r:float)->float:
@@ -92,15 +145,17 @@ static func contact_time(p:Vector3,v:Vector3,r:float)->float:
 
 # Sweep each hull station against moving lobes. During a physics substep the
 # chord between the two rotating endpoints approximates their short arc.
-func sweep(start:Vector3,v:Vector3,dt:float,delay:=0.,only:=-1)->Hit:
+func sweep(start:Vector3,v:Vector3,dt:float,delay:=0.,only:=-1,attitude:=Basis.IDENTITY)->Hit:
 	var hit:=Hit.new()
 	var t:=clock+delay
-	for i in range(only if only>=0 else 0,only+1 if only>=0 else bodies.size()):
+	var ids:=nearby(start,36.+v.length()*dt)
+	if only>=0: ids.assign([only])
+	for i in ids:
 		var rock:=bodies[i]
 		if rock.broken: continue
 		var rel:=start-rock.center(t)
 		var rv:=v-rock.velocity
-		var reach:=12.5+rock.radius*1.2
+		var reach:=14.8+rock.radius*1.2
 		if absf(rel.z)>reach+absf(rv.z)*dt: continue
 		var closest:=clampf(-rel.dot(rv)/maxf(rv.length_squared(),.000001),0.,dt)
 		if (rel+rv*closest).length_squared()>reach*reach: continue
@@ -111,7 +166,7 @@ func sweep(start:Vector3,v:Vector3,dt:float,delay:=0.,only:=-1)->Hit:
 			var arm:=a*local
 			var velocity:=rv-(b*local-arm)/dt
 			for section:Vector4 in HULL:
-				var mount:=Vector3(section.x,section.y,section.z)
+				var mount:=attitude*Vector3(section.x,section.y,section.z)
 				var p:=rel+mount-arm
 				var r:=section.w+ball.w*rock.radius
 				var u:=contact_time(p,velocity,r)
@@ -126,6 +181,7 @@ func sweep(start:Vector3,v:Vector3,dt:float,delay:=0.,only:=-1)->Hit:
 # Unit ship mass, attitude held by thrusters. Rock receives equal/opposite
 # impulse and torque. Coulomb friction cannot reverse tangential motion.
 func resolve(hit:Hit,start:Vector3,v:Vector3):
+	moving[hit.index]=true
 	var rock:=bodies[hit.index]
 	var t:=clock+hit.time
 	var arm:=start+v*hit.time+hit.point-rock.center(t)

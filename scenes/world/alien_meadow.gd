@@ -33,7 +33,7 @@ var _fog_k_last := 1.0
 var _fog_color_base := Color.WHITE
 
 ## Над лугом воздух прозрачнее и теплее, чем в снежной Борее
-const MEADOW_FOG := 0.0025
+const MEADOW_FOG := 0.00115
 const MEADOW_FOG_COLOR := Color(0.72, 0.84, 0.86)
 
 
@@ -44,6 +44,18 @@ func _ready() -> void:
 
 func _build() -> void:
 	_terrain = get_tree().get_first_node_in_group("terrain")
+	if _patches.is_empty():
+		grow(_terrain)
+	_make_spores()
+	var found := get_tree().root.find_children("*", "WorldEnvironment", true, false)
+	if not found.is_empty():
+		_env = (found[0] as WorldEnvironment).environment
+		_fog_base = _env.fog_density
+		_fog_color_base = _env.fog_light_color
+
+
+func grow(land: Node) -> void:
+	_terrain = land
 	var rng := RandomNumberGenerator.new()
 	rng.seed = seed_value
 
@@ -76,12 +88,6 @@ func _build() -> void:
 	_outer_meadow(kinds)
 	set_gfx_level(_quality)
 	_place_rocks(rng)
-	_make_spores()
-	var found := get_tree().root.find_children("*", "WorldEnvironment", true, false)
-	if not found.is_empty():
-		_env = (found[0] as WorldEnvironment).environment
-		_fog_base = _env.fog_density
-		_fog_color_base = _env.fog_light_color
 
 
 func _mat(sway: float) -> ShaderMaterial:
@@ -94,31 +100,9 @@ func _mat(sway: float) -> ShaderMaterial:
 ## Сколько растений в этой точке (0 — снег, 1 — полный луг) и можно ли тут расти
 func density(x: float, z: float) -> float:
 	var d := smoothstep(fade_from_z, full_from_z, z)
-	# у корабля, на борозде и на месте появления — вытоптано
-	var nose := Vector2(x, z).distance_to(SnowTerrain.CRASH_NOSE)
-	d *= smoothstep(12.0, 22.0, nose)
-	d *= smoothstep(3.0, 7.0, _furrow_dist(x, z))
-	d *= 1.0 - 0.75 * scorch(x, z)   # выжженная земля — растений почти нет
-	d *= smoothstep(3.0, 7.0, Vector2(x, z).distance_to(SnowTerrain.BASE_SPAWN))
+	d *= smoothstep(3.,7.,Vector2(x,z).distance_to(SnowTerrain.BASE_SPAWN))
+	d *= smoothstep(9.,14.,Vector2(x,z).distance_to(SnowTerrain.LANDING_PAD))
 	return d
-
-
-## Насколько выжжено (0..1) — так же, как в шейдере земли, только с запасом по краю
-func scorch(x: float, z: float) -> float:
-	var a := SnowTerrain.CRASH_NOSE
-	var ab := SnowTerrain.CRASH_TAIL - a
-	var t := clampf((Vector2(x, z) - a).dot(ab) / ab.length_squared(), 0.0, 1.0)
-	var width := 7.5 * lerpf(1.0, 0.45, t) + 3.0
-	var line := 1.0 - smoothstep(width * 0.55, width, _furrow_dist(x, z))
-	var ship := 1.0 - smoothstep(13.0, 20.0, Vector2(x, z).distance_to(a + ab.normalized() * 12.0))
-	return maxf(line * smoothstep(0.98, 0.9, t), ship)
-
-
-func _furrow_dist(x: float, z: float) -> float:
-	var a := SnowTerrain.CRASH_NOSE
-	var ab := SnowTerrain.CRASH_TAIL - a
-	var t := clampf((Vector2(x, z) - a).dot(ab) / ab.length_squared(), 0.0, 1.0)
-	return Vector2(x, z).distance_to(a + ab * t)
 
 
 func _ground(x: float, z: float) -> float:
@@ -161,17 +145,18 @@ func _fill_cell(rng: RandomNumberGenerator, cx: int, cz: int, kind: Array, outer
 		# пятна: растения собираются группами
 		var clump := .5+.27*sin(x*.52+z*.37+cos(z*.16)*2.)+.23*cos(z*.65-.36*x+sin(x*.48))
 		var low: bool=kind[0]=="turf"
-		if r > density(x,z)*(.32+.68*clump) + (.084*smoothstep(fade_from_z,full_from_z,z) if low and scorch(x,z)<.2 else 0.):
+		if r > density(x,z)*(.32+.68*clump) + (.084*smoothstep(fade_from_z,full_from_z,z) if low and Vector2(x,z).distance_to(SnowTerrain.LANDING_PAD)>9. else 0.):
 			continue
 		var s := rng.randf_range(.66, 1.26) * (.8+.42*clump)
 		var b := Basis(Vector3.UP, rng.randf() * TAU) * Basis.from_scale(Vector3(s, s * rng.randf_range(0.85, 1.2), s))
 		b = Basis(Vector3(rng.randf_range(-1, 1), 0, rng.randf_range(-1, 1)).normalized(), rng.randf_range(0.0, 0.12)) * b
 		var y:=preload("res://scenes/world/flank_mesh.gd").surface(_terrain,x,z,_sample_cache) if outer else _ground(x,z)
-		xforms.append(Transform3D(b, Vector3(x,y-.03,z)))
 		var c := _tint(rng, kind[0])
-		var burn := scorch(x, z)
-		if burn > 0.0:   # обугленные растения: чёрные, светящиеся части погасли
-			c = c.lerp(Color(0.12, 0.09, 0.08), clampf(burn * 1.4, 0.0, 0.95))
+		# Thin out each clump gradually where frost overtakes the moss.
+		var green := smoothstep(fade_from_z,full_from_z-13.,z+6.*(clump-.5)) * (1.-smoothstep(4.,18.,y))
+		if green<=.01: continue
+		b = b.scaled(Vector3.ONE*sqrt(green))
+		xforms.append(Transform3D(b, Vector3(x,y-.03,z)))
 		colors.append(c)
 	if xforms.is_empty():
 		return
@@ -458,7 +443,8 @@ func _process(_delta: float) -> void:
 	var k := smoothstep(fade_from_z, full_from_z, p.z)
 	_spores.amount_ratio = k
 	# туман трогаем только у луга (иначе перебивали бы метель в других местах)
-	if _env and (k > 0.0 or _fog_k_last > 0.0):
-		_env.fog_density = lerpf(_fog_base, MEADOW_FOG, k)
+	var basin := smoothstep(1570.,1920.,p.z)
+	if _env and (basin > 0.0 or _fog_k_last > 0.0):
+		_env.fog_density = lerpf(_fog_base, MEADOW_FOG, basin)
 		_env.fog_light_color = _fog_color_base.lerp(MEADOW_FOG_COLOR, k)
-	_fog_k_last = k
+	_fog_k_last = basin

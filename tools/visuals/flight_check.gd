@@ -73,33 +73,40 @@ func run():
 	drive(Vector2.ZERO,1.)
 	var parked:float=game.distance
 	game.interact(1)
-	check(game.pilot==0,"cannot bypass damage")
+	check(game.pilot==1 and game.speed==0.,"diagnostics available with thrust locked")
+	game.interact(1)
 	for i in 3:
 		game.breach=i
 		game.repair=0.
 		m.pos=game.LOCK
-		game.interact(1)
-		check(m.step==0 and m.cable,"independent tether without exiting")
+		game.airlock(1,game.EVA.STOW)
+		drive(Vector2.ZERO,1.15)
+		check(m.step==2 and m.cable,"independent tether without exiting")
 		game.airlock(1,game.EVA.STOW)
 		m.pos=game.RACK
 		game.interact(1)
 		check(m.step==1,"suit")
 		m.pos=game.LOCK
-		game.interact(1)
+		game.airlock(1,game.EVA.STOW)
 		drive(Vector2.ZERO,1.15)
 		check(m.step==2,"tether")
 		check(game.occupant==0,"cannot skip chamber")
 		m.pos=game.GATE
 		game.interact(1)
-		drive(Vector2.ZERO,2.4)
-		check(game.occupant==1 and game.pressure()==1. and m.pos.x>3.5,"isolated chamber")
+		drive(Vector2.ZERO,.45)
+		drive(Vector2.RIGHT,.96)
+		drive(Vector2.ZERO,.5)
+		check(game.chamber.lift==0. and not game.occupant and m.pos.x>3.,"walk inside and seal")
+		game.interact(1)
+		drive(Vector2.ZERO,.16)
+		check(game.occupant==1 and game.pressure()==1. and m.pos.x>2.9,"isolated chamber")
 		drive(Vector2.ZERO,1.1)
 		check(m.step==3 and m.vel.x>6. and game.pressure()==0.,"egress impulse")
 		drive(Vector2.RIGHT,6.)
 		check(m.pos.distance_to(game.ANCHOR)<=game.TETHER+.01,"cable limit")
 		drive(Vector2.ZERO,.7,true)
 		check(game.repair==0.,"cannot repair from a distance")
-		m.pos=game.patch(i)+Vector3(1.63,.32,0)
+		m.pos=game.patch(i)+Vector3(1.63*game.damage.side,.32,0)
 		m.vel=Vector3.ZERO
 		drive(Vector2.ZERO,.25,true)
 		check(game.repair==0.,"cannot work facing away")
@@ -112,19 +119,17 @@ func run():
 		m.pos=game.EXIT
 		game.interact(1)
 		drive(Vector2.ZERO,5.7)
-		check(m.step==0 and game.outside_count()==0,"return via airlock")
+		leave_lock(1)
+		m.pos=game.RACK
+		game.interact(1)
+		check(m.step==0 and not m.suit,"manual suit removal")
 	check(game.repairs==3,"all sectors")
 	m.pos=game.HELM
 	game.interact(1)
-	check(game.pilot==0 and not game.systems.healthy(),"internal damage interlock")
-	for i in 2:
-		m.pos=game.systems.POINTS[i]+Vector3.RIGHT*.91
-		game.interact(1)
-		for j in 182:
-			game.commands[1]=[Vector2.ZERO,PI*.5,0.,false,true,0.,Time.get_ticks_msec(),false]
-			game.simulate(1./60.)
-		check(game.systems.levels[i]==1.,"restore circuit "+str(i))
+	check(game.pilot==1 and not game.systems.healthy() and game.speed==0.,"emergency instruments")
+	game.interact(1)
 	test_rescue(m)
+	restore_engine_bus()
 	game.distance=0.
 	game.field.setup(game.course)
 	game.offset=Vector2.ZERO
@@ -147,6 +152,21 @@ func run():
 	print("Flight failures ",problems)
 	quit(problems)
 
+func restore_engine_bus():
+	var m:Dictionary=game.members[1]
+	var e=game.systems
+	check(e.down(0),"impact tripped machine room breaker")
+	m.pos=e.POINTS[0]+Vector3.RIGHT*.91
+	game.interact(1)
+	check(e.state.held.has(1),"take replacement before descent")
+	m.pos=Vector3(-2.675,e.LEVEL,5.85)
+	m.vel=Vector3.ZERO
+	for j in [0,1+e.state.fuse,1+e.state.fuse,0]:
+		var v:Vector3=e.POINT[j]-m.pos-Vector3.UP*1.66
+		game._service_press(1,atan2(-v.x,-v.z),asin(v.normalized().y))
+	drive(Vector2.ZERO,1.)
+	check(e.faults()==0,"bus isolated, replaced and tested")
+
 func test_rescue(m:Dictionary):
 	var friend:=m.duplicate(true)
 	friend.pos=game.EXIT+Vector3.RIGHT*4.
@@ -159,16 +179,14 @@ func test_rescue(m:Dictionary):
 		game.commands[1]=[Vector2.ZERO,0.,0.,false,false,0.,Time.get_ticks_msec(),false,false,true]
 		game.simulate(1./60.)
 	check(friend.lost and game.lost_id()==2,"release cable")
-	game.interact(1)
 	check(not game.rescuer,"no remote pilot")
-	game.airlock(1,game.EVA.STOW)
 	m.pos=game.RACK
 	game.interact(1)
 	m.pos=game.LOCK
-	game.interact(1)
+	game.airlock(1,game.EVA.STOW)
 	drive(Vector2.ZERO,1.1)
 	m.pos=game.GATE
-	game.interact(1)
+	game.airlock(1,game.EVA.LEAVE)
 	drive(Vector2.ZERO,6.)
 	check(m.step==3 and game.breach<0,"EVA without damage")
 	m.pos=game.DOCK+game.Tug.LADDER
@@ -199,11 +217,22 @@ func test_rescue(m:Dictionary):
 	drive(Vector2.ZERO,3.)
 	check(game.occupant==2,"panel dock")
 	drive(Vector2.ZERO,6.)
-	check(not friend.lost and friend.step==0 and game.rescuer==0,"return crew")
+	check(not friend.lost and game.rescuer==0,"return crew")
+	leave_lock(2)
 	m.pos=game.EXIT
 	game.interact(1)
 	drive(Vector2.ZERO,5.8)
+	leave_lock(1)
 	game.members.erase(2)
+
+func leave_lock(id:int):
+	var m:Dictionary=game.members[id]
+	check(m.step==1 and m.suit and game.chamber.owner==id and not game.chamber.open,"sealed return in suit")
+	game.interact(id)
+	for tick in 95:
+		game.commands[id]=[Vector2.LEFT,0.,0.,false,false,0.,Time.get_ticks_msec()]
+		game.simulate(1./60.)
+	check(not game.chamber.owner and m.pos.x<2.31 and m.suit,"walk back to cabin")
 
 func press_pod(action:StringName):
 	var event:=InputEventAction.new()
@@ -292,7 +321,7 @@ func online(host:bool):
 			m.pos=game.GATE
 			while m.step<3 or game.occupant: await process_frame
 			print("outside")
-			m.pos=game.patch(0)+Vector3(1.53,.1,0.)
+			m.pos=game.patch(0)+Vector3(1.53*game.damage.side,.1,0.)
 		while game.repair<.5: await process_frame
 		check(game.breach==0 and game.pilot==0,"host receives remote repair")
 		game.repair=game.REPAIR_TIME-.12
@@ -307,10 +336,10 @@ func online(host:bool):
 		host_crew.pos=game.RACK
 		game.interact(1)
 		host_crew.pos=game.LOCK
-		game.interact(1)
+		game.airlock(1,game.EVA.STOW)
 		while host_crew.step!=2: await process_frame
 		host_crew.pos=game.GATE
-		game.interact(1)
+		game.airlock(1,game.EVA.LEAVE)
 		while game.occupant: await process_frame
 		host_crew.pos=game.DOCK+game.Tug.LADDER
 		game.interact(1)
@@ -341,7 +370,7 @@ func online(host:bool):
 				check(game.passenger==victim,"pick up crew")
 				await create_timer(1.37).timeout
 		Input.action_release("sprint")
-		while crew.step!=0: await process_frame
+		while crew.step!=1 or game.chamber.owner or game.rescuer: await process_frame
 		check(game.rescuer==0 and game.occupant==0,"rescue complete")
 		Input.action_press("shake_ice")
 		while host_crew.pos.distance_to(game.EXIT)>1.3: await process_frame
@@ -350,21 +379,20 @@ func online(host:bool):
 		while game.occupant: await process_frame
 		await process_frame
 		await process_frame
-		check(game.outside_count()==0,"pilot reels back through lock")
-		for i in 2:
-			host_crew.pos=game.systems.POINTS[i]+Vector3.RIGHT*.91
-			game.interact(1)
-			game.yaw=PI*.5
-			game.pitch=0.
-			Input.action_press("use_item")
-			for frame in 600:
-				if game.systems.levels[i]>=1.: break
-				game.yaw=PI*.5
-				game.pitch=0.
-				await process_frame
-			print("bay ",i," ",game.systems.levels[i]," ",game.systems.doors[i])
-			Input.action_release("use_item")
-		check(game.systems.healthy(),"crew restored both circuits")
+		check(game.outside_count()==0 and host_crew.suit,"pilot reels back through lock")
+		game.interact(1)
+		while game.chamber.lift<.99: await process_frame
+		game.yaw=PI*.5
+		Input.action_press("move_forward")
+		while game.chamber.owner==1: await process_frame
+		Input.action_release("move_forward")
+		crew.pos=game.systems.POINTS[0]+Vector3.RIGHT*.91
+		crew.vel=Vector3.ZERO
+		while not game.systems.state.held.has(victim): await process_frame
+		crew.pos=Vector3(-2.675,game.systems.LEVEL,5.85)
+		crew.vel=Vector3.ZERO
+		while game.systems.faults(): await process_frame
+		check(game.systems.faults()==0,"remote service operations accepted")
 		await create_timer(.62).timeout
 	else:
 		game._request.rpc_id(1,true)
@@ -373,10 +401,14 @@ func online(host:bool):
 		while game.pilot!=id: await process_frame
 		check(game.accepted,"accept and take helm on guest")
 		while game.breach<0: await process_frame
-		check(game.pilot==0 and game.breach==0,"collision replicated")
+		check(game.pilot==id and game.breach==0,"diagnostic helm replicated")
+		game._request.rpc_id(1)
+		while game.pilot: await process_frame
 		for stage in [1,2,3]:
 			await create_timer(.18).timeout
-			game._request.rpc_id(1)
+			if stage==2: game._airlock.rpc_id(1,game.EVA.STOW)
+			elif stage==3: game._airlock.rpc_id(1,game.EVA.LEAVE)
+			else: game._request.rpc_id(1)
 			while game.members[id].step!=stage: await process_frame
 		Input.action_press("use_item")
 		while game.breach>=0:
@@ -396,8 +428,25 @@ func online(host:bool):
 			await process_frame
 		check(saw_burn and saw_trim,"remote burn, charge and trim")
 		check(game.rescuer==1 and game.members[1].step==3,"capture and seated pilot replicated")
-		while game.members[id].step!=0: await process_frame
-		check(not game.members[id].lost,"rescued on guest")
+		while game.chamber.owner!=id: await process_frame
+		check(game.members[id].suit and not game.members[id].lost,"rescued on guest")
+		game._request.rpc_id(1)
+		while game.chamber.lift<.99: await process_frame
+		game.yaw=PI*.5
+		Input.action_press("move_forward")
+		while game.chamber.owner==id: await process_frame
+		Input.action_release("move_forward")
+		while game.systems.near(game.members[id].pos)!=0: await process_frame
+		game._request.rpc_id(1)
+		while not game.below(game.members[id]): await process_frame
+		check(game.systems.state.held.has(id),"replacement replicated")
+		var e=game.systems
+		var slot:int=1+e.state.fuse
+		for action in [[0,e.ISOLATED],[slot,e.EMPTY],[slot,e.FITTED],[0,e.ONLINE]]:
+			var v:Vector3=e.POINT[action[0]]-game.members[id].pos-Vector3.UP*1.66
+			game._engine_press.rpc_id(1,atan2(-v.x,-v.z),asin(v.normalized().y))
+			while e.state.stage[0]!=action[1]: await process_frame
+		check(e.faults()==0,"remote replacement and automatic test replicated")
 		while not game.systems.healthy() or game.outside_count()>0: await process_frame
 		check(game.systems.healthy(),"circuits replicated")
 	if landing:

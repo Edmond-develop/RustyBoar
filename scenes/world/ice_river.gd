@@ -449,6 +449,29 @@ func _solid_ice(x: float, z: float, near_c: Array[Vector3], near_r: Array[Vector
 	return true
 
 
+var _layout_rng: RandomNumberGenerator
+
+func prepare_ice(sample: Node = null) -> void:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = layout_seed
+	_generate_holes(rng)
+	_generate_weak_spots()
+	_generate_streams()
+	if sample:
+		# Cut maze crevasses before meshing so there is no second mesh rebuild.
+		var maze := IceLayout.TOROS.new()
+		maze.name = "Toros"
+		maze.prepare_maze(self, sample)
+		var obstacles := IceLayout.new()
+		obstacles.name = "Obstacles"
+		obstacles.add_child(maze)
+		add_child(obstacles)
+	_build_ice()
+	_build_water()
+	_make_depth_map()
+	_layout_rng = rng
+
+
 func _ready() -> void:
 	add_to_group("safe_ground")
 	add_to_group("ice_lake")
@@ -456,14 +479,8 @@ func _ready() -> void:
 	slippery.friction = ice_friction
 	physics_material_override = slippery
 
-	var rng := RandomNumberGenerator.new()
-	rng.seed = layout_seed
-	_generate_holes(rng)
-	_generate_weak_spots()
-	_generate_streams()
-	_build_ice()
-	_build_water()
-	_make_depth_map()
+	if not _layout_rng:
+		prepare_ice()
 	var sm := ice_material as ShaderMaterial
 	if sm:
 		sm.set_shader_parameter("snow_edge_z", z_start)
@@ -479,10 +496,13 @@ func _ready() -> void:
 	_crack_fx.name = "Cracks"
 	add_child(_crack_fx)
 
-	var layout: IceLayout = IceLayout.new()
-	layout.name = "Obstacles"
-	add_child(layout)
-	layout.build(self, rng)
+	var layout := get_node_or_null("Obstacles") as IceLayout
+	var streamed := layout != null
+	if not layout:
+		layout = IceLayout.new()
+		layout.name = "Obstacles"
+		add_child(layout)
+	layout.build(self, _layout_rng)
 
 	var uw := Node3D.new()
 	uw.set_script(UNDERWATER)
@@ -492,11 +512,13 @@ func _ready() -> void:
 	st.set_script(UNDERWATER_STREAMS)
 	st.name = "Streams"
 	add_child(st)
+	_place_heaters.call_deferred()
+	if streamed and get_tree().current_scene and get_tree().current_scene.has_method("near_route"):
+		await get_tree().current_scene.near_route(z_start + 65.0)
 	var bed := Node3D.new()
 	bed.set_script(LAKE_BED)
 	bed.name = "LakeBed"
 	add_child(bed)
-	_place_heaters.call_deferred()
 
 
 ## Карта глубины для шейдера льда: над глубиной лёд темнее, на мелководье видно дно

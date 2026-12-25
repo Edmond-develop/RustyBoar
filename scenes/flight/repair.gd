@@ -27,7 +27,7 @@ func _ready():
 	add_child(leak)
 
 static func path(i:int,t:float)->Vector3:
-	var h:=.099*sin(t*9.+i)+.042*sin(t*25.+i*5.)+.017*sin(t*69.)+.09*(t-.5)
+	var h:=.064*sin(t*8.+i)+.024*sin(t*19.+i*5.)+.008*sin(t*54.)+.078*(t-.5)
 	return Vector3(5.96,.14+h,-5.62+i*2.23+(t-.5)*1.473)
 
 static func target(i:int,t:float)->Vector3:
@@ -36,20 +36,20 @@ static func target(i:int,t:float)->Vector3:
 func _skin(i:int,energy:float):
 	var st:=SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	var columns:=[-1.,-.66,-.42,-.22,-.086,0.,.086,.22,.42,.66,1.]
+	var columns:=[-1.,-.66,-.42,-.22,-.13,-.08,-.04,0.,.04,.08,.13,.22,.42,.66,1.]
 	var rng:=RandomNumberGenerator.new()
 	rng.seed=roundi(294.*energy)+i
 	for j in 121:
 		var t:=j/120.
 		var a:=path(i,t)
 		var taper:=pow(maxf(.0,sin(PI*t)),.54)
-		var depth:=taper*(.048+.036*energy)*rng.randf_range(.62,1.19)
+		var depth:=taper*(.028+.027*energy)*rng.randf_range(.7,1.16)
 		for k in columns.size():
 			var u:float=columns[k]
 			var edge:=exp(-pow((absf(u)-.22)*6.,2.))
 			var p:=a
-			p.y+=u*(.24+rng.randf_range(-.023,.023))*taper
-			p.x+=edge*depth-.035*exp(-absf(u)*14.)-.043*absf(u)
+			p.y+=u*(.22+rng.randf_range(-.016,.016))*taper
+			p.x+=edge*depth-.014*exp(-absf(u)*14.)-.043*absf(u)
 			st.set_uv(Vector2(t,u*.5+.5))
 			st.add_vertex(p)
 			if k>0 and j>0:
@@ -61,19 +61,22 @@ func _skin(i:int,energy:float):
 	split.material_override=heat
 
 func update_plate(i:int,progress:float,working:bool,energy:float)->Vector3:
-	if i!=index:
+	var slot:int=get_parent().repair_slot(i)
+	if slot!=index:
 		if i<0 and index>=0 and progress>=1.:
 			var bead:=split.duplicate() as MeshInstance3D
 			bead.material_override=heat.duplicate()
-			bead.material_override.set_shader_parameter("progress",1.1)
+			bead.material_override.set_shader_parameter("progress",1.4)
 			bead.material_override.set_shader_parameter("arc",false)
+			bead.transform=transform*split.transform
 			completed[index]=bead
 			get_parent().ship.add_child(bead)
-		index=i
+		index=slot
 		if i>=0:
-			if completed.has(i):
-				completed[i].queue_free()
-				completed.erase(i)
+			basis=Basis.from_scale(Vector3(get_parent().damage.side,1.,1.))
+			if completed.has(slot):
+				completed[slot].queue_free()
+				completed.erase(slot)
 			_skin(i,energy)
 	visible=i>=0
 	leak.emitting=visible and progress<.99
@@ -82,4 +85,4 @@ func update_plate(i:int,progress:float,working:bool,energy:float)->Vector3:
 	heat.set_shader_parameter("arc",working)
 	leak.position=path(i,progress+.46*(1.-progress))
 	leak.amount_ratio=clampf((1.-progress)*energy,.06,1.)
-	return target(i,progress)
+	return basis*target(i,progress)

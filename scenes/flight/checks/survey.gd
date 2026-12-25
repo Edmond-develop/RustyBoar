@@ -19,13 +19,19 @@ func _ready():
 			navigate(uid,i)
 		for k in 800: _fly(1./60.,Vector2.ZERO,false,0.)
 		assert(nav.state.u==1. and nav.state.focus==i)
-		_fly(9.,Vector2.RIGHT,false,1.)
-		assert(is_equal_approx(nav.state.pos.distance_to(Nav.CENTERS[i]),Nav.RADII[i]*Nav.INNER[i]))
+		var start:Vector3=nav.state.pos
+		_fly(PI/1.31,Vector2.RIGHT,true)
+		for k in 100: _fly(1./60.,Vector2.ZERO,true)
+		var heading:Vector3=-Basis(nav.state.att).z
+		assert(heading.dot(Nav.CENTERS[i].normalized())<-.999)
+		_fly(1.,Vector2.ZERO,false,1.)
+		assert((Vector3(nav.state.pos)-start).dot(heading)>80.)
 	navigate(uid,Nav.RETURN)
 	for k in 450:
 		if nav.away(): _fly(1./60.,Vector2.ZERO,false,0.)
 	assert(not nav.away() and nav.state.pos.is_zero_approx() and distance==43.)
 	navigate(uid,Nav.MENU)
+	print("PASS sector steering")
 
 func _physics_process(_dt:float):
 	_actions()

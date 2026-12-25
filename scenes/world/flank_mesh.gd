@@ -61,9 +61,10 @@ static func _sample(land,x:float,z:float,cache:Dictionary) -> float:
 	if not cache.has(key): cache[key]=land.height_at(x,z)
 	return cache[key]
 
-func build(land):
+func build(land, first := 0, end := World.OLD_HALF.size()):
 	terrain=land
-	for band in World.OLD_HALF.size():
+	regions = first * 1000
+	for band in range(first,end):
 		var extent: float = World.OLD_HALF[band]*World.FACTOR
 		var left: float = land.size_x*.5
 		var prev: float = land.cell
@@ -73,6 +74,7 @@ func build(land):
 				var right := minf(left+ring[2],minf(extent,ring[0]))
 				var south: float = World.Z[band]
 				while south>World.Z[band+1]:
+					if land._stop: return
 					var north:=maxf(south-ring[3], World.Z[band+1])
 					for side in [-1.,1.]:
 						_tile(side,left,right,south,north,pitch,prev)
@@ -80,7 +82,14 @@ func build(land):
 				prev=pitch
 				left=right
 			if left>=extent: break
-	_barriers()
+	if end == World.OLD_HALF.size(): _barriers()
+
+# Sample both sides of each patch seam, including the half-step stitches.
+func _edge_normal(p:Vector3)->Vector3:
+	var s:float=terrain.cell
+	var dx:float=terrain.height_at(p.x-s,p.z)-terrain.height_at(p.x+s,p.z)
+	var dz:float=terrain.height_at(p.x,p.z-s)-terrain.height_at(p.x,p.z+s)
+	return Vector3(dx,2.*s,dz).normalized()
 
 func _tile(side:float, x0:float, x1:float, z0:float, z1:float, step:float, previous:float):
 	var w:=ceili((x1-x0)/step)+1
@@ -104,6 +113,8 @@ func _tile(side:float, x0:float, x1:float, z0:float, z1:float, step:float, previ
 			var across:=points[a+int(i<w-1)]-points[a-int(i>0)]
 			var along:=points[a+w*int(j<h-1)]-points[a-w*int(j>0)]
 			normals[a]=(across.cross(along)*side).normalized()
+			if z0>1740. and (i==0 or j==0 or i==w-1 or j==h-1):
+				normals[a]=_edge_normal(points[a]+mid)
 			if j==h-1 or i==w-1: continue
 			var c:=a+w
 			var b:=a+1
@@ -112,7 +123,7 @@ func _tile(side:float, x0:float, x1:float, z0:float, z1:float, step:float, previ
 				var z:=z0-j*step-previous
 				var m:=points.size()
 				points.append(Vector3(side*x0-mid.x,terrain.height_at(side*x0,z),z-mid.z))
-				normals.append(normals[a])
+				normals.append(_edge_normal(points[m]+mid) if z0>1740. else normals[a])
 				index.append(a)
 				index.append(m if side>0. else b)
 				index.append(b if side>0. else m)
@@ -142,7 +153,7 @@ func _tile(side:float, x0:float, x1:float, z0:float, z1:float, step:float, previ
 	var patch:=MeshInstance3D.new()
 	patch.mesh=mesh
 	patch.visibility_range_end=1750.+mesh.get_aabb().size.length()*.5
-	patch.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	if z0<1940. or x0>270.: patch.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	body.add_child(patch)
 	terrain.add_child(body)
 	regions+=1

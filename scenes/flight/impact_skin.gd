@@ -33,13 +33,14 @@ static func make(grade:int,sector:int)->ArrayMesh:
 		var theta:=TAU*j/64.
 		var fold:=rng.randf_range(.74,1.15)+.15*sin(3.*theta+.7)
 		var spike:=grade>0 and j in [2,17,29,39,53]
-		var edge:=rng.randf_range(.85,1.04)
+		var edge:=rng.randf_range(.78,1.065)
 		for k in rings.size():
 			var r:float=rings[k]*lerpf(fold,edge,smoothstep(.42,1.,rings[k]))
 			if spike and k in [1,2,3,4]: r=edge*(.47+k*.055)
-			var y:float=sin(theta)*r*[.34,.14,.44][grade]
+			var y:float=sin(theta)*r*[.34,.14,.44,.495][grade]
 			var z:=cos(theta)*r*.78
 			var x:float=depth[k]*(fold if k in [2,3] else 1.)
+			if grade>=2 and k in [2,3]: x*=rng.randf_range(.34,1.43)
 			verts.append(Vector3(x,y+z*.09*(sector-1),z))
 			tint.append(Color(colors[k]).darkened(rng.randf_range(0.,.33)))
 	for j in 64:

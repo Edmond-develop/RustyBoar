@@ -19,7 +19,6 @@
 [ext_resource type="Script" path="res://scenes/world/trail_guides.gd" id="guides"]
 [ext_resource type="PackedScene" path="res://scenes/props/barrel.tscn" id="17_barrel"]
 [ext_resource type="Script" path="res://scenes/world/model_prop.gd" id="30_prop"]
-[ext_resource type="Script" path="res://scenes/world/crash_site.gd" id="40_crash"]
 [ext_resource type="Script" path="res://scenes/world/alien_meadow.gd" id="41_meadow"]
 [ext_resource type="Script" path="res://scenes/world/checkpoint.gd" id="42_checkpoint"]
 
@@ -194,9 +193,6 @@ light_energy = 1.5
 omni_range = 10.0
 
 [node name="Base" type="Node3D" parent="."]
-
-[node name="CrashSite" type="Node3D" parent="Base"]
-script = ExtResource("40_crash")
 
 [node name="Meadow" type="Node3D" parent="Base"]
 script = ExtResource("41_meadow")

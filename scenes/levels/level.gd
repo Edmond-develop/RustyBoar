@@ -40,8 +40,106 @@ var _banner_at := -100.0
 var _snow: GPUParticles3D
 
 
+# Flight owns this detached scene until change_scene_to_node. No gameplay,
+# cameras or RPCs start while the geometry workers are building it.
+var _approach: Thread
+var _lake: Node
+var _meadow: Node
+var _props: Node
+var _valley: Node
+
+func prepare_arrival() -> void:
+	if not has_node("ZoneA_IceRiver/IceRiver") or "--maze" in OS.get_cmdline_user_args():
+		return
+	_lake = $ZoneA_IceRiver/IceRiver
+	_meadow = $Base/Meadow
+	_props = $Expedition
+	_valley = $ZoneB_Avalanche
+	for node in [_lake, _meadow, _props, _valley]:
+		node.owner = null
+		node.get_parent().remove_child(node)
+	_lake.ice_material = _lake.ice_material.duplicate()
+	_lake.water_material = _lake.water_material.duplicate()
+	var land: SnowTerrain = $Terrain
+	var sample := land.sampler()
+	land.prepare_surface(Network.is_online())
+	_approach = Thread.new()
+	if _approach.start(_build_surroundings.bind(sample), Thread.PRIORITY_LOW) != OK:
+		_approach = null
+		sample.free()
+		$Base.add_child(_meadow)
+		$ZoneA_IceRiver.add_child(_lake)
+		add_child(_props)
+		add_child(_valley)
+
+func _build_surroundings(sample: SnowTerrain) -> void:
+	_meadow.grow(sample)
+	_lake.prepare_ice(sample)
+	_props.populate(sample, _lake)
+	_props.terrain = null
+	_meadow._terrain = null
+	sample.free()
+
+func base_busy() -> bool:
+	return has_node("Terrain") and $Terrain is SnowTerrain and $Terrain.base_busy()
+
+
+func finish_arrival() -> void:
+	if has_node("Terrain") and $Terrain is SnowTerrain:
+		$Terrain.finish_base()
+	if _approach and not _approach.is_alive():
+		_approach.wait_to_finish()
+		_approach = null
+		$Base.add_child(_meadow)
+		add_child(_props)
+
+func _stream_route() -> void:
+	# Leave the first network frames free for the ready and clock packets.
+	if Network.is_online() and not Network.in_game:
+		await Network.game_started
+	await get_tree().create_timer(0.65).timeout
+	if not is_inside_tree(): return
+	if _approach:
+		while _approach.is_alive():
+			await get_tree().process_frame
+			if not is_inside_tree(): return
+		_approach.wait_to_finish()
+		_approach = null
+		$Base.add_child(_meadow)
+		add_child(_props)
+	$ZoneA_IceRiver.add_child(_lake)
+	await get_tree().process_frame
+	if not is_inside_tree(): return
+	$Depots.seed_route()
+	await near_route(-2300.0)
+	add_child(_valley)
+
+# Start each remote sector well ahead of the leading player, including peers.
+func near_route(z: float) -> void:
+	while true:
+		for p in get_tree().get_nodes_in_group("player"):
+			if p.process_mode != Node.PROCESS_MODE_DISABLED and p.global_position.z <= z:
+				return
+		await get_tree().create_timer(0.5).timeout
+
+func cancel_arrival() -> void:
+	if _approach:
+		_approach.wait_to_finish()
+		_approach = null
+	for node in [_lake, _meadow, _props, _valley]:
+		if is_instance_valid(node) and not node.get_parent():
+			node.free()
+	if has_node("Terrain") and $Terrain is SnowTerrain:
+		$Terrain.cancel_surface()
+
+func _exit_tree() -> void:
+	cancel_arrival()
+
+
 func _ready() -> void:
 	add_to_group("level")
+	if _lake and not _lake.get_parent():
+		_stream_route()
 	if banner_label:
 		banner_label.modulate.a = 0.0
 		banner_sub.modulate.a = 0.0
@@ -84,10 +182,15 @@ func _ready() -> void:
 			gfx.name = "Graphics"
 			add_child(gfx))
 
-	if Network.arriving and not maze_start:
+	if scene_file_path == Network.level_scene and not maze_start:
 		var landing := preload("res://scenes/flight/landing.gd").new()
 		landing.name = "Landing"
 		add_child(landing)
+		if Network.arriving and Network.is_online():
+			# The scene may be ready while the renderer is still preparing its
+			# first frame. Don't start the shared clock until both have drawn.
+			await get_tree().process_frame
+			await get_tree().process_frame
 	Network.report_level_ready()
 	if maze_start and player:
 		print("Borea maze start ", player.global_position)

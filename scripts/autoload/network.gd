@@ -21,6 +21,10 @@ const MENU_SCENE := "res://scenes/ui/main_menu.tscn"
 
 const FLIGHT := "res://scenes/flight/flight.tscn"
 var arriving := false
+var quick_landing := false
+var departing := false
+var departing_pilot := 0
+var departure_frame: Texture2D
 var level_scene := "res://scenes/levels/borea.tscn"
 var players := {}            ## peer_id -> {"name": String, "color": int}
 var local_name := "Курьер"
@@ -87,6 +91,8 @@ func ensure_players() -> void:
 
 func leave_to_menu(message: String = "") -> void:
 	arriving = false
+	quick_landing = false
+	departing = false
 	last_message = message
 	multiplayer.multiplayer_peer.close()
 	multiplayer.multiplayer_peer = OfflineMultiplayerPeer.new()
@@ -126,27 +132,53 @@ func start_game(with_flight := true) -> void:
 	_load_level.rpc(with_flight, false)
 
 
-func land_on_borea() -> void:
+func land_on_borea(quick := false) -> void:
 	if multiplayer.is_server() and in_game and get_tree().current_scene.scene_file_path == FLIGHT:
-		_load_level.rpc(false, true)
+		_load_level.rpc(false, true, quick)
+
+
+func launch_from_borea() -> void:
+	if multiplayer.is_server() and in_game and get_tree().current_scene.scene_file_path == level_scene:
+		var land := get_tree().current_scene.get_node("Landing")
+		_load_level.rpc(true, false, false, true, land.captain)
 
 
 func restart_level() -> void:
 	start_game()
 
 
+func set_loading_timeout(loading: bool) -> void:
+	var peer := multiplayer.multiplayer_peer as ENetMultiplayerPeer
+	if not peer: return
+	for id in multiplayer.get_peers():
+		var link := peer.get_peer(id)
+		if link:
+			link.set_timeout(32, 60000 if loading else 5000, 150000 if loading else 30000)
+
+
 @rpc("authority", "call_local", "reliable")
-func _load_level(flight: bool, landing: bool) -> void:
-	# During the heavy world build neither side can poll ENet on the main thread.
-	if multiplayer.multiplayer_peer is ENetMultiplayerPeer:
-		for id in multiplayer.get_peers():
-			var link := (multiplayer.multiplayer_peer as ENetMultiplayerPeer).get_peer(id)
-			if link: link.set_timeout(32, 60000, 150000)
+func _load_level(flight: bool, landing: bool, quick := false, launch := false, captain := 0) -> void:
+	departure_frame = null
+	if launch and DisplayServer.get_name() != "headless":
+		# Keep the last local cockpit frame across the scene swap, never send it over RPC.
+		var last := get_viewport().get_texture().get_image()
+		if last and not last.is_empty():
+			departure_frame = ImageTexture.create_from_image(last)
+	departing_pilot = captain
+	set_loading_timeout(true)
 	arriving = landing
+	quick_landing = quick
+	departing = launch
 	in_game = false
 	_ready_peers.clear()
 	local_player = null
 	get_tree().paused = false
+	var current := get_tree().current_scene
+	if landing and current and current.has_method("take_arrival"):
+		var prepared: Node = await current.take_arrival()
+		if prepared:
+			get_tree().change_scene_to_node(prepared)
+			return
 	get_tree().change_scene_to_file(FLIGHT if flight else level_scene)
 
 
@@ -174,10 +206,7 @@ func _check_all_ready() -> void:
 
 @rpc("authority", "call_local", "reliable")
 func _all_ready() -> void:
-	if multiplayer.multiplayer_peer is ENetMultiplayerPeer:
-		for id in multiplayer.get_peers():
-			var link := (multiplayer.multiplayer_peer as ENetMultiplayerPeer).get_peer(id)
-			if link: link.set_timeout(32, 5000, 30000)
+	set_loading_timeout(false)
 	in_game = true
 	game_time = 0.0
 	game_started.emit()

@@ -1,7 +1,7 @@
 extends "res://scenes/flight/engineering.gd"
 ## Server owns the two maintenance circuits. Mesh motion is interpolated locally.
 const POINTS:=[Vector3(-3.48,.04,2.74),Vector3(-3.48,.04,6.28)]
-const LABELS:=["01   ПИТАНИЕ","02   ОХЛАЖДЕНИЕ"]
+const LABELS:=["","02   ОХЛАЖДЕНИЕ"]
 const SFX:=preload("res://scripts/sfx.gd")
 var levels:=[1.,1.]
 var doors:=[false,false]
@@ -27,9 +27,11 @@ func setup(ship:Node3D):
 		var lid:Node3D=rig.get_node(["Lid","Pump"][i])
 		lid.position=Vector3(-3.596,1.56,at.z)
 		lids.append(lid)
-		ship._stencil(lid,LABELS[i],Vector3(.442,-.96,0.),PI*.5,.00245)
+		if i==0: lid.hide()
+		else: ship._stencil(lid,LABELS[i],Vector3(.442,-.96,0.),PI*.5,.00245)
 		var device:Node3D=rig.get_node(["Breaker","Valve"][i])
 		device.position=Vector3(-3.826,1.54,at.z)
+		if i==0: device.hide()
 		mechanisms.append(device)
 		var lamp:=MeshInstance3D.new()
 		var lens:=BoxMesh.new()
@@ -51,8 +53,12 @@ func setup(ship:Node3D):
 		bulbs.append(lamp)
 	reel=rig.get_node("Reel")
 	clip=rig.get_node("Clip")
-	reel.position=Vector3(3.788,1.16,4.68)
-	clip.position=Vector3(3.39,1.16,4.68)
+	var hub:=preload("res://scenes/flight/eva.gd").WINCH
+	reel.position=hub+Vector3.BACK*.206
+	reel.scale=Vector3.ONE*.355
+	reel.rotation.y=PI*.5
+	clip.scale=Vector3.ONE*.784
+	clip.rotation.y=PI*.5
 	for key in ["StickL","StickR"]: sticks.append(rig.get_node(key))
 	shutter=rig.get_node("Shutter")
 	for at in [Vector3(-2.,3.4,3.8),Vector3(.36,3.4,-3.23),Vector3(3.58,2.43,4.54),Vector3(5.96,3.57,-1.23),Vector3(5.93,3.63,-5.7)]:
@@ -92,12 +98,7 @@ func _color(mat:StandardMaterial3D,c:Color,power:float):
 	mat.emission_energy_multiplier=power
 
 func healthy()->bool:
-	return minf(levels[0],levels[1])>=1.
-
-func damage(energy:float,sector:int):
-	if energy>.54: levels=[0.,0.]
-	else: levels[sector%2]=0.
-	doors=[false,false]
+	return faults()==0
 
 func near(pos:Vector3)->int:
 	if pos.x> -2.43: return -1
@@ -105,14 +106,9 @@ func near(pos:Vector3)->int:
 		if pos.distance_to(POINTS[i])<1.53: return i
 	return -1
 
-func operate(index:int,dt:float,aim:Vector3,feet:Vector3):
-	if index<0 or not doors[index] or levels[index]>=1.: return
-	var target:=Vector3(-3.47,1.54,POINTS[index].z)
-	if aim.dot((target-feet-Vector3.UP*1.66).normalized())>.66:
-		levels[index]=minf(1.,levels[index]+dt/(1.3 if index==0 else 2.8))
-
 func update(f,dt:float):
 	var now:=Time.get_ticks_msec()*.001
+	for i in 2: levels[i]=state.test[i] if down(i) else 1.
 	var alarm:bool=f.breach>=0 or not healthy()
 	if alarm and pulse<=0.:
 		SFX.play(self,Vector3(0.,2.,.4),"fail",-9.,.77,14.)
@@ -136,14 +132,15 @@ func update(f,dt:float):
 	var pull:=0.
 	for m in f.members.values():
 		if m.step!=3 and m.pos.distance_to(f.RACK)<2.33: open_rack=true
-		if m.step==3 and m.cable and not m.lost and m!=f.members.get(f.rescuer): length+=m.pos.distance_to(f.ANCHOR)
+		if m.step==3 and m.cable and not m.lost and m!=f.members.get(f.rescuer): length+=f.EVA.length_used(m)
 		pull=maxf(pull,maxf(m.cut/f.CUT_TIME,m.clip))
 	door_phase=move_toward(door_phase,1. if open_rack else 0.,dt*1.59)
 	shutter.rotation.y=2.61*smoothstep(.0,1.,door_phase)
 	cable_turn=lerpf(cable_turn,length/.53,1.-exp(-dt*8.))
 	reel.rotation.x=cable_turn+pull*TAU
-	clip.rotation.x=1.36*pull
-	clip.position=Vector3(3.39-.22*pull,1.16,4.68)
+	clip.rotation.x=-PI*.5+1.36*pull
+	clip.position=f.EVA.WINCH+Vector3(-.119,-.465,0.)
+	clip.visible=not f.members[f.uid].cable
 	for person in f.members.values():
 		if person.clip>0.:
 			var latch:=smoothstep(.13,.74,person.clip)*(1.-smoothstep(.77,1.,person.clip))

@@ -61,7 +61,7 @@ var _fog_k := 0.0
 var _hill_camera: Camera3D
 var _original_far := 0.0
 var _quality := 2
-var _canopy := preload("res://scenes/world/canopy.gd").new()
+@onready var _canopy := preload("res://scenes/world/canopy.gd").new()
 var _forest_tiles := [[], [], []]
 
 

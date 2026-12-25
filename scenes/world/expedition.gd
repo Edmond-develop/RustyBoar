@@ -18,7 +18,8 @@ var _detail := {}
 var _ice_shape: Shape3D
 
 func _ready() -> void:
-	_build.call_deferred()
+	if not lake:
+		_build.call_deferred()
 
 
 func _build() -> void:
@@ -26,6 +27,12 @@ func _build() -> void:
 	lake = get_tree().get_first_node_in_group("ice_lake")
 	if not terrain or not lake:
 		return
+	populate(terrain, lake)
+
+
+func populate(land: Node, river: Node) -> void:
+	terrain = land
+	lake = river
 	_rng.seed = 30681
 	# Луг и место разгрузки
 	_camp("Relay", -6, 2460, .54)

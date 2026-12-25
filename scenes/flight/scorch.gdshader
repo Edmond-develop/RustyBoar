@@ -34,7 +34,7 @@ void fragment() {
 		ALBEDO = mix(ALBEDO, vec3(.39,.45,.51)*(.52+.65*ripple),seam);
 		ROUGHNESS = mix(ROUGHNESS,.35,seam);
 		METALLIC = max(METALLIC,.68*seam);
-		EMISSION = vec3(.91,.17,.036) * hot_edge * soot * (1.0-closed);
+		EMISSION = vec3(.54,.116,.017) * hot_edge * soot * smoothstep(.44,.62,grit) * (1.0-closed);
 		EMISSION += vec3(3.0,.48,.06)*seam*glow*exp(-max(behind,0.0)*6.0);
 	}
 }

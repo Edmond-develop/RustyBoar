@@ -227,7 +227,7 @@ func begin(f,id:int):
 	elapsed=0.
 
 func can_dock(f)->bool:
-	return f.tug_pos.distance_to(f.DOCK)<3.15 and f.tug_vel.length()<3. and f.occupant==0
+	return f.tug_pos.distance_to(f.DOCK)<3.15 and f.tug_vel.length()<3. and f.occupant==0 and not f.chamber.owner
 
 func can_grip(f)->bool:
 	var victim:int=f.lost_id()

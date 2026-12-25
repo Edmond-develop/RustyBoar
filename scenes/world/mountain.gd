@@ -100,6 +100,11 @@ func _ready() -> void:
 	add_to_group("mountain")
 	cabin = self
 	_ter = get_tree().get_first_node_in_group("terrain")
+	if Network.arriving and get_parent().has_method("near_route"):
+		_spawn_main_parcel.call_deferred()
+		set_physics_process(false)
+		await get_parent().near_route(-3300.0)
+		set_physics_process(true)
 	_build.call_deferred()
 
 

@@ -273,6 +273,8 @@ var _noise_burst := 0.0
 var _wind := Vector3.ZERO
 var _last_wind := Vector3.ZERO
 var _floor_collider: Object = null
+@onready var _normal_floor_angle := floor_max_angle
+var _alpine_cold := 0.
 var _default_death_text := ""
 var _releasing := false
 var _soft_landing := false     ## После подброса гейзером — без урона от падения
@@ -324,6 +326,9 @@ var rolling_block: Node3D = null ## я качу эту глыбу (вмёрзш�
 var _frozen_yaw := 0.0
 var _roll_basis := Basis.IDENTITY
 var _roll_last := Vector3.ZERO
+var _ice_spin := Vector3.ZERO
+var _net_roll := Quaternion.IDENTITY
+const ICE_RADIUS := .86
 var _body_shape: Shape3D = null
 var _push_point := Vector3.ZERO  ## куда упираюсь руками (толкаю/качу глыбу)
 var external_push := Vector3.ZERO ## упираюсь руками в предмет мира (камень у пещеры) — ставит сам предмет
@@ -931,6 +936,7 @@ func _physics_process(delta: float) -> void:
 	if controlled and not input_blocked:
 		_handle_gamepad_look(delta)
 	_update_surface_grip()
+	_update_basin_slope()
 	if gear.has("spikes"): surface_grip=1.
 	_pickup_cooldown -= delta
 	_hit_cooldown -= delta
@@ -985,6 +991,9 @@ func _physics_process(delta: float) -> void:
 		_swim_process(delta)
 		return
 	_frost_tick(delta, -1.0)
+	if is_frozen:
+		_frozen_process(delta)
+		return
 	if _just("shake_ice") and not is_dead:
 		if not _try_chip_buddy():       # R рядом с вмёрзшим другом — бьём по его льду
 			_shake_off_ice()
@@ -1337,11 +1346,12 @@ func _send_state(delta: float) -> void:
 		_act_tail -= 1
 		var tid: int = int(act_target.peer_id) if act_target != null and is_instance_valid(act_target) else 0
 		_net_act.rpc(act_mode, tid, SUIT.LIMBS.find(act_kind), act_k)
-	_net_state.rpc(global_position, velocity, visual.rotation.y, flags, noise, frost, _break_progress, health / max_health, suit.scorch, emitter.direction)
+	_net_state.rpc(global_position, velocity, visual.rotation.y, flags, noise, frost, _break_progress, health / max_health, suit.scorch, emitter.direction, _roll_basis.get_rotation_quaternion() if is_frozen else Quaternion.IDENTITY)
 
 
 @rpc("authority", "call_remote", "unreliable_ordered")
-func _net_state(pos: Vector3, vel: Vector3, yaw: float, flags: int, net_noise: float, net_frost: float, aux: float, hp: float, scorch: Vector4, aim: Vector3) -> void:
+func _net_state(pos: Vector3, vel: Vector3, yaw: float, flags: int, net_noise: float, net_frost: float, aux: float, hp: float, scorch: Vector4, aim: Vector3, spin: Quaternion) -> void:
+	_net_roll = spin
 	emitter.receive(aim)
 	suit.scorch = scorch
 	_net_pos = pos
@@ -1852,6 +1862,23 @@ func _camera_direction() -> Vector3:
 	return right * input_dir.x - forward * input_dir.y
 
 
+# The actor owns its existing frost meter and replicates it with F_FROZEN.
+# Use terrain elevation instead of camera height, so jumping, a lift or
+# standing on the ship never exposes the player to high-altitude cold.
+func _update_basin_slope() -> void:
+	_alpine_cold = 0.
+	floor_max_angle = _normal_floor_angle
+	var p := global_position
+	if not SnowTerrain.basin_slope(p): return
+	if _hill_ter == null:
+		_hill_ter = get_tree().get_first_node_in_group("terrain")
+	if not _hill_ter is SnowTerrain: return
+	floor_max_angle = deg_to_rad(61.)
+	if p.y <= 18.: return
+	var altitude := minf(p.y, _hill_ter.height_at(p.x,p.z))
+	_alpine_cold = smoothstep(18.,52.,altitude)
+
+
 ## Обледенение за кадр. water_depth: глубина в воде (м) или -1 — на воздухе.
 func _frost_tick(delta: float, water_depth: float) -> void:
 	_freeze_immunity -= delta
@@ -1863,6 +1890,15 @@ func _frost_tick(delta: float, water_depth: float) -> void:
 		# Глубокое озеро у ворот подогревают ключи со дна — там стынешь вчетверо медленнее
 		rate *= IceRiver.water_cold(global_position.x, global_position.z)
 		frost += rate * delta * (.25 if gear.has("insulate") else 1.)
+	elif _alpine_cold > 0. and (_heat <= 1. or doomed):
+		# A short exposure on the lower shoulder is survivable. Higher up,
+		# insulation buys time but cannot defeat the cold at the crest.
+		var rate := frost_max * _alpine_cold / 2.45
+		if gear.has("insulate"): rate *= lerpf(.5,1.,_alpine_cold)
+		if _wet_timer > 0.:
+			_wet_timer -= delta
+			rate += wet_freeze
+		frost += maxf(rate,doom_rate if doomed else air_cold) * delta
 	elif doomed:
 		# за чертой: лёд сам дорастает до глыбы — даже на суше и у огня
 		frost += doom_rate * delta
@@ -2073,19 +2109,21 @@ func _frozen_process(delta: float) -> void:
 		else:
 			if rolled_by != null:
 				rolled_by = null
-			# глыба падает, скользит по льду и катится; её тянут верёвкой, толкают
-			if not is_on_floor():
-				velocity += get_gravity() * fall_gravity_mult * delta
-			var grip := surface_grip if is_on_floor() else 0.05
-			var h := Vector3(velocity.x, 0.0, velocity.z).move_toward(Vector3.ZERO, 4.0 * grip * delta)
-			velocity.x = h.x
-			velocity.z = h.z
-			velocity = rope.adjust_velocity(velocity, delta)
-			# на склоне сама катится вниз
 			if is_on_floor():
-				var n := get_floor_normal()
-				velocity.x += n.x * 9.8 * 0.8 * delta
-				velocity.z += n.z * 9.8 * 0.8 * delta
+				var normal := get_floor_normal()
+				# Solid sphere inertia I = 2/5 mr². Rolling resistance acts
+				# along the contact plane, not independently on X and Z.
+				# CharacterBody clears downward Y on contact. Recover it from
+				# the contact plane, or each tick loses the downhill momentum.
+				if is_zero_approx(velocity.y) and normal.y>.01:
+					velocity.y = -(normal.x*velocity.x+normal.z*velocity.z)/normal.y
+				var tangent := velocity.slide(normal)
+				tangent += get_gravity().slide(normal) * (5.0 / 7.0) * delta
+				var drag := surface_grip * lerpf(1.46,.32,smoothstep(0.,.16,1.-normal.y))
+				velocity = tangent.move_toward(Vector3.ZERO,drag*delta)
+			else:
+				velocity += get_gravity() * fall_gravity_mult * delta
+			velocity = rope.adjust_velocity(velocity,delta)
 			move_and_slide()
 		if global_position.y < fall_limit_y and not is_dead:
 			velocity = Vector3.ZERO
@@ -2167,7 +2205,7 @@ func _set_block_shape(on: bool) -> void:
 		if _body_shape == null:
 			_body_shape = cs.shape
 		var sp := SphereShape3D.new()
-		sp.radius = 0.86
+		sp.radius = ICE_RADIUS
 		cs.shape = sp
 		cs.position.y = 0.88
 	elif _body_shape != null:
@@ -2790,7 +2828,7 @@ func _handle_collisions(pre_velocity: Vector3, delta: float) -> void:
 	for i in get_slide_collision_count():
 		var col := get_slide_collision(i)
 		var n := col.get_normal()
-		if absf(n.y) > 0.6:
+		if absf(n.y) > 0.6 or n.y >= cos(floor_max_angle):
 			continue
 		var into := -pre_h.dot(n)
 		var rb := col.get_collider() as RigidBody3D
@@ -3624,6 +3662,7 @@ func _update_frost_visual(delta: float) -> void:
 			_last_chip = 0.
 			_thaw_sound = false
 			_frozen_yaw = visual.rotation.y
+			_ice_spin = Vector3.ZERO
 			_roll_basis = Basis.IDENTITY
 			_roll_last = global_position
 	_block_grow = move_toward(_block_grow, 1.0 if is_frozen else 0.0, delta * 1.07)
@@ -3633,13 +3672,20 @@ func _update_frost_visual(delta: float) -> void:
 	if _ice_inner:
 		_ice_inner.visible = inner_on
 	if is_frozen:
-		# катится: поворот по пройденному пути (радиус глыбы ~0.9 м)
 		var dp := global_position - _roll_last
-		dp.y = 0.0
-		var dl := dp.length()
-		if dl > 0.0005 and dl < 2.0:
-			_roll_basis = (Basis(Vector3.UP.cross(dp / dl).normalized(), dl / 0.9) * _roll_basis).orthonormalized()
 		_roll_last = global_position
+		if not is_local:
+			_roll_basis = _roll_basis.slerp(Basis(_net_roll),1.-exp(-delta*32.))
+		elif dp.length_squared()<4. and delta>0.:
+			if is_on_floor():
+				var normal := get_floor_normal()
+				var rolling := normal.cross(dp) / (ICE_RADIUS*delta)
+				_ice_spin = _ice_spin.lerp(rolling,1.-exp(-delta*32.))
+			elif is_diving:
+				_ice_spin *= exp(-delta*3.)
+			# Conserve angular momentum through short airborne sections.
+			if _ice_spin.length_squared()>.00001:
+				_roll_basis = (Basis(_ice_spin.normalized(),_ice_spin.length()*delta)*_roll_basis).orthonormalized()
 		var c := Vector3(0.0, BLOCK_HEIGHT, 0.0)
 		visual.transform = Transform3D(_roll_basis, c) * Transform3D(Basis(Vector3.UP, _frozen_yaw), -c)
 	if show_ice:
@@ -3652,7 +3698,7 @@ func _update_frost_visual(delta: float) -> void:
 		_block_jolt = move_toward(_block_jolt, 0.0, delta * 4.0)
 		var j := _block_jolt * 0.07
 		var g := smoothstep(0.,1.,_block_grow)
-		var jit := Vector3(randf_range(-j, j), BLOCK_HEIGHT + randf_range(-j, j) * 0.5, randf_range(-j, j))
+		var jit := Vector3(0., BLOCK_HEIGHT, 0.) + Vector3(.3,.55,.18)*sin(_time*36.)*j
 		var rot_b := _roll_basis * Basis(Vector3.UP, 0.4)
 		var crush_v := 1.0 - clampf(health / max_health, 0.0, 1.0) if is_diving else 0.0
 		if _ice_block.visible:
@@ -3687,7 +3733,7 @@ func _update_hud() -> void:
 			_frost_bar.value = _break_progress
 			_frost_bar.modulate = Color(1.0, 1.0, 1.0)
 		else:
-			_frost_caption.text = "Обледенение"
+			_frost_caption.text = "Высотный мороз" if _alpine_cold>0. else "Обледенение"
 			var fv := clampf(frost / frost_max, 0.0, 1.0)
 			_frost_bar.value = fv
 			var col := Color(0.6, 0.85, 1.0)

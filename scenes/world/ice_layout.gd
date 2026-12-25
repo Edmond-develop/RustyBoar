@@ -67,11 +67,11 @@ func build(lake: IceRiver, random: RandomNumberGenerator) -> void:
 		d.seed_value = _count
 
 	# ---------------- Ледяной лабиринт ----------------
-	var toros := Node3D.new()
-	toros.set_script(TOROS)
-	toros.name = "Toros"
-	toros.set("half_width", w)
-	_pending.append(toros)
+	if not has_node("Toros"):
+		var toros := TOROS.new()
+		toros.name = "Toros"
+		toros.half_width = w
+		_pending.append(toros)
 
 	# ---------------- Ледяное поле ----------------
 	_field()
@@ -232,6 +232,32 @@ func _slush(z_min: float, z_max: float, count: int) -> void:
 
 
 func _flush() -> void:
-	for n in _pending:
+	var level := get_tree().current_scene
+	if not has_node("Toros") or not level or not level.has_method("near_route"):
+		for n in _pending:
+			add_child(n)
+		_pending.clear()
+		return
+	await level.near_route(2420.)
+	var budget := Time.get_ticks_usec()
+	while not _pending.is_empty():
+		var n := _pending.front() as Node3D
+		if n.name == "LakeRocks":
+			await level.near_route(2220.)
+		elif n.name == "IceBlockade":
+			await level.near_route(2020.)
+		elif n.name == "SnowHill":
+			await level.near_route(1300.)
+		elif n.name == "SnowWaste":
+			await level.near_route(-1450.)
+		_pending.pop_front()
 		add_child(n)
-	_pending.clear()
+		if Time.get_ticks_usec() - budget > 3000:
+			await get_tree().process_frame
+			budget = Time.get_ticks_usec()
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_PREDELETE:
+		for n in _pending:
+			n.free()
